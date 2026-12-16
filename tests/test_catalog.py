@@ -86,3 +86,18 @@ def test_failed_write_rolls_back(catalog: Catalog) -> None:
         conn.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 0)")
         raise RuntimeError("boom")
     assert catalog.conn.execute("SELECT count(*) FROM libraries").fetchone()[0] == 0
+
+
+def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    cat = Catalog(path)
+    with cat.write() as conn:
+        conn.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
+        for table in ("stack_members", "stacks", "copy_members", "copy_sets"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.execute("PRAGMA user_version = 2")
+    cat.close()
+    cat = Catalog(path)
+    assert cat.version == 3
+    assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
+    cat.close()

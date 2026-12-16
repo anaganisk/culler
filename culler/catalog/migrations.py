@@ -71,6 +71,31 @@ MIGRATIONS: tuple[str, ...] = (
         analyzed_at  REAL NOT NULL
     );
     """,
+    # 3: copy sets and stacks (grouping results; rebuilt on every grouping run)
+    """
+    CREATE TABLE copy_sets (
+        id              INTEGER PRIMARY KEY,
+        library_id      INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        keeper_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE
+    );
+    CREATE TABLE copy_members (
+        copy_set_id INTEGER NOT NULL REFERENCES copy_sets(id) ON DELETE CASCADE,
+        photo_id    INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        PRIMARY KEY (copy_set_id, photo_id)
+    );
+    CREATE TABLE stacks (
+        id            INTEGER PRIMARY KEY,
+        library_id    INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        kind          TEXT NOT NULL CHECK (kind IN ('burst', 'lookalikes')),
+        pick_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE
+    );
+    CREATE TABLE stack_members (
+        stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+        photo_id INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+        score    REAL NOT NULL,
+        PRIMARY KEY (stack_id, photo_id)
+    );
+    """,
 )
 
 LATEST = len(MIGRATIONS)
