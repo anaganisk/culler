@@ -39,12 +39,27 @@ _IS_SOURCE = f"""NOT EXISTS (
     WHERE g.photo_id = f.photo_id AND g.state = 'present' AND g.role != 'xmp' AND g.id != f.id
       AND ({_RANK.format(c="g")} < {_RANK.format(c="f")}
            OR ({_RANK.format(c="g")} = {_RANK.format(c="f")} AND g.id < f.id)))"""
+_SOURCE_FILE = f"""
+    SELECT f.id, f.rel_path, f.role FROM files f
+    WHERE f.photo_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {_IS_SOURCE}"""
 _TODO = f"""
     FROM files f
     WHERE f.library_id = ? AND f.state = 'present' AND f.role != 'xmp'
       AND (f.needs_analysis = 1
            OR ({_IS_SOURCE} AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.file_id = f.id)))
 """
+
+
+def source_file(catalog: Catalog, photo_id: int) -> tuple[int, Path, str] | None:
+    """The photo's measured file as (file id, absolute path, role), or None if it has none."""
+    row = catalog.conn.execute(_SOURCE_FILE, (photo_id,)).fetchone()
+    if row is None:
+        return None
+    root = catalog.conn.execute(
+        "SELECT l.root FROM libraries l JOIN files f ON f.library_id = l.id WHERE f.id = ?",
+        (row["id"],),
+    ).fetchone()
+    return row["id"], Path(root["root"]).joinpath(*row["rel_path"].split("/")), row["role"]
 
 
 @dataclass
