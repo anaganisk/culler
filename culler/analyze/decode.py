@@ -6,7 +6,9 @@
   half-size demosaic. Capture time and camera come from the RAW header (`rawmeta`), else
   from the preview's EXIF. A RAW with a JPEG partner is never decoded: the pair is analysed
   through its JPEG.
-- TIFF: Pillow first; a `.tif` Pillow can't open is retried as a RAW (Kodak DCS RAWs are TIFFs).
+  A "RAW" that is really a JPEG (some phones save those as .dng) is opened with Pillow.
+- TIFF: Pillow first; a `.tif` Pillow can't open is retried as a RAW (Kodak DCS RAWs are TIFFs),
+  and so is one whose first image is a thumbnail (Pillow would show only that).
 """
 
 from __future__ import annotations
@@ -63,6 +65,8 @@ _FLIP = {
     6: Image.Transpose.ROTATE_270,  # clockwise
 }
 _TIF_EXTS = frozenset({".tif", ".tiff"})
+_NEW_SUBFILE_TYPE = 254  # bit 0 set: a reduced-resolution copy of another image in the file
+_JPEG_SOI = b"\xff\xd8\xff"
 _WINDOWS = os.name == "nt"
 
 
@@ -192,15 +196,43 @@ def _open_raw(path: Path, edge: int) -> Decoded:
     return Decoded(img, width, height, taken_at, offset, camera, source)
 
 
+def _is_jpeg(path: Path) -> bool:
+    try:
+        with path.open("rb") as f:
+            return f.read(3) == _JPEG_SOI
+    except OSError:
+        return False
+
+
+def _first_image_is_thumbnail(path: Path) -> bool:
+    try:
+        with Image.open(path) as img:
+            tags = getattr(img, "tag_v2", None)
+            return tags is not None and bool(int(tags.get(_NEW_SUBFILE_TYPE, 0)) & 1)
+    except (OSError, SyntaxError, ValueError, TypeError, Image.DecompressionBombError):
+        return False
+
+
 def decode(path: Path, role: str, edge: int = ANALYSIS_EDGE) -> Decoded:
     if role == "raw":
-        return _open_raw(path, edge)
+        try:
+            return _open_raw(path, edge)
+        except DecodeError:
+            if not _is_jpeg(path):
+                raise
+        return _open_pillow(path, edge)  # a JPEG with a RAW extension
     if role == "heic" and not _register_heif():
         raise DecoderMissing("HEIC photos need the 'heic' extra (pillow-heif)")
+    tif = role == "image" and path.suffix.lower() in _TIF_EXTS
+    if tif and _first_image_is_thumbnail(path):
+        try:
+            return _open_raw(path, edge)
+        except DecodeError:
+            pass  # not something LibRaw reads: show what Pillow can
     try:
         return _open_pillow(path, edge)
     except DecodeError as pillow_error:
-        if role != "image" or path.suffix.lower() not in _TIF_EXTS:
+        if not tif:
             raise
         try:
             return _open_raw(path, edge)

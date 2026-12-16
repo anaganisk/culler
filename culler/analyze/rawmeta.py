@@ -1,11 +1,12 @@
 """Capture time, camera and orientation straight from a RAW file's header (R10).
 
-Reads at most `READ_LIMIT` bytes from the start of the file and never raises: anything it
-can't find or parse comes back as None. Understood layouts:
+Reads at most `READ_LIMIT` bytes from the start of the file (plus `FAR_WINDOW` bytes around
+an IFD0 that lies past them) and never raises: anything it can't find or parse comes back as
+None. Understood layouts:
 
 - TIFF-family RAWs (DNG, NEF, ARW, CR2, PEF, ...): `II*\\0` / `MM\\0*`, plus Olympus ORF
   (`IIRO`, `IIRS`, `MMOR`) and Panasonic RW2 (`IIU\\0`). IFD0 has Make, Model, Orientation;
-  its Exif IFD has the capture time.
+  its Exif IFD has the capture time. Phase One IIQ keeps IFD0 at the end of the file.
 - Canon CR3 (ISO-BMFF): `moov` > Canon `uuid` > `CMT1` (a TIFF whose IFD0 has Make/Model)
   and `CMT2` (a TIFF whose IFD0 is the Exif IFD).
 - Fujifilm RAF: the EXIF of the embedded JPEG whose offset and length sit at bytes 84 and 88.
@@ -15,11 +16,13 @@ Other formats give all-None: they are still previewed, but never join a burst.
 
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
 
 READ_LIMIT = 512 * 1024
+FAR_WINDOW = 64 * 1024  # read from an IFD0 beyond READ_LIMIT
 
 _MAKE, _MODEL, _ORIENTATION, _DATE_TIME = 271, 272, 274, 306
 _EXIF_IFD = 34665
@@ -43,11 +46,19 @@ class RawMeta:
 _NONE = RawMeta(None, None, None, None)
 
 
+# 'YYYY:MM:DD HH:MM:SS', also with other separators ("2021.01.11 11.18.19" from Nikon Scan)
+_TAKEN = re.compile(r"(\d{4})\D(\d\d)\D(\d\d)[ T](\d\d)\D(\d\d)\D(\d\d)")
+
+
 def format_taken(taken: object, subsec: object = None) -> str | None:
     """EXIF 'YYYY:MM:DD HH:MM:SS' (+ sub-seconds) -> 'YYYY-MM-DD HH:MM:SS[.mmm]', else None."""
-    if not isinstance(taken, str) or len(taken) < 19 or not taken[:4].isdigit():
+    match = _TAKEN.match(taken) if isinstance(taken, str) else None
+    if match is None:
         return None
-    out = taken[:10].replace(":", "-") + taken[10:19]
+    year, month, day, hour, minute, second = match.groups()
+    if year == "0000" or month == "00" or day == "00":  # EXIF's "unknown"
+        return None
+    out = f"{year}-{month}-{day} {hour}:{minute}:{second}"
     digits = str(subsec if subsec is not None else "").strip("\x00 ")
     if digits.isdigit():
         out += "." + digits[:3].ljust(3, "0")
@@ -63,6 +74,14 @@ def read_raw_metadata(path: Path) -> RawMeta:
     try:
         with path.open("rb") as f:
             data = f.read(READ_LIMIT)
+            if data[:4] in _TIFF_MAGICS:
+                end = "<" if data[:2] == b"II" else ">"
+                (ifd0,) = struct.unpack_from(end + "I", data, 4)
+                if ifd0 >= len(data):  # IFD0 past the head (Phase One IIQ): read around it
+                    start = max(0, ifd0 - FAR_WINDOW)
+                    f.seek(start)
+                    window = f.read(ifd0 - start + FAR_WINDOW)
+                    return _from_tags(_ifd_tags(window, -start, ifd0, end))
         return _parse(data)
     except (OSError, ValueError, IndexError, struct.error, RecursionError):
         return _NONE
@@ -100,6 +119,12 @@ def _tiff_tags(data: bytes, base: int) -> dict[int, object]:
         return {}
     end = "<" if order == b"II" else ">"
     (ifd0,) = struct.unpack_from(end + "I", data, base + 4)
+    return _ifd_tags(data, base, ifd0, end)
+
+
+def _ifd_tags(data: bytes, base: int, ifd0: int, end: str) -> dict[int, object]:
+    """The wanted tags of IFD0 at `ifd0` and of its Exif IFD. Offsets count from `data[base]`,
+    which may lie before `data` (a window read from the middle of a file)."""
     tags = _ifd(data, base, base + ifd0, end)
     exif_at = tags.pop(_EXIF_IFD, None)
     if isinstance(exif_at, int):
@@ -122,7 +147,7 @@ _WANTED = {
 
 def _ifd(data: bytes, base: int, at: int, end: str) -> dict[int, object]:
     """ASCII and SHORT/LONG values of the wanted tags in one IFD. Offsets are from `base`."""
-    if at < base or at + 2 > len(data):
+    if at < max(base, 0) or at + 2 > len(data):
         return {}
     (count,) = struct.unpack_from(end + "H", data, at)
     count = min(count, _MAX_ENTRIES, (len(data) - at - 2) // 12)
@@ -136,7 +161,7 @@ def _ifd(data: bytes, base: int, at: int, end: str) -> dict[int, object]:
         if size > 4:
             (value_at,) = struct.unpack_from(end + "I", data, field)
             field = base + value_at
-        if size == 0 or field + size > len(data):
+        if size == 0 or field < 0 or field + size > len(data):
             continue
         if type_ == 2:  # ASCII
             out[tag] = data[field : field + size].split(b"\x00", 1)[0].decode("latin-1").strip()

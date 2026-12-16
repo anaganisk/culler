@@ -9,7 +9,7 @@ from typing import IO, Any
 import numpy as np
 import pytest
 
-from culler.analyze.rawmeta import READ_LIMIT, RawMeta, read_raw_metadata
+from culler.analyze.rawmeta import READ_LIMIT, RawMeta, format_taken, read_raw_metadata
 from tests.fixtures import assert_in_temp
 from tests.fixtures.dng import make_dng
 from tests.fixtures.images import Exif, encode_jpeg, fake_raw, scene
@@ -128,6 +128,36 @@ def test_reads_at_most_512_kib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     meta = read_raw_metadata(path)
     assert meta.camera == "Fujifilm X-T5"
     assert 0 < read <= READ_LIMIT
+
+
+def test_ifd0_at_the_end_of_the_file(tmp_path: Path) -> None:
+    """Phase One IIQ: the TIFF header points at an IFD0 near the end of a large file."""
+    tiff = _tiff([(_MAKE, "Phase One A/S"), (_MODEL, "P65+")])
+    far = 3 * READ_LIMIT
+    table = bytearray(tiff[8:])  # IFD0 and its values, moved to `far`
+    for i in range(2):  # shift the two value offsets by the move
+        field = 2 + 12 * i + 8
+        (value_at,) = struct.unpack_from("<I", table, field)
+        struct.pack_into("<I", table, field, value_at - 8 + far)
+    data = b"II*\x00" + struct.pack("<I", far) + b"IIII" + bytes(far - 12) + table + bytes(800)
+    assert read_raw_metadata(_write(tmp_path, data, "CF000001.IIQ")).camera == "Phase One A/S P65+"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2024:05:06 07:08:09", "2024-05-06 07:08:09"),
+        ("2024-05-06 07:08:09", "2024-05-06 07:08:09"),
+        ("2021.01.11 11.18.19", "2021-01-11 11:18:19"),  # Nikon Scan
+        ("2024:05:06T07:08:09", "2024-05-06 07:08:09"),
+        ("0000:00:00 00:00:00", None),  # "unknown" in EXIF
+        ("    :  :     :  :  ", None),
+        ("2024:05:06", None),
+        (None, None),
+    ],
+)
+def test_format_taken(raw: str | None, expected: str | None) -> None:
+    assert format_taken(raw) == expected
 
 
 def test_orf_and_rw2_magics(tmp_path: Path) -> None:

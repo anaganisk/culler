@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any
 
@@ -182,6 +183,33 @@ def test_tif_that_is_a_raw_decodes_through_rawpy(tmp_path: Path) -> None:
     assert role_of(path.name) == "image"
     d = decode(path, "image")
     assert d.source == "demosaic"
+    assert d.camera == "Fujifilm X-T5"
+
+
+def test_tif_whose_first_image_is_a_thumbnail_decodes_as_raw(tmp_path: Path) -> None:
+    """Kodak DCS / DNG-style TIFFs whose IFD0 is a reduced-size image: Pillow would show only
+    that thumbnail, at the thumbnail's size."""
+    path = _write(tmp_path, make_dng(exif=META, seed=2), "dcs.TIF")
+    d = decode(path, "image")
+    assert d.source == "embedded"
+    assert (d.width, d.height) == (600, 400)
+    assert d.camera == "Fujifilm X-T5"
+
+
+def test_plain_tiff_is_still_an_image(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    Image.fromarray(scene(5, 300, 200)).save(buf, "TIFF")
+    d = decode(_write(tmp_path, buf.getvalue(), "scan.tif"), "image")
+    assert d.source == "image"
+    assert (d.width, d.height) == (300, 200)
+
+
+def test_jpeg_with_a_raw_extension_decodes_through_pillow(tmp_path: Path) -> None:
+    """Some phones and tools save JPEGs as .dng (seen on raw.pixls.us); LibRaw can't read them."""
+    path = _write(tmp_path, encode_jpeg(scene(1, 900, 600), exif=META), "IMG_0001.dng")
+    d = decode(path, "raw")
+    assert d.source == "image"
+    assert (d.width, d.height) == (900, 600)
     assert d.camera == "Fujifilm X-T5"
 
 
