@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.jpg binary
+*.jpeg binary
+*.JPG binary
+*.png binary
+*.heic binary
+*.dng binary
+*.cr2 binary
+*.cr3 binary
+*.nef binary
+*.arw binary
+*.raf binary
+*.woff2 binary

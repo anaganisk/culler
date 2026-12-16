@@ -1,0 +1,156 @@
+# Design: Friendly bento (approved 16 Dec 2026)
+
+**Status: approved.** Direction F (light) and F2 (dark) on the design canvas:
+the design canvas (artboards "F. Friendly bento, light" and "F2. Friendly bento, dark").
+
+Build exactly this. Anything not covered here follows the same system; if a screen needs a pattern that doesn't exist yet, propose it before building it (`docs/CONTRIBUTING.md` §1).
+
+## 1. The idea in one line
+
+Calm, friendly and plain-spoken, like a helpful colleague, but with no wasted space: every screen is a **bento grid of white rounded cards** that fills the window, with the photo always the biggest card.
+
+## 2. Principles
+
+1. **The photo is the hero.** It gets the largest card, sits on a neutral mat (`--photo-mat`), and nothing tinted ever touches it.
+2. **Fill the screen.** No centred narrow columns, no big empty margins. Cards fill a 12-column grid edge to edge.
+3. **Talk like a person.** Short, warm sentences that explain ("A hair softer", "Blurry, probably a miss"). Never jargon ("execute plan", "pHash distance").
+4. **Two decision colours, one suggestion style.** Blue = keep. Orange = set aside. Culler's suggestion is the blue "Our pick" pill plus outline: a hint, not a decision.
+5. **Reassure about safety, every time it matters.** "Nothing is deleted until you say so" sits next to every destructive action.
+6. **Keyboard first.** Every action has a key, and the keys are shown in the top bar.
+
+## 3. Tokens
+
+The source of truth is `docs/design/tokens.css`. Summary:
+
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `--bg` | `#f1f0ec` | `#1c1c1b` | Page behind the cards |
+| `--card` | `#ffffff` | `#262625` | Card surface, top bar |
+| `--ink` | `#1f1f1d` | `#f1f0ec` | Headings, primary text, active nav pill |
+| `--ink-2` | `#3d3d3a` | `#d4d3ce` | Body text |
+| `--muted` | `#6b6b66` | `#a3a29d` | Secondary text, captions |
+| `--line` | `#e3e2dc` | `#353533` | Card borders |
+| `--line-2` | `#d3d2cc` | `#4a4a47` | Button borders, dividers |
+| `--keep` | `#2f6bff` | `#2f6bff` | Keep, "Our pick", primary button |
+| `--keep-ink` | `#ffffff` | `#ffffff` | Text on `--keep` |
+| `--set-aside` | `#b4470a` | `#ff9d5c` | Set-aside text and marks |
+| `--set-aside-fill` | `#ff7a1a` | `#ff7a1a` | Set-aside badges and fills |
+| `--sun` | `#f2c94c` | `#f2c94c` | Logo dot and progress marker only (decorative) |
+| `--photo-mat` | `#5a5a58` | `#5a5a58` | Behind any photo (neutral ~18% grey) |
+| `--focus` | `#2f6bff` | `#8fb0ff` | Keyboard focus ring |
+
+Light is the default for new users. Dark follows the OS setting and has a toggle. The photo mat is identical in both themes.
+
+Contrast: all text pairs pass WCAG AA (4.5:1). `--set-aside` text on `--card` passes in both themes. Keep and set-aside also differ in **shape and words** (pill vs text label, strikethrough on set-aside names), never colour alone.
+
+## 4. Type
+
+- **Family:** Nunito Sans (variable, weights 400–900), bundled with the app (no Google Fonts call at runtime). Fallback `system-ui`.
+- **Scale (px / weight / line-height):**
+  - Page title: 32 / 900 / 1.1, letter-spacing −0.02em
+  - Card title: 15.5 / 900 / 1.3
+  - Body: 14.5 / 400 / 1.5
+  - Caption and meta: 13–13.5 / 400–700 / 1.35
+  - Button: 14.5–16 / 700–800
+- Numbers use `font-variant-numeric: tabular-nums`.
+- Sentence case everywhere. No all-caps labels.
+
+## 5. Shape, space, elevation
+
+- Card radius **16 px**; photo inside a card **12 px**; thumbnails **9 px**; buttons and nav **pill (999 px)**.
+- Cards: 1 px `--line` border, no shadow (flat). The only shadow is on floating things (dialogs, toasts).
+- Grid gap **14 px**; page padding **16 px top, 22 px sides, 20 px bottom**; card padding **14–20 px**.
+- Base unit 2 px; prefer 6 / 8 / 10 / 14 / 18 / 22.
+
+## 6. Layout
+
+### Top bar (every screen)
+Height ~56 px, `--card` with bottom border. Left: logo (ink dot with a sun crescent, "Culler" 19/900). Middle: nav pills (Home, Bursts, Copies, Soft, Keepers, Holding area); the active pill is filled `--ink` with the remaining count ("58 left"). Right: shortcut hints for the current screen.
+
+### Bento grid
+12 columns, `repeat(12, minmax(0,1fr))`, auto rows, 14 px gap, fills the window height. Reference layout (Bursts, ≥1280 px wide):
+
+```
+┌──────────────────────────────┬──────────────────────┐
+│                              │ Title card     (5)   │
+│  Photo card          (7×3)   ├──────────────────────┤
+│  "Our pick" pill on photo    │ The shots      (5)   │
+│  reason line + Show sharp    ├──────────────────────┤
+│  areas                       │ Decide         (5)   │
+├────────────┬────────┬────────┴───────────┬──────────┤
+│ Progress(4)│So far(3)│ About this shot (3) │Up next(2)│
+└────────────┴────────┴────────────────────┴──────────┘
+```
+
+Breakpoints:
+- **≥1280 px:** as above.
+- **900–1279 px:** photo spans 12 (full width), the right column cards sit in a row of 3 beneath it, the bottom row wraps to 2×2.
+- **<900 px (tablet):** single column; the decision card sticks to the bottom of the viewport.
+
+## 7. Components
+
+- **Card:** `--card`, 1 px `--line`, radius 16. Optional title (15.5/900) top-left.
+- **Photo card:** photo on `--photo-mat`, radius 12, fills the card. The "Our pick" pill top-left inside the photo. Under it: one reason line (bold file name + muted sentence) and a secondary pill button ("Show sharp areas", which toggles the sharpness boxes).
+- **Shot thumbnail:** 3:2, radius 9, caption below (bold short name + muted or coloured note). Suggested: 3 px `--keep` outline, offset 2 px, caption "Our pick" in `--keep`. Set aside: 55% opacity, name struck through, caption in `--set-aside`. Kept by user: solid `--keep` check badge top-right.
+- **Primary button:** pill, `--keep` fill, white text, 16/800, full card width ("Keep our pick, set the rest aside").
+- **Secondary button:** pill, `--card` fill, 1 px `--line-2` border, 700 weight. A set-aside button uses `--set-aside` text.
+- **Reassurance line:** 13 px `--muted`, centred, under destructive or batch actions.
+- **Nav pill:** 6×13 padding, 700 weight; active = `--ink` fill, `--card` text.
+- **Progress hill:** a hand-drawn bell curve in `--ink` with a `--sun` dot at the current position, a dotted midline, and a heading ("Over the hill") plus a muted line ("73% done. Mostly quick calls from here."). Before 50%: "Still climbing".
+- **Stat list:** two columns, label in `--ink-2`, value bold, tabular numbers.
+- **Up next:** 2 square thumbnails of the next pile + muted caption.
+- **Sharp areas overlay** (on demand): the frame is split into a 6×4 grid; the 3 sharpest tiles get a 3 px `--keep` box. No numbers by default; numbers show on hover.
+- **Dialog:** `--card`, radius 16, shadow `0 24px 60px -20px rgba(0,0,0,.45)`, max 560 px wide. Title 22/900, body 14.5, buttons right-aligned.
+- **Toast:** `--ink` pill bottom-centre, `--card` text, 2.5 s, says what happened using the button's own verb ("Kept 2042", "Set aside 3 photos").
+
+## 8. Screens (same grid, same components)
+
+| Screen | Photo card shows | Right column | Bottom row |
+|---|---|---|---|
+| **Home** | Summary hero: biggest wins ("1,240 copies, 310 soft, 212 bursts") as three large cards instead of a photo | Libraries, Add a folder | Progress, space you'll get back, AI on/off and device |
+| **Every photo** | Contact grid of thumbnails filling the 7 columns (paged) | Selected photo details | Filters (date, camera, rating) |
+| **Bursts** | Suggested frame | Title, the shots, Decide | Progress, So far, About this shot, Up next |
+| **Copies** | The copy Culler keeps | List of the identical copies with folders; "Keep this copy" | Space you'll get back, Up next |
+| **Soft** | Photo with sharp-areas overlay on | Why it looks soft; Keep anyway / Set aside | Progress, Up next |
+| **Keepers** | Contact grid | Ratings and labels, XMP status | Export to Lightroom note |
+| **Holding area** | Contact grid of set-aside photos (dimmed) | Batch list with "Put them back" and "Send to Trash" | Safety explainer |
+| **Full screen / compare** | 1–4 photos side by side on `--photo-mat`, synced zoom at 100% | Slim info strip | none |
+| **First run** | Big "Choose a folder" card | What happens next, 3 short lines | Privacy and safety promises |
+
+## 9. Words
+
+| Say | Not |
+|---|---|
+| Keep | Pick, accept, approve |
+| Set aside | Reject, delete, trash (until the final step) |
+| Our pick | AI suggestion, recommended, best |
+| Pile (on the Bursts screen), burst, lookalikes | Stack, cluster, group |
+| Copies | Exact duplicates, dupes |
+| Soft | Blurry (fine in captions), low focus score |
+| Holding area | Quarantine, staging |
+| Send to Trash | Delete permanently (only when it really is permanent) |
+| Put them back | Restore, undo |
+
+Captions are short and human: "A hair softer", "Blurry, probably a miss", "Sharpest of the three". Numbers support the words, never replace them.
+
+Keyboard: `P` keep, `X` set aside, `U` clear, `1`–`5` stars, `A` keep our pick, `Space` full screen, `C` compare, `S` show sharp areas, arrows to move.
+
+## 10. Motion
+
+- Only in answer to an action: a keep or set-aside mark animates in over 150 ms; cards re-flow with a 200 ms ease-out when a pile is done; the next pile slides in from the right (240 ms).
+- No idle animation. `prefers-reduced-motion`: all transitions off.
+
+## 11. Accessibility
+
+- Real `<button>`, `<a>`, `<input>` + `<label>` only. Visible 2 px `--focus` ring, offset 2 px.
+- Every photo has alt text (file name and state, e.g. "DSCF2042, our pick").
+- Hit targets ≥ 40 px tall for buttons in the decision card.
+- Screen-reader live region announces each decision and progress change.
+
+## 12. Never
+
+- A tinted or coloured background behind a photo.
+- A third decision colour, or the suggestion styled like a decision.
+- Centred narrow layouts with empty side margins.
+- Gradient decoration, drop shadows on cards, emoji in the UI.
+- Fonts loaded from the internet at runtime.

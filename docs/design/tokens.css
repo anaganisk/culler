@@ -1,0 +1,84 @@
+/* Culler design tokens: Friendly bento (approved 2026-12-16).
+   Source of truth for colours, type and shape. See docs/DESIGN.md. */
+
+:root,
+[data-theme="light"] {
+  --bg: #f1f0ec;
+  --card: #ffffff;
+  --ink: #1f1f1d;
+  --ink-2: #3d3d3a;
+  --muted: #6b6b66;
+  --line: #e3e2dc;
+  --line-2: #d3d2cc;
+  --keep: #2f6bff;
+  --keep-ink: #ffffff;
+  --set-aside: #b4470a;       /* text and marks */
+  --set-aside-fill: #ff7a1a;  /* badges and fills */
+  --sun: #f2c94c;             /* decorative only: logo dot, progress marker */
+  --photo-mat: #5a5a58;       /* neutral surround for every photo */
+  --focus: #2f6bff;
+  --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme="dark"] {
+  --bg: #1c1c1b;
+  --card: #262625;
+  --ink: #f1f0ec;
+  --ink-2: #d4d3ce;
+  --muted: #a3a29d;
+  --line: #353533;
+  --line-2: #4a4a47;
+  --keep: #2f6bff;
+  --keep-ink: #ffffff;
+  --set-aside: #ff9d5c;
+  --set-aside-fill: #ff7a1a;
+  --sun: #f2c94c;
+  --photo-mat: #5a5a58;
+  --focus: #8fb0ff;
+  --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1c1c1b;
+    --card: #262625;
+    --ink: #f1f0ec;
+    --ink-2: #d4d3ce;
+    --muted: #a3a29d;
+    --line: #353533;
+    --line-2: #4a4a47;
+    --set-aside: #ff9d5c;
+    --focus: #8fb0ff;
+    --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+  }
+}
+
+:root {
+  /* type: Nunito Sans, bundled locally */
+  --font: "Nunito Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --fs-title: 32px;   --fw-title: 900;  --lh-title: 1.1;
+  --fs-card: 15.5px;  --fw-card: 900;
+  --fs-body: 14.5px;  --lh-body: 1.5;
+  --fs-caption: 13px;
+
+  /* shape */
+  --r-card: 16px;
+  --r-photo: 12px;
+  --r-thumb: 9px;
+  --r-pill: 999px;
+
+  /* space */
+  --gap: 14px;
+  --pad-page: 16px 22px 20px;
+  --pad-card: 16px 18px;
+
+  /* motion */
+  --t-mark: 150ms;
+  --t-reflow: 200ms;
+  --t-next: 240ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-mark: 0ms; --t-reflow: 0ms; --t-next: 0ms; }
+}
