@@ -34,7 +34,7 @@
       "preview_edge": null,
       "camera_found": false,
       "note": "ARRIRAW cinema frame; not read by LibRaw 0.22. LibRaw: Unsupported file format or not RAW file",
-      "error": "b'Unsupported file format or not RAW file'"
+      "error": "Culler can't read this kind of RAW file yet"
     },
     {
       "maker": "Sony",
@@ -75,7 +75,7 @@
       "preview_edge": null,
       "camera_found": false,
       "note": "Casio QV-11 (1995) .cam; not read by LibRaw 0.22. LibRaw: Unsupported file format or not RAW file",
-      "error": "b'Unsupported file format or not RAW file'"
+      "error": "Culler can't read this kind of RAW file yet"
     },
     {
       "maker": "Canon",
@@ -273,7 +273,7 @@
       "preview_edge": null,
       "camera_found": true,
       "note": "GoPro's VC-5 compression needs LibRaw built with the GoPro SDK, which rawpy's wheels leave out. LibRaw: Unsupported file format or not RAW file",
-      "error": "b'Unsupported file format or not RAW file'"
+      "error": "Culler can't read this kind of RAW file yet"
     },
     {
       "maker": "Phase One",

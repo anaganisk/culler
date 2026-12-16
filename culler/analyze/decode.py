@@ -41,6 +41,10 @@ class DecodeError(Exception):
     """The file is unreadable, truncated or not an image. Recorded, never fatal."""
 
 
+class UnsupportedFormat(DecodeError):
+    """LibRaw doesn't read this kind of file. The message is a whole sentence for users."""
+
+
 class DecoderMissing(DecodeError):
     """Reading this file needs an optional extra that isn't installed."""
 
@@ -172,6 +176,19 @@ def _rawpy_source(path: Path, stack: ExitStack) -> str | BinaryIO:
     return text
 
 
+_LIBRAW_UNSUPPORTED = "Unsupported file format or not RAW file"
+UNSUPPORTED_RAW = "Culler can't read this kind of RAW file yet"
+
+
+def _raw_error(exc: Exception) -> DecodeError:
+    """LibRaw's errors carry bytes: turn them into plain text, never a b'...' repr."""
+    parts = [a.decode(errors="replace") if isinstance(a, bytes) else str(a) for a in exc.args]
+    text = " ".join(parts).strip()
+    if isinstance(exc, rawpy.LibRawFileUnsupportedError) or text == _LIBRAW_UNSUPPORTED:
+        return UnsupportedFormat(UNSUPPORTED_RAW)
+    return DecodeError(text or type(exc).__name__)
+
+
 def _open_raw(path: Path, edge: int) -> Decoded:
     fields: Fields = (None, None, None)
     try:
@@ -186,7 +203,7 @@ def _open_raw(path: Path, edge: int) -> Decoded:
                 rgb = raw.postprocess(half_size=True, use_camera_wb=True, output_bps=8)
                 img, source = _shrink(Image.fromarray(rgb), edge), "demosaic"
     except (rawpy.LibRawError, rawpy.NotSupportedError, OSError, ValueError) as exc:
-        raise DecodeError(str(exc) or type(exc).__name__) from exc
+        raise _raw_error(exc) from exc
     # The RAW header comes first: LibRaw gives a preview without EXIF its own (renamed camera,
     # no sub-seconds), which would split bursts. The preview's EXIF fills what the header lacks.
     meta = read_raw_metadata(path)

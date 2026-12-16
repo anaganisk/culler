@@ -8,10 +8,11 @@ from typing import Any
 
 import numpy as np
 import pytest
+import rawpy
 from PIL import Image
 
 from culler.analyze import decode as decode_module
-from culler.analyze.decode import Decoded, DecodeError, decode
+from culler.analyze.decode import Decoded, DecodeError, UnsupportedFormat, decode
 from culler.scan.pairing import role_of
 from tests.fixtures import assert_in_temp
 from tests.fixtures.dng import make_dng
@@ -170,6 +171,28 @@ def test_fake_raw_is_a_decode_error(tmp_path: Path) -> None:
     path = _write(tmp_path, fake_raw("CR3", 1), "IMG_0001.CR3")
     with pytest.raises(DecodeError):
         decode(path, "raw")
+
+
+def test_unsupported_raw_says_so_in_plain_words(tmp_path: Path) -> None:
+    path = _write(tmp_path, fake_raw("CR3", 1), "IMG_0002.CR3")
+    with pytest.raises(UnsupportedFormat) as info:
+        decode(path, "raw")
+    assert str(info.value) == "Culler can't read this kind of RAW file yet"
+    assert isinstance(info.value, DecodeError)
+
+
+def test_other_libraw_errors_are_plain_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_imread(source: object) -> object:
+        raise rawpy.LibRawIOError(b"Input/output error")
+
+    monkeypatch.setattr(rawpy, "imread", failing_imread)
+    path = _write(tmp_path, make_dng(), "a.dng")
+    with pytest.raises(DecodeError) as info:
+        decode(path, "raw")
+    assert not isinstance(info.value, UnsupportedFormat)
+    assert str(info.value) == "Input/output error"
 
 
 def test_empty_raw_is_a_decode_error(tmp_path: Path) -> None:

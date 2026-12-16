@@ -13,10 +13,11 @@ from culler.analyze.cache import cache_dir
 from culler.analyze.hashing import CHUNK, full_hash, quick_hash
 from culler.analyze.metrics import hamming
 from culler.analyze.runner import AnalyzeReport, analyze_library, unsigned64
+from culler.analyze.worker import Task, run
 from culler.catalog.db import Catalog
 from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
-from tests.fixtures.images import encode_jpeg, scene
+from tests.fixtures.images import encode_jpeg, fake_raw, scene
 from tests.fixtures.library import Manifest, build_library
 
 Row = dict[str, Any]
@@ -265,3 +266,12 @@ def test_quick_hash_reads_only_the_ends(tmp_path: Path) -> None:
     small = tmp_path / "small.bin"
     small.write_bytes(b"tiny")
     assert quick_hash(small) != quick_hash(tmp_path / "a.bin")
+
+
+def test_unsupported_raw_error_reads_plainly(tmp_path: Path) -> None:
+    path = tmp_path / "IMG_0003.CR3"
+    assert_in_temp(path)
+    path.write_bytes(fake_raw("CR3", 3))
+    result = run(Task(1, str(path), "raw", True, str(tmp_path / "cache")))
+    assert result.error == "Culler can't read this kind of RAW file yet"
+    assert result.analysed

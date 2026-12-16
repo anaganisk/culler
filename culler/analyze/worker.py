@@ -9,7 +9,13 @@ import numpy as np
 from PIL import Image
 
 from culler.analyze.cache import cache_rel, write_jpeg
-from culler.analyze.decode import THUMB_EDGE, DecodeError, DecoderMissing, decode
+from culler.analyze.decode import (
+    THUMB_EDGE,
+    DecodeError,
+    DecoderMissing,
+    UnsupportedFormat,
+    decode,
+)
 from culler.analyze.hashing import quick_hash
 from culler.analyze.metrics import measure
 
@@ -56,6 +62,8 @@ def run(task: Task) -> Result:
         d = decode(path, task.role)
     except DecoderMissing as exc:
         return Result(task.file_id, qh, error=str(exc), decoder_missing=True)
+    except UnsupportedFormat as exc:  # already a whole sentence
+        return Result(task.file_id, qh, analysed=True, error=str(exc))
     except DecodeError as exc:
         return Result(task.file_id, qh, analysed=True, error=f"Couldn't open the photo: {exc}")
     if min(d.image.size) < 16:
