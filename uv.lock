@@ -95,14 +95,12 @@ source = { editable = "." }
 dependencies = [
     { name = "numpy" },
     { name = "pillow" },
+    { name = "rawpy" },
 ]
 
 [package.optional-dependencies]
 heic = [
     { name = "pillow-heif" },
-]
-raw = [
-    { name = "rawpy" },
 ]
 
 [package.dev-dependencies]
@@ -119,9 +117,9 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pillow-heif", marker = "extra == 'heic'", specifier = ">=1.9.0" },
-    { name = "rawpy", marker = "extra == 'raw'", specifier = ">=0.28.0" },
+    { name = "rawpy", specifier = ">=0.28.0" },
 ]
-provides-extras = ["heic", "raw"]
+provides-extras = ["heic"]
 
 [package.metadata.requires-dev]
 dev = [

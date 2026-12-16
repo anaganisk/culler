@@ -7,11 +7,11 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.5.5",
     "pillow>=13.0.0",
+    "rawpy>=0.28.0",  # RAW previews and demosaic (LibRaw)
 ]
 
 [project.optional-dependencies]
 heic = ["pillow-heif>=1.9.0"]  # iPhone photos
-raw = ["rawpy>=0.28.0"]  # previews for RAW files with no JPEG partner
 
 [project.scripts]
 culler = "culler.cli:main"

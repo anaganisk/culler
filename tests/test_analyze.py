@@ -55,15 +55,16 @@ def test_every_photo_is_measured_or_explained(
     photos = cat.conn.execute(
         "SELECT count(DISTINCT photo_id) FROM files WHERE photo_id IS NOT NULL"
     ).fetchone()[0]
-    # Every photo has exactly one measured file, except RAW-only ones (rawpy isn't installed).
-    assert len(a) == photos - len(m.raw_only)
-    assert report.decoder_missing == len(m.raw_only)
-    for rel in m.corrupt:
+    # Every photo has exactly one measured file. The fixture's RAW-only files are opaque fake
+    # bytes for now, so LibRaw records them as errors (Task 4 swaps in a real DNG).
+    assert len(a) == photos
+    assert report.decoder_missing == 0
+    for rel in [*m.corrupt, *m.raw_only]:
         assert a[rel]["error"], rel
         assert a[rel]["sharpness"] is None
     ok = [r for r in a.values() if r["error"] is None]
     assert all(r["sharpness"] is not None and r["thumb"] for r in ok)
-    assert report.errors == len(m.corrupt)
+    assert report.errors == len(m.corrupt) + len(m.raw_only)
 
 
 def test_raw_half_of_a_pair_is_hashed_not_measured(
@@ -78,13 +79,13 @@ def test_raw_half_of_a_pair_is_hashed_not_measured(
         assert files[pair.raw]["needs_analysis"] == 0
 
 
-def test_raw_only_stays_queued_without_the_extra(
+def test_unreadable_raw_only_is_done_with_an_error(
     analysed: tuple[Manifest, Catalog, AnalyzeReport],
 ) -> None:
     m, cat, _ = analysed
     files = file_rows(cat)
     for rel in m.raw_only:
-        assert files[rel]["needs_analysis"] == 1
+        assert files[rel]["needs_analysis"] == 0
         assert files[rel]["quick_hash"] is not None
 
 
@@ -200,7 +201,7 @@ def _fresh(tmp_path: Path) -> tuple[Manifest, Catalog, int]:
 
 
 def test_stop_and_resume(tmp_path: Path) -> None:
-    m, cat, lib = _fresh(tmp_path)
+    _, cat, lib = _fresh(tmp_path)
     stop = threading.Event()
     first = analyze_library(cat, lib, workers=0, stop=stop, progress=lambda done, _: stop.set())
     assert first.stopped
@@ -212,7 +213,7 @@ def test_stop_and_resume(tmp_path: Path) -> None:
     left = cat.conn.execute(
         "SELECT count(*) FROM files WHERE needs_analysis = 1 AND role != 'xmp'"
     ).fetchone()[0]
-    assert left == len(m.raw_only)
+    assert left == 0
     cat.close()
 
 
@@ -245,8 +246,8 @@ def test_changed_file_is_reanalysed(tmp_path: Path) -> None:
 
 
 def test_raw_only_with_rawpy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the `raw` extra installed, the embedded preview is used. rawpy is faked here:
-    there is no real RAW file in the fixtures yet."""
+    """The embedded preview is used. rawpy is faked here: the shared fixture library has no
+    real RAW file yet."""
     m, cat, lib = _fresh(tmp_path)
     preview = encode_jpeg(scene(4242, 900, 600), quality=90)
 
