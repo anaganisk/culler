@@ -22,7 +22,7 @@ from tests.fixtures.images import Exif, encode_jpeg, resize, scene
 
 # TIFF field types.
 _BYTE, _ASCII, _SHORT, _LONG, _RATIONAL, _SRATIONAL = 1, 2, 3, 4, 5, 10
-_FORMAT = {_BYTE: "B", _ASCII: "B", _SHORT: "H", _LONG: "I"}
+_FORMAT = {_BYTE: "B", _SHORT: "H", _LONG: "I"}
 
 # Tags.
 _NEW_SUBFILE_TYPE = 254

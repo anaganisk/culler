@@ -13,15 +13,20 @@ from __future__ import annotations
 import unicodedata
 from dataclasses import dataclass, field
 
+# Every RAW format LibRaw reads. `.tif`/`.tiff` stay images: decode() retries them as RAWs.
 RAW_EXTS = frozenset(
     [
         ".3fr",
         ".ari",
+        ".arq",
         ".arw",
         ".bay",
+        ".cam",
+        ".cap",
         ".cr2",
         ".cr3",
         ".crw",
+        ".cs1",
         ".dcr",
         ".dng",
         ".erf",
@@ -30,7 +35,10 @@ RAW_EXTS = frozenset(
         ".iiq",
         ".k25",
         ".kdc",
+        ".lri",
+        ".mdc",
         ".mef",
+        ".mfw",
         ".mos",
         ".mrw",
         ".nef",
@@ -40,11 +48,14 @@ RAW_EXTS = frozenset(
         ".pef",
         ".raf",
         ".raw",
+        ".rdc",
         ".rw2",
         ".rwl",
+        ".rwz",
         ".sr2",
         ".srf",
         ".srw",
+        ".sti",
         ".x3f",
     ]
 )

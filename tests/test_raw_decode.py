@@ -1,0 +1,152 @@
+"""RAW previews for every format (R9): embedded preview first, half-size demosaic otherwise."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from culler.analyze.decode import DecodeError, decode
+from culler.scan.pairing import role_of
+from tests.fixtures import assert_in_temp
+from tests.fixtures.dng import make_dng
+from tests.fixtures.images import RGB, Exif, encode_jpeg, fake_raw, scene
+
+META = Exif(
+    make="Fujifilm", model="X-T5", taken="2024:05:06 07:08:09", subsec="123", offset="+05:30"
+)
+
+
+def _write(tmp_path: Path, data: bytes, name: str) -> Path:
+    path = tmp_path / name
+    assert_in_temp(path)
+    path.write_bytes(data)
+    return path
+
+
+def _diff(img: Image.Image, expected: RGB) -> float:
+    """Mean absolute difference after scaling `expected` to the decoded size."""
+    ref = Image.fromarray(np.ascontiguousarray(expected)).resize(img.size)
+    return float(np.abs(np.asarray(img, np.float32) - np.asarray(ref, np.float32)).mean())
+
+
+def _corr(img: Image.Image, expected: RGB) -> float:
+    """Correlation of the grey levels after scaling `expected` to the decoded size."""
+    ref = Image.fromarray(np.ascontiguousarray(expected)).resize(img.size).convert("L")
+    a = np.asarray(img.convert("L"), np.float64).ravel()
+    return float(np.corrcoef(a, np.asarray(ref, np.float64).ravel())[0, 1])
+
+
+def test_embedded_preview(tmp_path: Path) -> None:
+    path = _write(tmp_path, make_dng(exif=META, seed=4), "a.DNG")
+    d = decode(path, "raw", 512)
+    assert d.source == "embedded"
+    assert max(d.image.size) <= 512
+    assert d.image.mode == "RGB"
+    assert (d.width, d.height) == (600, 400)
+    assert d.camera == "Fujifilm X-T5"
+    assert d.taken_at == "2024-05-06 07:08:09.123"
+    assert d.tz_offset == "+05:30"
+    assert _diff(d.image, scene(4, 600, 400)) < 12
+
+
+def test_no_preview_demosaics(tmp_path: Path) -> None:
+    path = _write(tmp_path, make_dng(preview=False, exif=META, seed=4), "b.dng")
+    d = decode(path, "raw")
+    assert d.source == "demosaic"
+    assert d.image.size == (300, 200)
+    assert (d.width, d.height) == (600, 400)
+    assert d.camera == "Fujifilm X-T5"
+    assert d.taken_at == "2024-05-06 07:08:09.123"
+    assert _corr(d.image, scene(4, 600, 400)) > 0.6  # the scene, not noise
+    assert _corr(d.image, scene(5, 600, 400)) < 0.5
+
+
+def test_header_time_beats_librarys_synthetic_exif(tmp_path: Path) -> None:
+    """LibRaw gives an EXIF-less preview its own EXIF (renamed camera, no sub-seconds)."""
+    leica = Exif("Leica Camera AG", "LEICA Q2", "2024:06:13 10:00:00", subsec="250")
+    d = decode(_write(tmp_path, make_dng(exif=leica), "L.DNG"), "raw")
+    assert d.camera == "Leica Camera AG LEICA Q2"
+    assert d.taken_at == "2024-06-13 10:00:00.250"
+
+
+def test_small_preview_falls_back_to_demosaic(tmp_path: Path) -> None:
+    path = _write(tmp_path, make_dng(preview_edge=320), "c.dng")
+    d = decode(path, "raw")
+    assert d.source == "demosaic"
+    assert d.camera is not None
+
+
+def test_preview_at_640_is_used(tmp_path: Path) -> None:
+    path = _write(tmp_path, make_dng(preview_edge=640), "d.dng")
+    assert decode(path, "raw").source == "embedded"
+
+
+def _rotations(img: RGB) -> dict[int, RGB]:
+    return {3: np.rot90(img, 2), 6: np.rot90(img, -1), 8: np.rot90(img, 1)}
+
+
+@pytest.mark.parametrize("orientation", [3, 6, 8])
+def test_flip_rotates_the_embedded_preview(tmp_path: Path, orientation: int) -> None:
+    """The fixture's preview JPEG has no EXIF orientation, so LibRaw's flip decides."""
+    path = _write(tmp_path, make_dng(orientation=orientation, seed=9), "r.dng")
+    d = decode(path, "raw")
+    assert d.source == "embedded"
+    portrait = orientation != 3
+    assert (d.width, d.height) == ((400, 600) if portrait else (600, 400))
+    assert (d.image.width < d.image.height) == portrait
+    diffs = {o: _diff(d.image, img) for o, img in _rotations(scene(9, 600, 400)).items()}
+    assert min(diffs, key=lambda o: diffs[o]) == orientation, diffs
+
+
+def test_rotated_without_preview_is_portrait(tmp_path: Path) -> None:
+    path = _write(tmp_path, make_dng(orientation=6, preview=False, seed=9), "p.dng")
+    d = decode(path, "raw")
+    assert d.source == "demosaic"
+    assert (d.width, d.height) == (400, 600)
+    assert d.image.size == (200, 300)
+    diffs = {o: _diff(d.image, img) for o, img in _rotations(scene(9, 600, 400)).items()}
+    assert min(diffs, key=lambda o: diffs[o]) == 6, diffs
+
+
+def test_fake_raw_is_a_decode_error(tmp_path: Path) -> None:
+    path = _write(tmp_path, fake_raw("CR3", 1), "IMG_0001.CR3")
+    with pytest.raises(DecodeError):
+        decode(path, "raw")
+
+
+def test_empty_raw_is_a_decode_error(tmp_path: Path) -> None:
+    with pytest.raises(DecodeError):
+        decode(_write(tmp_path, b"", "empty.NEF"), "raw")
+
+
+def test_tif_that_is_a_raw_decodes_through_rawpy(tmp_path: Path) -> None:
+    """Kodak DCS RAWs are TIFFs Pillow can't open; LibRaw can."""
+    path = _write(tmp_path, make_dng(preview=False, exif=META), "dcs.tif")
+    assert role_of(path.name) == "image"
+    d = decode(path, "image")
+    assert d.source == "demosaic"
+    assert d.camera == "Fujifilm X-T5"
+
+
+def test_broken_tif_is_still_a_decode_error(tmp_path: Path) -> None:
+    with pytest.raises(DecodeError):
+        decode(_write(tmp_path, b"This is not a TIFF.\n", "bad.tiff"), "image")
+
+
+def test_jpeg_source_is_image(tmp_path: Path) -> None:
+    path = _write(tmp_path, encode_jpeg(scene(1), exif=META), "a.jpg")
+    assert decode(path, "jpeg").source == "image"
+
+
+@pytest.mark.parametrize(
+    "ext", [".arq", ".sti", ".mdc", ".cam", ".lri", ".cs1", ".rwz", ".mfw", ".cap", ".rdc"]
+)
+def test_more_raw_extensions(ext: str) -> None:
+    assert role_of(f"photo{ext.upper()}") == "raw"
+
+
+def test_tiff_stays_an_image() -> None:
+    assert role_of("scan.tif") == role_of("scan.TIFF") == "image"

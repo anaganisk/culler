@@ -2,8 +2,11 @@
 
 - JPEG: Pillow's draft mode scales in the DCT, so a 24 MP file decodes at ~1/8 the cost.
 - HEIC: through pillow-heif, when the `heic` extra is installed.
-- RAW: the embedded preview through rawpy, when the `raw` extra is installed. A RAW with a
-  JPEG partner is never decoded: the pair is analysed through its JPEG.
+- RAW (R9): the embedded preview through rawpy (LibRaw) when it is a usable size, otherwise a
+  half-size demosaic. Capture time and camera come from the RAW header (`rawmeta`), else
+  from the preview's EXIF. A RAW with a JPEG partner is never decoded: the pair is analysed
+  through its JPEG.
+- TIFF: Pillow first; a `.tif` Pillow can't open is retried as a RAW (Kodak DCS RAWs are TIFFs).
 """
 
 from __future__ import annotations
@@ -14,11 +17,16 @@ from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
+import numpy as np
+import rawpy
 from PIL import ExifTags, Image, ImageOps
+
+from culler.analyze.rawmeta import camera_name, format_taken, read_raw_metadata
 
 ANALYSIS_EDGE = 1024  # long edge used for measurements
 THUMB_EDGE = 480
 PREVIEW_EDGE = 2560
+MIN_EMBEDDED_EDGE = 640  # a smaller embedded preview is too coarse: demosaic instead
 
 _SUBSEC = 0x9291
 _OFFSET = 0x9011
@@ -40,6 +48,18 @@ class Decoded:
     taken_at: str | None
     tz_offset: str | None
     camera: str | None
+    source: str  # "embedded" (RAW preview) | "demosaic" (RAW data) | "image" (Pillow)
+
+
+Fields = tuple[str | None, str | None, str | None]  # taken_at, tz_offset, camera
+
+# LibRaw's sizes.flip -> the turn that shows the image upright.
+_FLIP = {
+    3: Image.Transpose.ROTATE_180,
+    5: Image.Transpose.ROTATE_90,  # counter-clockwise
+    6: Image.Transpose.ROTATE_270,  # clockwise
+}
+_TIF_EXTS = frozenset({".tif", ".tiff"})
 
 
 def _optional(name: str) -> ModuleType | None:
@@ -63,21 +83,19 @@ def _register_heif() -> bool:
     return True
 
 
-def _exif_fields(img: Image.Image) -> tuple[str | None, str | None, str | None]:
+def _exif_fields(img: Image.Image) -> Fields:
     exif = img.getexif()
     sub = exif.get_ifd(ExifTags.IFD.Exif)
     taken = sub.get(ExifTags.Base.DateTimeOriginal) or exif.get(ExifTags.Base.DateTime)
-    taken_at = None
-    if isinstance(taken, str) and len(taken) >= 19 and taken[:4].isdigit():
-        taken_at = taken[:10].replace(":", "-") + taken[10:19]
-        subsec = str(sub.get(_SUBSEC, "")).strip()
-        if subsec.isdigit():
-            taken_at += "." + subsec[:3].ljust(3, "0")
     offset = sub.get(_OFFSET)
-    make = str(exif.get(ExifTags.Base.Make, "")).strip("\x00 ")
-    model = str(exif.get(ExifTags.Base.Model, "")).strip("\x00 ")
-    camera = f"{make} {model}".strip() or None
-    return taken_at, (str(offset) if offset else None), camera
+    camera = camera_name(exif.get(ExifTags.Base.Make), exif.get(ExifTags.Base.Model))
+    return format_taken(taken, sub.get(_SUBSEC)), (str(offset) if offset else None), camera
+
+
+def _shrink(img: Image.Image, edge: int) -> Image.Image:
+    out = img.convert("RGB")
+    out.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+    return out
 
 
 def _finish(img: Image.Image, edge: int, full_size: tuple[int, int] | None = None) -> Decoded:
@@ -88,9 +106,8 @@ def _finish(img: Image.Image, edge: int, full_size: tuple[int, int] | None = Non
     if orientation in (5, 6, 7, 8):
         full_w, full_h = full_h, full_w
     img.load()
-    out = ImageOps.exif_transpose(img).convert("RGB")
-    out.thumbnail((edge, edge), Image.Resampling.LANCZOS)
-    return Decoded(out, full_w, full_h, taken_at, offset, camera)
+    out = _shrink(ImageOps.exif_transpose(img), edge)
+    return Decoded(out, full_w, full_h, taken_at, offset, camera, "image")
 
 
 def _open_pillow(path: Path, edge: int) -> Decoded:
@@ -104,28 +121,61 @@ def _open_pillow(path: Path, edge: int) -> Decoded:
         raise DecodeError(str(exc) or type(exc).__name__) from exc
 
 
+def _turn(img: Image.Image, flip: int) -> Image.Image:
+    return img.transpose(_FLIP[flip]) if flip in _FLIP else img
+
+
+def _embedded(raw: rawpy.RawPy, edge: int, flip: int) -> tuple[Image.Image, Fields] | None:
+    """The embedded preview, upright and shrunk, or None if it's missing, unusable or small."""
+    try:
+        thumb = raw.extract_thumb()
+    except rawpy.LibRawError:
+        return None
+    if thumb.format == rawpy.ThumbFormat.BITMAP and isinstance(thumb.data, np.ndarray):
+        img = Image.fromarray(thumb.data)
+        if max(img.size) < MIN_EMBEDDED_EDGE:
+            return None
+        return _shrink(_turn(img, flip), edge), (None, None, None)
+    if thumb.format != rawpy.ThumbFormat.JPEG or not isinstance(thumb.data, bytes):
+        return None
+    try:
+        with Image.open(io.BytesIO(thumb.data)) as jpeg:
+            if max(jpeg.size) < MIN_EMBEDDED_EDGE:
+                return None
+            jpeg.draft("RGB", (edge, edge))
+            fields = _exif_fields(jpeg)
+            jpeg.load()
+            if ExifTags.Base.Orientation in jpeg.getexif():
+                upright = ImageOps.exif_transpose(jpeg)
+            else:  # no EXIF orientation in the preview: LibRaw's flip decides
+                upright = _turn(jpeg, flip)
+            return _shrink(upright, edge), fields
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None  # an unreadable preview: demosaic instead
+
+
 def _open_raw(path: Path, edge: int) -> Decoded:
-    rawpy = _optional("rawpy")
-    if rawpy is None:
-        raise DecoderMissing("RAW previews need the 'raw' extra (rawpy)")
+    fields: Fields = (None, None, None)
     try:
         with rawpy.imread(str(path)) as raw:
-            thumb = raw.extract_thumb()
-    except Exception as exc:  # rawpy raises its own LibRaw error types
+            width, height, flip = raw.sizes.width, raw.sizes.height, raw.sizes.flip
+            if flip in (5, 6):
+                width, height = height, width
+            found = _embedded(raw, edge, flip)
+            if found is not None:
+                (img, fields), source = found, "embedded"
+            else:  # postprocess applies the flip itself
+                rgb = raw.postprocess(half_size=True, use_camera_wb=True, output_bps=8)
+                img, source = _shrink(Image.fromarray(rgb), edge), "demosaic"
+    except (rawpy.LibRawError, rawpy.NotSupportedError, OSError, ValueError) as exc:
         raise DecodeError(str(exc) or type(exc).__name__) from exc
-    if thumb.format == rawpy.ThumbFormat.JPEG:
-        return _open_bytes(thumb.data, edge)
-    return _finish(Image.fromarray(thumb.data), edge)
-
-
-def _open_bytes(data: bytes, edge: int) -> Decoded:
-    try:
-        with Image.open(io.BytesIO(data)) as img:
-            full_size = img.size
-            img.draft("RGB", (edge, edge))
-            return _finish(img, edge, full_size)
-    except (OSError, SyntaxError, ValueError) as exc:
-        raise DecodeError(str(exc) or type(exc).__name__) from exc
+    # The RAW header comes first: LibRaw gives a preview without EXIF its own (renamed camera,
+    # no sub-seconds), which would split bursts. The preview's EXIF fills what the header lacks.
+    meta = read_raw_metadata(path)
+    taken_at = meta.taken_at or fields[0]
+    offset = meta.tz_offset or fields[1]
+    camera = meta.camera or fields[2]
+    return Decoded(img, width, height, taken_at, offset, camera, source)
 
 
 def decode(path: Path, role: str, edge: int = ANALYSIS_EDGE) -> Decoded:
@@ -133,4 +183,12 @@ def decode(path: Path, role: str, edge: int = ANALYSIS_EDGE) -> Decoded:
         return _open_raw(path, edge)
     if role == "heic" and not _register_heif():
         raise DecoderMissing("HEIC photos need the 'heic' extra (pillow-heif)")
-    return _open_pillow(path, edge)
+    try:
+        return _open_pillow(path, edge)
+    except DecodeError as pillow_error:
+        if role != "image" or path.suffix.lower() not in _TIF_EXTS:
+            raise
+        try:
+            return _open_raw(path, edge)
+        except DecodeError:
+            raise pillow_error from None  # Pillow's message is the clearer one

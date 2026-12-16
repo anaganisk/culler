@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from tests.fixtures import images as im
+from tests.fixtures.dng import make_dng
 from tests.fixtures.xmp import xmp_sidecar
 
 BASE_MTIME = 1_717_236_000  # 2024-06-01T10:00:00Z; each file gets BASE_MTIME + 60 * n
@@ -166,6 +167,20 @@ class _Writer:
     def raw(self, rel: str, seed: int, scene: int | None) -> str:
         ext = rel.rsplit(".", 1)[1]
         return self.put(rel, im.fake_raw(ext, seed), FileEntry("raw", scene, ["fake-raw"]))
+
+    def dng(
+        self,
+        rel: str,
+        seed: int,
+        scene: int,
+        exif: im.Exif,
+        *,
+        preview: bool = True,
+        orientation: int = 1,
+    ) -> str:
+        """A real, decodable DNG of `im.scene(seed)`."""
+        data = make_dng(seed=seed, exif=exif, preview=preview, orientation=orientation)
+        return self.put(rel, data, FileEntry("raw", scene, ["dng"]))
 
     def xmp(self, rel: str, rating: int) -> str:
         return self.put(rel, xmp_sidecar(rating).encode("utf-8"), FileEntry("xmp"))
@@ -357,7 +372,10 @@ def build_library(root: Path, seed: int = 0) -> Manifest:
         j = w.jpeg(f"pairs/{jpg_name}", base, sid, im.Exif(*cam, _taken("2024:06:07", i)), "paired")
         r = w.raw(f"pairs/{raw_name}", seed + 100 + i, sid)
         m.pairs.append(Pair(j, r))
-    m.raw_only.append(w.raw("pairs/IMG_0006.CR3", seed + 106, None))
+    # RAW-only photos are real DNGs: previewed and measured from the RAW itself.
+    sid, _ = new_scene()
+    leica = im.Exif("Leica Camera AG", "LEICA Q2", _taken("2024:06:13", 0), subsec="250")
+    m.raw_only.append(w.dng("pairs/IMG_0006.DNG", seed * 1000 + sid, sid, leica))
     sid, base = new_scene()
     jpeg_only = w.jpeg(
         "pairs/IMG_0007.JPG", base, sid, im.Exif(*cam, _taken("2024:06:07", 7)), "jpeg-only"
@@ -369,6 +387,13 @@ def build_library(root: Path, seed: int = 0) -> Manifest:
             FileEntry("junk", None, ["appledouble"]),
         )
     )
+
+    sid, _ = new_scene()
+    pentax = im.Exif("RICOH IMAGING COMPANY, LTD.", "PENTAX K-3 Mark III", _taken("2024:06:14", 0))
+    m.raw_only.append(w.dng("raw/no preview.DNG", seed * 1000 + sid, sid, pentax, preview=False))
+    sid, _ = new_scene()
+    pentax = im.Exif("RICOH IMAGING COMPANY, LTD.", "PENTAX K-3 Mark III", _taken("2024:06:15", 0))
+    m.raw_only.append(w.dng("raw/rotated.DNG", seed * 1000 + sid, sid, pentax, orientation=6))
 
     # Sidecars.
     for n, styles in ((10, ("stem",)), (11, ("full-name",)), (12, ("stem", "full-name"))):

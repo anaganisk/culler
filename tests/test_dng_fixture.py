@@ -12,7 +12,7 @@ from PIL import Image
 
 from tests.fixtures import assert_in_temp
 from tests.fixtures.dng import make_dng
-from tests.fixtures.images import Exif
+from tests.fixtures.images import Exif, scene
 
 
 def _write(tmp_path: Path, data: bytes, name: str = "a.dng") -> Path:
@@ -97,8 +97,6 @@ def test_exif_fields_are_written() -> None:
 
 def test_raw_values_follow_the_scene(tmp_path: Path) -> None:
     """The CFA mosaic is the scene's R/G/B sampled in an RGGB pattern, scaled to 16 bits."""
-    from tests.fixtures.images import scene
-
     path = _write(tmp_path, make_dng(160, 128, seed=5, preview=False))
     with rawpy.imread(str(path)) as raw:
         mosaic = np.array(raw.raw_image_visible, dtype=np.uint16)

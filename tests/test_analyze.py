@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import sys
 import threading
-import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -55,16 +53,15 @@ def test_every_photo_is_measured_or_explained(
     photos = cat.conn.execute(
         "SELECT count(DISTINCT photo_id) FROM files WHERE photo_id IS NOT NULL"
     ).fetchone()[0]
-    # Every photo has exactly one measured file. The fixture's RAW-only files are opaque fake
-    # bytes for now, so LibRaw records them as errors (Task 4 swaps in a real DNG).
+    # Every photo has exactly one measured file; only the corrupt ones fail.
     assert len(a) == photos
     assert report.decoder_missing == 0
-    for rel in [*m.corrupt, *m.raw_only]:
+    for rel in m.corrupt:
         assert a[rel]["error"], rel
         assert a[rel]["sharpness"] is None
     ok = [r for r in a.values() if r["error"] is None]
     assert all(r["sharpness"] is not None and r["thumb"] for r in ok)
-    assert report.errors == len(m.corrupt) + len(m.raw_only)
+    assert report.errors == len(m.corrupt)
 
 
 def test_raw_half_of_a_pair_is_hashed_not_measured(
@@ -79,14 +76,25 @@ def test_raw_half_of_a_pair_is_hashed_not_measured(
         assert files[pair.raw]["needs_analysis"] == 0
 
 
-def test_unreadable_raw_only_is_done_with_an_error(
+def test_raw_only_is_measured_from_the_raw(
     analysed: tuple[Manifest, Catalog, AnalyzeReport],
 ) -> None:
     m, cat, _ = analysed
-    files = file_rows(cat)
+    a, files = analysis(cat), file_rows(cat)
+    assert len(m.raw_only) == 3
     for rel in m.raw_only:
         assert files[rel]["needs_analysis"] == 0
         assert files[rel]["quick_hash"] is not None
+        row = a[rel]
+        assert row["error"] is None, rel
+        assert row["sharpness"] is not None and row["thumb"], rel
+        assert row["camera"] and row["taken_at"], rel
+    leica = a["pairs/IMG_0006.DNG"]
+    assert leica["camera"] == "Leica Camera AG LEICA Q2"
+    assert leica["taken_at"] == "2024-06-13 10:00:00.250"
+    assert leica["tz_offset"] == "+00:00"
+    assert (a["raw/rotated.DNG"]["width"], a["raw/rotated.DNG"]["height"]) == (400, 600)
+    assert (a["raw/no preview.DNG"]["width"], a["raw/no preview.DNG"]["height"]) == (600, 400)
 
 
 def test_soft_frames_score_lower(analysed: tuple[Manifest, Catalog, AnalyzeReport]) -> None:
@@ -242,39 +250,6 @@ def test_changed_file_is_reanalysed(tmp_path: Path) -> None:
     after = analysis(cat)[target]
     assert after["phash"] != before["phash"]
     assert after["thumb"] != before["thumb"]
-    cat.close()
-
-
-def test_raw_only_with_rawpy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The embedded preview is used. rawpy is faked here: the shared fixture library has no
-    real RAW file yet."""
-    m, cat, lib = _fresh(tmp_path)
-    preview = encode_jpeg(scene(4242, 900, 600), quality=90)
-
-    class Thumb:
-        format = "jpeg"
-        data = preview
-
-    class Raw:
-        def __enter__(self) -> Raw:
-            return self
-
-        def __exit__(self, *exc: object) -> None:
-            return None
-
-        def extract_thumb(self) -> Thumb:
-            return Thumb()
-
-    fake = types.ModuleType("rawpy")
-    fake.imread = lambda path: Raw()  # type: ignore[attr-defined]
-    fake.ThumbFormat = types.SimpleNamespace(JPEG="jpeg", BITMAP="bitmap")  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "rawpy", fake)
-
-    report = analyze_library(cat, lib, workers=0)
-    assert report.decoder_missing == 0
-    row = analysis(cat)[m.raw_only[0]]
-    assert row["error"] is None
-    assert (row["width"], row["height"]) == (900, 600)
     cat.close()
 
 
