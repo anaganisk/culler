@@ -48,11 +48,11 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 - **Done when:** re-scanning an unchanged 20k-file fixture takes < 5 s and touches no photo data.
 
 ### Phase 2: Analysis
-- [ ] Decode at reduced size (PIL draft for JPEG, embedded preview for RAW-only, `pillow-heif` optional)
-- [ ] Quick hash (size + head + tail); full BLAKE2 only for candidates
-- [ ] pHash; tiled Laplacian sharpness (mean of sharpest tiles); highlight and shadow clipping; noise estimate
-- [ ] Thumbnails (480 px) and on-demand previews (2560 px) in the cache
-- [ ] Process pool sized to cores, bounded queue, resumable, corrupt files recorded instead of crashing
+- [x] Decode at reduced size (PIL draft for JPEG, embedded preview for RAW-only, `pillow-heif` optional)
+- [x] Quick hash (size + head + tail); full BLAKE2 only for candidates
+- [x] pHash; tiled Laplacian sharpness (mean of sharpest tiles); highlight and shadow clipping; noise estimate
+- [x] Thumbnails (480 px) and on-demand previews (2560 px) in the cache
+- [x] Process pool sized to cores, bounded queue, resumable, corrupt files recorded instead of crashing
 - **Done when:** fixture metrics match expectations (blurred < sharp, blown frames flagged) and memory stays flat on 20k items.
 
 ### Phase 3: Stacks and picks

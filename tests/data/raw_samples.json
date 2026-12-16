@@ -15,7 +15,11 @@
       "ext": "3fr",
       "size": 22000000,
       "url": "https://raw.pixls.us/data/Hasselblad/CFV/RAW_HASSELBLAD_CFV.3FR",
-      "why": "smallest .3fr"
+      "why": "smallest .3fr",
+      "sha256": "f7c0f941bd542ec638073bfa9febdc4efa01f4a4855d73c5d9218b975d1de91a",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Arri",
@@ -24,7 +28,13 @@
       "ext": "ari",
       "size": 11000000,
       "url": "https://raw.pixls.us/data/Arri/Alexa%20Mini/A004C002_190722_R20I.478.ari",
-      "why": "smallest .ari"
+      "why": "smallest .ari",
+      "sha256": "4d487a43d1259049d6f7145049ec33da378681dab1278a8eb3941ac231cc844a",
+      "expect": "unsupported",
+      "preview_edge": null,
+      "camera_found": false,
+      "note": "ARRIRAW cinema frame; not read by LibRaw 0.22. LibRaw: Unsupported file format or not RAW file",
+      "error": "b'Unsupported file format or not RAW file'"
     },
     {
       "maker": "Sony",
@@ -33,7 +43,11 @@
       "ext": "arw",
       "size": 5900000,
       "url": "https://raw.pixls.us/data/Sony/ILCE-7S/DSC04126.ARW",
-      "why": "smallest .arw"
+      "why": "smallest .arw",
+      "sha256": "a35ebb2fbec929daa5beb20d1ce5c15a8aac7b1a7a231455387f3df8a7442e07",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Sony",
@@ -42,7 +56,11 @@
       "ext": "arw",
       "size": 13000000,
       "url": "https://raw.pixls.us/data/Sony/ILCE-9M3/DSC00116.ARW",
-      "why": "Sony ARW, current body"
+      "why": "Sony ARW, current body",
+      "sha256": "87a66c6be1fe91a4a5d1c626167ce58d0ed2953192005a9879f78b9af51fbfd5",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Casio",
@@ -51,7 +69,13 @@
       "ext": "cam",
       "size": 25000,
       "url": "https://raw.pixls.us/data/Casio/QV-11/QV-11_01.cam",
-      "why": "smallest .cam"
+      "why": "smallest .cam",
+      "sha256": "1647c01d2621fa3fc174f8b271a8fecd1e9da97e43c71ea1b92f5795a62dbf49",
+      "expect": "unsupported",
+      "preview_edge": null,
+      "camera_found": false,
+      "note": "Casio QV-11 (1995) .cam; not read by LibRaw 0.22. LibRaw: Unsupported file format or not RAW file",
+      "error": "b'Unsupported file format or not RAW file'"
     },
     {
       "maker": "Canon",
@@ -60,7 +84,11 @@
       "ext": "cr2",
       "size": 5500000,
       "url": "https://raw.pixls.us/data/Canon/EOS%2040D/_MG_0154.CR2",
-      "why": "smallest .cr2"
+      "why": "smallest .cr2",
+      "sha256": "ba644e7dd2abe74eca260e67f0206ff113bf0f62e710f8130611e964d6be5bf1",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Canon",
@@ -69,7 +97,11 @@
       "ext": "cr3",
       "size": 5000000,
       "url": "https://raw.pixls.us/data/Canon/EOS%20R6/Canon_EOS_R6_CRAW_ISO_100_crop_nodual.CR3",
-      "why": "smallest .cr3"
+      "why": "smallest .cr3",
+      "sha256": "74abb0a113d075ad9887a058082f40dd2a938c4813a08474d82356f11a027778",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Canon",
@@ -78,7 +110,11 @@
       "ext": "crw",
       "size": 1900000,
       "url": "https://raw.pixls.us/data/Canon/PowerShot%20Pro70/RAW_CANON_PRO70_SRGB.CRW",
-      "why": "smallest .crw"
+      "why": "smallest .crw",
+      "sha256": "3e583286dd5e63b03aca3de6671b7921fc9fd814a7f4cbed50a20c028728c802",
+      "expect": "demosaic",
+      "preview_edge": 776,
+      "camera_found": false
     },
     {
       "maker": "Kodak",
@@ -87,7 +123,11 @@
       "ext": "dcr",
       "size": 7200000,
       "url": "https://raw.pixls.us/data/Kodak/DCS760C/86L57188.DCR",
-      "why": "smallest .dcr"
+      "why": "smallest .dcr",
+      "sha256": "d0e6bd0a3339daff884e73a08fed8e75b20fe05bba438fc185e3f0bd019d0da8",
+      "expect": "preview",
+      "preview_edge": 760,
+      "camera_found": true
     },
     {
       "maker": "Adobe DNG Converter",
@@ -96,7 +136,11 @@
       "ext": "dng",
       "size": 2400000,
       "url": "https://raw.pixls.us/data/Adobe%20DNG%20Converter/Canon%20EOS%205D%20Mark%20III/5G4A9395-compressed-lossy.DNG",
-      "why": "Adobe DNG Converter, lossy"
+      "why": "Adobe DNG Converter, lossy",
+      "sha256": "b22f1e36331f679abb8b13e433b9bbde3988723adf10fee7aa0dda6381016a98",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Apple",
@@ -105,7 +149,11 @@
       "ext": "dng",
       "size": 28000000,
       "url": "https://raw.pixls.us/data/Apple/iPhone%2012%20Pro/IMG_1361.DNG",
-      "why": "Apple ProRAW DNG"
+      "why": "Apple ProRAW DNG",
+      "sha256": "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Canon",
@@ -114,7 +162,11 @@
       "ext": "dng",
       "size": 460000,
       "url": "https://raw.pixls.us/data/Canon/EOS%2060D/M14-1451_000085_cDNG_compressed.dng",
-      "why": "smallest .dng"
+      "why": "smallest .dng",
+      "sha256": "5d826ccdde8f31569c4f147f97610e423107cba3cbb26edcb89df86055824d97",
+      "expect": "demosaic",
+      "preview_edge": 480,
+      "camera_found": true
     },
     {
       "maker": "DJI",
@@ -123,7 +175,11 @@
       "ext": "dng",
       "size": 14000000,
       "url": "https://raw.pixls.us/data/DJI/FC4382/DJI_20250506184749_0011_D.DNG",
-      "why": "DJI drone DNG"
+      "why": "DJI drone DNG",
+      "sha256": "f33ddaf2a7fa70b395abced251faccea11100d2ab7e54ae0a6adbff043d72027",
+      "expect": "preview",
+      "preview_edge": 960,
+      "camera_found": true
     },
     {
       "maker": "Google",
@@ -132,7 +188,11 @@
       "ext": "dng",
       "size": 11000000,
       "url": "https://raw.pixls.us/data/Google/Pixel%204%20XL/IMG_20191023_125156.dng",
-      "why": "Google Pixel DNG"
+      "why": "Google Pixel DNG",
+      "sha256": "0c03a6c93b4b8593cd0e4426166e6389710007238b82eb23861ef191322f0c54",
+      "expect": "preview",
+      "preview_edge": 672,
+      "camera_found": true
     },
     {
       "maker": "Leica",
@@ -141,7 +201,11 @@
       "ext": "dng",
       "size": 10000000,
       "url": "https://raw.pixls.us/data/Leica/M8/L1030132.DNG",
-      "why": "Leica DNG"
+      "why": "Leica DNG",
+      "sha256": "7fdcca2371bb07fbf9483fcb08e3b5ab093eca1ca3924cbc86d6863736c31153",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Ricoh",
@@ -150,7 +214,11 @@
       "ext": "dng",
       "size": 12000000,
       "url": "https://raw.pixls.us/data/Ricoh/GR/R0003611.DNG",
-      "why": "Pentax/Ricoh DNG"
+      "why": "Pentax/Ricoh DNG",
+      "sha256": "7ceec1ea31c56b6e0414202504581b915f17818ffe018b4c8bba1393332c405e",
+      "expect": "preview",
+      "preview_edge": 640,
+      "camera_found": true
     },
     {
       "maker": "Samsung",
@@ -159,7 +227,12 @@
       "ext": "dng",
       "size": 1300000,
       "url": "https://raw.pixls.us/data/Samsung/SM-G973U/20200402_181931.dng",
-      "why": "Samsung phone DNG"
+      "why": "Samsung phone DNG",
+      "sha256": "6492b7e0ac8e012524c0c83606a104cc9bf3b68f30fa60c7b73ffbe4dc584ab1",
+      "expect": "image",
+      "preview_edge": 1024,
+      "camera_found": false,
+      "note": "This file is a JPEG saved with a .dng extension; Culler reads it as a JPEG."
     },
     {
       "maker": "Sigma",
@@ -168,7 +241,11 @@
       "ext": "dng",
       "size": 2100000,
       "url": "https://raw.pixls.us/data/Sigma/fp/A002_653_20240229_000001_2k_8bit.DNG",
-      "why": "Sigma fp DNG"
+      "why": "Sigma fp DNG",
+      "sha256": "80ae0b8fdce3f58286fc194513c6ec0080ab07caca753408b00ca72c90e5ad0c",
+      "expect": "demosaic",
+      "preview_edge": 968,
+      "camera_found": true
     },
     {
       "maker": "Epson",
@@ -177,7 +254,11 @@
       "ext": "erf",
       "size": 9500000,
       "url": "https://raw.pixls.us/data/Epson/R-D1/_EPS0672.ERF",
-      "why": "smallest .erf"
+      "why": "smallest .erf",
+      "sha256": "09d8e533d93116294a9f3e161ed868e929454c7b946e083b644bd6bb75bcb5e4",
+      "expect": "preview",
+      "preview_edge": 640,
+      "camera_found": true
     },
     {
       "maker": "GoPro",
@@ -186,7 +267,13 @@
       "ext": "gpr",
       "size": 2900000,
       "url": "https://raw.pixls.us/data/GoPro/HERO7%20Black/GOPR0055.GPR",
-      "why": "smallest .gpr"
+      "why": "smallest .gpr",
+      "sha256": "f7d8a5b693bc173a777164dbad48921c8d145d602d5422925a13090404514b66",
+      "expect": "unsupported",
+      "preview_edge": null,
+      "camera_found": true,
+      "note": "GoPro's VC-5 compression needs LibRaw built with the GoPro SDK, which rawpy's wheels leave out. LibRaw: Unsupported file format or not RAW file",
+      "error": "b'Unsupported file format or not RAW file'"
     },
     {
       "maker": "Phase One",
@@ -195,7 +282,11 @@
       "ext": "iiq",
       "size": 11000000,
       "url": "https://raw.pixls.us/data/Phase%20One/P65+/CF027312.IIQ",
-      "why": "smallest .iiq"
+      "why": "smallest .iiq",
+      "sha256": "69fc81e92360a45920158f7d6238eed0cd6260cd32aa4a0beec2ac79273add80",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Kodak",
@@ -204,7 +295,11 @@
       "ext": "kdc",
       "size": 91000,
       "url": "https://raw.pixls.us/data/Kodak/DC50/RAW_KODAK_DC50.KDC",
-      "why": "smallest .kdc"
+      "why": "smallest .kdc",
+      "sha256": "37e290dbd0053f00e508d02a6b3a2a990432dad1eb74c40a52ca899f0f225ecc",
+      "expect": "demosaic",
+      "preview_edge": 384,
+      "camera_found": true
     },
     {
       "maker": "Minolta",
@@ -213,7 +308,11 @@
       "ext": "mdc",
       "size": 1100000,
       "url": "https://raw.pixls.us/data/Minolta/RD%20175/M001.MDC",
-      "why": "smallest .mdc"
+      "why": "smallest .mdc",
+      "sha256": "b7dfc1e9c895610c7170d00a03d3eff6e689f87bb750574c94c056ee4905ced4",
+      "expect": "demosaic",
+      "preview_edge": 767,
+      "camera_found": false
     },
     {
       "maker": "Mamiya",
@@ -222,7 +321,11 @@
       "ext": "mef",
       "size": 35000000,
       "url": "https://raw.pixls.us/data/Mamiya/ZD/RAW_MAMIYA_ZD.MEF",
-      "why": "smallest .mef"
+      "why": "smallest .mef",
+      "sha256": "bcd63507c3c4cc3ea1bad2945e3f88cb4677a1a3c762e1acc38df4445714eb7c",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Leaf",
@@ -231,7 +334,11 @@
       "ext": "mos",
       "size": 22000000,
       "url": "https://raw.pixls.us/data/Leaf/Aptus%2022/L_003172.mos",
-      "why": "smallest .mos"
+      "why": "smallest .mos",
+      "sha256": "8a1a101cb3940b0648af54a721d92e6fb8612dd29a0909036ea2753196a00ec2",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": false
     },
     {
       "maker": "Minolta",
@@ -240,7 +347,11 @@
       "ext": "mrw",
       "size": 5600000,
       "url": "https://raw.pixls.us/data/Minolta/Dimage%20Z2/RAW_MINOLTA_DIMAGE_Z2.MRW",
-      "why": "smallest .mrw"
+      "why": "smallest .mrw",
+      "sha256": "bdb7c245062a40bf22e9f440a0e190f21a8645eadf68f75e805af54ca26c8d21",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": false
     },
     {
       "maker": "NIKON CORPORATION",
@@ -249,7 +360,11 @@
       "ext": "nef",
       "size": 5900000,
       "url": "https://raw.pixls.us/data/NIKON%20CORPORATION/NIKON%20Z5_2/High_Efficiency_DX.NEF",
-      "why": "Nikon Z high-efficiency NEF"
+      "why": "Nikon Z high-efficiency NEF",
+      "sha256": "196971ea960cfa6f5c0a19cebe515ac118e079c57ceeef850ab3a4995dc7d20f",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Nikon",
@@ -258,7 +373,11 @@
       "ext": "nef",
       "size": 2100000,
       "url": "https://raw.pixls.us/data/Nikon/Nikon%20COOLSCAN%20IV%20ED/NEF_from_Nikon_Scan_4.0.3_at_600dpi.nef",
-      "why": "smallest .nef"
+      "why": "smallest .nef",
+      "sha256": "268d9a98920a9f3ea3ebf6a2b9ff68b956df74ac0e46b980bee69e7ef3ebc172",
+      "expect": "demosaic",
+      "preview_edge": 869,
+      "camera_found": true
     },
     {
       "maker": "Nikon",
@@ -267,7 +386,11 @@
       "ext": "nef",
       "size": 9800000,
       "url": "https://raw.pixls.us/data/Nikon/D5000/DSC_5349.NEF",
-      "why": "Nikon DSLR NEF"
+      "why": "Nikon DSLR NEF",
+      "sha256": "5f8e8005be87366bbf7746d35c3c88f82a12a1dd18206c939d8f1254c5922360",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Nikon",
@@ -276,7 +399,11 @@
       "ext": "nrw",
       "size": 15000000,
       "url": "https://raw.pixls.us/data/Nikon/Coolpix%20P7000/RAW_NIKON_P7000.NRW",
-      "why": "smallest .nrw"
+      "why": "smallest .nrw",
+      "sha256": "09165ec1031b36e6ae43f2263b4400ec4d9c3444ae252d258d002f7e96dbea25",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Olympus",
@@ -285,7 +412,11 @@
       "ext": "orf",
       "size": 7100000,
       "url": "https://raw.pixls.us/data/Olympus/C5050Z/RAW_OLYMPUS_C5050Z.ORF",
-      "why": "smallest .orf"
+      "why": "smallest .orf",
+      "sha256": "f4b013e78204ebaadd740d93416080856b3c51ec154760e2e2de0e552873044a",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Olympus",
@@ -294,7 +425,11 @@
       "ext": "orf",
       "size": 17000000,
       "url": "https://raw.pixls.us/data/Olympus/E-M10%20Mark%20IV/PA040002.ORF",
-      "why": "Olympus/OM ORF, current"
+      "why": "Olympus/OM ORF, current",
+      "sha256": "77b67d898f85d3d738cb16daf9740c0fcf078ce9662c381994604ac540ce36b4",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Olympus",
@@ -303,7 +438,11 @@
       "ext": "ori",
       "size": 14000000,
       "url": "https://raw.pixls.us/data/Olympus/E-M5%20Mark%20II/CB252215.ORI",
-      "why": "smallest .ori"
+      "why": "smallest .ori",
+      "sha256": "f2c7a1dfbfcc6093b28373a1616569b8bd9c2d91cb708480b8312d510c57fbd6",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Pentax",
@@ -312,7 +451,11 @@
       "ext": "pef",
       "size": 9100000,
       "url": "https://raw.pixls.us/data/Pentax/K10D/_IGP7284.PEF",
-      "why": "smallest .pef"
+      "why": "smallest .pef",
+      "sha256": "e35ae4154a468be3154f5f462e884ba5941f010d3e8f23d347fbec14809f44d3",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Fujifilm",
@@ -321,7 +464,11 @@
       "ext": "raf",
       "size": 6500000,
       "url": "https://raw.pixls.us/data/Fujifilm/FinePix%20S5000/2007_0912Image0022.RAF",
-      "why": "smallest .raf"
+      "why": "smallest .raf",
+      "sha256": "dabd5e74521a6980156be9fd4b88d0c37b0fe4d0e0e6f5c12db8cffff1b76297",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Fujifilm",
@@ -330,7 +477,11 @@
       "ext": "raf",
       "size": 20000000,
       "url": "https://raw.pixls.us/data/Fujifilm/X-H2S/IMG-20221005-0667.raf",
-      "why": "Fujifilm X-Trans compressed RAF"
+      "why": "Fujifilm X-Trans compressed RAF",
+      "sha256": "15f918a2d36cd77ee6318cd36dffa01ad112f7b17a2f96568322b51ff306c453",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Kodak",
@@ -339,7 +490,11 @@
       "ext": "raw",
       "size": 2100000,
       "url": "https://raw.pixls.us/data/Kodak/Kodak%20C330/RAW_KODAK_C330_FORMAT422_YRGB.RAW",
-      "why": "smallest .raw"
+      "why": "smallest .raw",
+      "sha256": "d3c945dff5f0f20f850183c6b5ac06d9eecad3f420e84313bcbeb101517674df",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": false
     },
     {
       "maker": "Panasonic",
@@ -348,7 +503,11 @@
       "ext": "rw2",
       "size": 3100000,
       "url": "https://raw.pixls.us/data/Panasonic/DMC-LX7/P1020372.RW2",
-      "why": "smallest .rw2"
+      "why": "smallest .rw2",
+      "sha256": "d142a23aca836053ed53e9ce3cb3ed2d434541d734d71a94a6eefadcd08bd31b",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Panasonic",
@@ -357,7 +516,11 @@
       "ext": "rw2",
       "size": 14000000,
       "url": "https://raw.pixls.us/data/Panasonic/DC-GH5S/P1022084.RW2",
-      "why": "Panasonic RW2, current"
+      "why": "Panasonic RW2, current",
+      "sha256": "953e602e21974a3eb894e3ec0abd6e6fa31d991e579fe013fd9d2e0f414c47ac",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Leica",
@@ -366,7 +529,11 @@
       "ext": "rwl",
       "size": 9900000,
       "url": "https://raw.pixls.us/data/Leica/D-LUX%205/L1010451.RWL",
-      "why": "smallest .rwl"
+      "why": "smallest .rwl",
+      "sha256": "ceeb5e5bf2358c04706e807bc023971e085d969b6f36491a57ecff051a05e8d3",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Sony",
@@ -375,7 +542,11 @@
       "ext": "sr2",
       "size": 20000000,
       "url": "https://raw.pixls.us/data/Sony/DSC-R1/_DSC1477.SR2",
-      "why": "smallest .sr2"
+      "why": "smallest .sr2",
+      "sha256": "921c5f2513dd1671a9089e73fc778fc3573bc4cb70a3a555d0414661d0e62274",
+      "expect": "preview",
+      "preview_edge": 640,
+      "camera_found": true
     },
     {
       "maker": "Sony",
@@ -384,7 +555,11 @@
       "ext": "srf",
       "size": 17000000,
       "url": "https://raw.pixls.us/data/Sony/DSC-F828/DSC06227.SRF",
-      "why": "smallest .srf"
+      "why": "smallest .srf",
+      "sha256": "07739f94bcab0c7e198d418ac65172d0dce04bb84a7683ecffd0bfe4b32f6d79",
+      "expect": "preview",
+      "preview_edge": 640,
+      "camera_found": true
     },
     {
       "maker": "Samsung",
@@ -393,7 +568,11 @@
       "ext": "srw",
       "size": 20000000,
       "url": "https://raw.pixls.us/data/Samsung/EK-GN120/20231015_094741.srw",
-      "why": "smallest .srw"
+      "why": "smallest .srw",
+      "sha256": "21f9dc02676e0d2e5e5b9b5b090852ca00e1423c3a7d7395214472e6d6ea9cea",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": true
     },
     {
       "maker": "Kodak",
@@ -402,7 +581,11 @@
       "ext": "tif",
       "size": 1300000,
       "url": "https://raw.pixls.us/data/Kodak/EOS%20DCS%203/DCS00240.TIF",
-      "why": "smallest .tif"
+      "why": "smallest .tif",
+      "sha256": "dd05419fedb091ca14c86485106e8c338509b09c8188dacf92eef6c78007deca",
+      "expect": "demosaic",
+      "preview_edge": 638,
+      "camera_found": true
     },
     {
       "maker": "Polaroid",
@@ -411,7 +594,11 @@
       "ext": "x3f",
       "size": 6600000,
       "url": "https://raw.pixls.us/data/Polaroid/Polaroid%20x530/RAW_POLAROID_X530.X3F",
-      "why": "smallest .x3f"
+      "why": "smallest .x3f",
+      "sha256": "151b4411058b768adc69183edd11656a4224ca03d3a118442cfa692986fb4754",
+      "expect": "preview",
+      "preview_edge": 1024,
+      "camera_found": false
     },
     {
       "maker": "Sigma",
@@ -420,7 +607,11 @@
       "ext": "x3f",
       "size": 7000000,
       "url": "https://raw.pixls.us/data/Sigma/Sigma%20SD9/RAW_SIGMA_SD9_SRGB.X3F",
-      "why": "Sigma Foveon X3F"
+      "why": "Sigma Foveon X3F",
+      "sha256": "9faed9efe3bb53f34534b487da3045f01d58935f7377450097b6063947964109",
+      "expect": "demosaic",
+      "preview_edge": 1024,
+      "camera_found": false
     }
   ]
 }

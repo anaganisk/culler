@@ -49,12 +49,15 @@ select = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow"]
-markers = ["slow: long benchmarks, not run in default CI"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow and not raw_samples"]
+markers = [
+    "slow: long benchmarks, not run in default CI",
+    "raw_samples: real RAW files from raw.pixls.us (run scripts/fetch_raw_samples.py first)",
+]
 
 [tool.mypy]
 strict = true
-files = ["culler", "tests"]
+files = ["culler", "tests", "scripts"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]

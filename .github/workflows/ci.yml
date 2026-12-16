@@ -36,3 +36,26 @@ jobs:
       - run: uv run pytest
       - name: "Benchmarks (Phase 1: 20k-file rescan < 5 s)"
         run: uv run pytest -m slow -s
+
+  raw-samples:
+    name: real RAW samples / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - uses: actions/cache@v6
+        with:
+          path: .cache/raw-samples
+          key: raw-samples-${{ runner.os }}-${{ hashFiles('tests/data/raw_samples.json') }}
+      - run: uv run python scripts/fetch_raw_samples.py
+      - run: uv run pytest -m raw_samples
+        env:
+          CULLER_REQUIRE_RAW_SAMPLES: "1"
