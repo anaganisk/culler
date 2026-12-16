@@ -43,7 +43,7 @@ select = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers", "--strict-config"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow"]
 markers = ["slow: long benchmarks, not run in default CI"]
 
 [tool.mypy]

@@ -466,6 +466,30 @@ def build_library(root: Path, seed: int = 0) -> Manifest:
     return m
 
 
-def build_stub_library(root: Path, n: int) -> Manifest:
-    """Tiny stub files for the Phase 1 scan benchmark (20k files). Built in Phase 1."""
-    raise NotImplementedError("Phase 1")
+def build_stub_library(root: Path, n: int, per_folder: int = 250) -> Manifest:
+    """About `n` tiny stub files for scan benchmarks: names and sizes only, no image data.
+
+    Mix per 10 photos: 6 JPEG-only, 3 RAW+JPEG pairs, 1 RAW+JPEG pair with a sidecar.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    m = Manifest(root=str(root), seed=0)
+    i = 0
+    while len(m.files) < n:
+        folder = root / "stub" / f"folder {i // per_folder:04d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        rel = f"stub/{folder.name}"
+        jpeg = f"{rel}/IMG_{i:06d}.JPG"
+        (folder / f"IMG_{i:06d}.JPG").write_bytes(b"stub jpeg")
+        m.files[jpeg] = FileEntry("jpeg")
+        if i % 10 >= 6:
+            raw = f"{rel}/IMG_{i:06d}.CR3"
+            (folder / f"IMG_{i:06d}.CR3").write_bytes(b"stub raw")
+            m.files[raw] = FileEntry("raw")
+            m.pairs.append(Pair(jpeg, raw))
+        if i % 10 == 9:
+            xmp = f"{rel}/IMG_{i:06d}.xmp"
+            (folder / f"IMG_{i:06d}.xmp").write_bytes(b"<x:xmpmeta/>")
+            m.files[xmp] = FileEntry("xmp")
+            m.sidecars.append(Sidecar(xmp, jpeg, "stem"))
+        i += 1
+    return m

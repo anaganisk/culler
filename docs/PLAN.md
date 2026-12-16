@@ -41,10 +41,10 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 - **Done when:** `uv run pytest` passes on all three CI runners.
 
 ### Phase 1: Catalog and scanning
-- [ ] Schema plus migrations; one connection per thread; write lock
-- [ ] Walk with `os.scandir`, skip hidden/system/NAS folders and the holding area
-- [ ] RAW+JPEG pairing by folder and stem (case-insensitive); sidecars `IMG.xmp` and `IMG.CR3.xmp` attach
-- [ ] Incremental: unchanged files (size and mtime) are skipped; changed ones re-queued; vanished ones marked missing
+- [x] Schema plus migrations; one connection per thread; write lock
+- [x] Walk with `os.scandir`, skip hidden/system/NAS folders and the holding area
+- [x] RAW+JPEG pairing by folder and stem (case-insensitive); sidecars `IMG.xmp` and `IMG.CR3.xmp` attach
+- [x] Incremental: unchanged files (size and mtime) are skipped; changed ones re-queued; vanished ones marked missing
 - **Done when:** re-scanning an unchanged 20k-file fixture takes < 5 s and touches no photo data.
 
 ### Phase 2: Analysis
