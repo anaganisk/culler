@@ -2,7 +2,8 @@
 
 Shots are sorted by (camera, taken_at, photo_id); each shot is linked to the next shot
 of the same camera when the gap is small enough and the perceptual hashes are close.
-That gives chains, never all-pairs. Photos without a camera, time or hash never join.
+That gives chains, never all-pairs. Photos without a camera, a readable time or a hash
+never join.
 Times are compared as naive datetimes: burst frames share one camera clock.
 """
 
@@ -30,7 +31,11 @@ def burst_pairs(
     for s in shots:
         if s.camera is None or s.taken_at is None or s.phash is None:
             continue
-        usable.append((s.camera, datetime.fromisoformat(s.taken_at), s.photo_id, s.phash))
+        try:
+            taken = datetime.fromisoformat(s.taken_at)
+        except (TypeError, ValueError):
+            continue  # an unreadable time can't place the shot in a burst
+        usable.append((s.camera, taken.replace(tzinfo=None), s.photo_id, s.phash))
     usable.sort(key=lambda u: u[:3])
     pairs: list[tuple[int, int]] = []
     for (cam_a, t_a, id_a, h_a), (cam_b, t_b, id_b, h_b) in itertools.pairwise(usable):

@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import dataclasses
+import random
+import shutil
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from culler.analyze.runner import analyze_library
+from culler.catalog.db import Catalog
+from culler.group.copies import copy_sets, load_photo_facts
+from culler.group.stacks import GroupReport, group_library
+from culler.scan.scanner import add_library, scan_library
+from tests.fixtures import assert_in_temp
+from tests.fixtures import images as im
+from tests.fixtures.library import Manifest
+
+
+@dataclass
+class Grouped:
+    m: Manifest
+    cat: Catalog
+    lib: int
+    report: GroupReport
+
+    def photo_of(self, rel: str) -> int:
+        row = self.cat.conn.execute(
+            "SELECT photo_id FROM files WHERE library_id = ? AND rel_path = ?", (self.lib, rel)
+        ).fetchone()
+        assert row is not None, rel
+        return int(row[0])
+
+
+def stacks_of(cat: Catalog, lib: int) -> dict[int, tuple[str, int, frozenset[int]]]:
+    """stack id -> (kind, pick, member photo ids)"""
+    out: dict[int, tuple[str, int, frozenset[int]]] = {}
+    for s in cat.conn.execute(
+        "SELECT id, kind, pick_photo_id FROM stacks WHERE library_id = ?", (lib,)
+    ):
+        members = frozenset(
+            int(r[0])
+            for r in cat.conn.execute(
+                "SELECT photo_id FROM stack_members WHERE stack_id = ?", (s["id"],)
+            )
+        )
+        out[int(s["id"])] = (str(s["kind"]), int(s["pick_photo_id"]), members)
+    return out
+
+
+def stack_containing(g: Grouped, pid: int) -> tuple[str, int, frozenset[int]]:
+    found = [s for s in stacks_of(g.cat, g.lib).values() if pid in s[2]]
+    assert len(found) == 1, f"photo {pid} is in {len(found)} stacks"
+    return found[0]
+
+
+def run_all(m: Manifest, cat_path: Path) -> Grouped:
+    cat = Catalog(cat_path)
+    lib = add_library(cat, Path(m.root))
+    scan_library(cat, lib)
+    analyze_library(cat, lib, workers=0)
+    return Grouped(m, cat, lib, group_library(cat, lib))
+
+
+@pytest.fixture(scope="module")
+def grouped(
+    synthetic_library: Manifest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Grouped]:
+    g = run_all(synthetic_library, tmp_path_factory.mktemp("group") / "catalog.sqlite")
+    yield g
+    g.cat.close()
+
+
+@pytest.fixture
+def own_library(synthetic_library: Manifest, tmp_path: Path) -> Iterator[Grouped]:
+    """A private copy of the synthetic library, for tests that change files."""
+    root = tmp_path / "Photos"
+    assert_in_temp(root)
+    shutil.copytree(synthetic_library.root, root, symlinks=True)
+    g = run_all(dataclasses.replace(synthetic_library, root=str(root)), tmp_path / "catalog.sqlite")
+    yield g
+    g.cat.close()
+
+
+def scene_photos(g: Grouped) -> dict[int, set[int]]:
+    """Ground truth: scene id -> present photos measured without error."""
+    ok = {
+        int(r[0])
+        for r in g.cat.conn.execute(
+            "SELECT f.photo_id FROM files f JOIN analysis a ON a.file_id = f.id "
+            "WHERE f.library_id = ? AND a.error IS NULL",
+            (g.lib,),
+        )
+    }
+    scanned = {
+        str(r[0]): int(r[1])
+        for r in g.cat.conn.execute(
+            "SELECT rel_path, photo_id FROM files WHERE library_id = ? AND photo_id IS NOT NULL",
+            (g.lib,),
+        )
+    }
+    by_scene: dict[int, set[int]] = {}
+    for rel, entry in g.m.files.items():
+        if entry.scene is None or entry.kind == "corrupt" or rel not in scanned:
+            continue
+        pid = scanned[rel]
+        if pid in ok:
+            by_scene.setdefault(entry.scene, set()).add(pid)
+    return by_scene
+
+
+def test_every_multi_photo_scene_is_one_stack(grouped: Grouped) -> None:
+    by_scene = scene_photos(grouped)
+    scene_of = {pid: sid for sid, pids in by_scene.items() for pid in pids}
+    stacks = stacks_of(grouped.cat, grouped.lib)
+    member_sets = {members for _, _, members in stacks.values()}
+    for sid, pids in by_scene.items():
+        if len(pids) >= 2:
+            assert frozenset(pids) in member_sets, f"scene {sid} is not exactly one stack"
+    for _, _, members in stacks.values():
+        assert len({scene_of.get(p) for p in members}) == 1, "a stack mixes scenes"
+    assert len(stacks) == sum(len(p) >= 2 for p in by_scene.values())
+
+
+def test_report_counts(grouped: Grouped) -> None:
+    stacks = stacks_of(grouped.cat, grouped.lib)
+    r = grouped.report
+    assert r.stacks == len(stacks)
+    assert r.bursts == sum(k == "burst" for k, _, _ in stacks.values())
+    assert r.lookalikes == r.stacks - r.bursts
+    assert r.photos_in_stacks == sum(len(m) for _, _, m in stacks.values())
+    assert r.copy_sets == 2
+    assert r.seconds >= 0
+
+
+def test_bursts_are_burst_stacks_with_the_sharp_pick(grouped: Grouped) -> None:
+    for burst in grouped.m.bursts:
+        frames = {grouped.photo_of(f) for f in burst.frames}
+        kind, pick, members = stack_containing(grouped, next(iter(frames)))
+        assert members == frames
+        assert kind == "burst"
+        assert pick == grouped.photo_of(burst.pick)
+
+
+def test_copy_set_stack_is_lookalikes_not_burst(grouped: Grouped) -> None:
+    a = grouped.m.copy_sets[0]
+    kind, _, members = stack_containing(grouped, grouped.photo_of(a.files[0]))
+    assert members == {grouped.photo_of(f) for f in a.files}
+    assert kind == "lookalikes"
+
+
+def test_soft_pairs_pick_the_sharp_frame(grouped: Grouped) -> None:
+    for soft in grouped.m.soft:
+        _, pick, members = stack_containing(grouped, grouped.photo_of(soft.sharp))
+        assert grouped.photo_of(soft.blurred) in members
+        assert pick == grouped.photo_of(soft.sharp)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="R6 as specified: noise inflates Laplacian sharpness (ISO 51200 frame measures ~21x "
+    "the clean frame's), so 0.55*S outweighs 0.10*N and the noisiest frame wins. "
+    "Awaiting a ruling on the formula.",
+)
+def test_noise_stack_picks_the_clean_frame(grouped: Grouped) -> None:
+    clean = grouped.photo_of(grouped.m.noisy[0].clean)
+    _, pick, members = stack_containing(grouped, clean)
+    assert pick == clean
+    assert {grouped.photo_of(n.path) for n in grouped.m.noisy} <= members
+
+
+def test_lookalikes_months_apart_stack(grouped: Grouped) -> None:
+    big, small = grouped.m.lookalikes[0]
+    kind, _, members = stack_containing(grouped, grouped.photo_of(big))
+    assert members == {grouped.photo_of(big), grouped.photo_of(small)}
+    assert kind == "lookalikes"
+
+
+def test_copy_sets_match_copy_detection(grouped: Grouped) -> None:
+    expected = {
+        (keep, tuple(members))
+        for keep, members in copy_sets(load_photo_facts(grouped.cat.conn, grouped.lib))
+    }
+    stored = set()
+    for row in grouped.cat.conn.execute(
+        "SELECT id, keeper_photo_id FROM copy_sets WHERE library_id = ?", (grouped.lib,)
+    ):
+        members = tuple(
+            sorted(
+                int(r[0])
+                for r in grouped.cat.conn.execute(
+                    "SELECT photo_id FROM copy_members WHERE copy_set_id = ?", (row["id"],)
+                )
+            )
+        )
+        stored.add((int(row["keeper_photo_id"]), members))
+    assert stored == expected
+    a = grouped.m.copy_sets[0]
+    assert a.keeper is not None
+    assert grouped.photo_of(a.keeper) in {keep for keep, _ in stored}
+
+
+def test_corrupt_photos_are_in_no_stack(grouped: Grouped) -> None:
+    in_stacks = {p for _, _, m in stacks_of(grouped.cat, grouped.lib).values() for p in m}
+    for rel in grouped.m.corrupt:
+        assert grouped.photo_of(rel) not in in_stacks
+
+
+def test_idempotent(grouped: Grouped) -> None:
+    before = sorted((k, p, sorted(m)) for k, p, m in stacks_of(grouped.cat, grouped.lib).values())
+    group_library(grouped.cat, grouped.lib)
+    after = sorted((k, p, sorted(m)) for k, p, m in stacks_of(grouped.cat, grouped.lib).values())
+    assert after == before
+    n_sets = grouped.cat.conn.execute("SELECT count(*) FROM copy_sets").fetchone()[0]
+    assert n_sets == 2
+
+
+def test_deleted_burst_frame_leaves_the_stack(own_library: Grouped) -> None:
+    g = own_library
+    burst = g.m.bursts[1]  # Canon, JPEG only, 5 frames
+    victim = next(f for f in burst.frames if f != burst.pick)
+    victim_id = g.photo_of(victim)
+    path = g.m.path(victim)
+    assert_in_temp(path)
+    path.unlink()
+    scan_library(g.cat, g.lib)
+    group_library(g.cat, g.lib)
+    in_stacks = {p for _, _, m in stacks_of(g.cat, g.lib).values() for p in m}
+    assert victim_id not in in_stacks
+    kind, pick, members = stack_containing(g, g.photo_of(burst.pick))
+    assert members == {g.photo_of(f) for f in burst.frames if f != victim}
+    assert kind == "burst"
+    assert pick == g.photo_of(burst.pick)
+
+
+def test_overwritten_lookalike_breaks_the_stack(own_library: Grouped) -> None:
+    g = own_library
+    big, small = g.m.lookalikes[0]
+    path = g.m.path(small)
+    assert_in_temp(path)
+    path.write_bytes(im.encode_jpeg(im.scene(987_654, 600, 400), quality=90))
+    scan_library(g.cat, g.lib)
+    analyze_library(g.cat, g.lib, workers=0)
+    group_library(g.cat, g.lib)
+    in_stacks = {p for _, _, m in stacks_of(g.cat, g.lib).values() for p in m}
+    assert g.photo_of(big) not in in_stacks
+    assert g.photo_of(small) not in in_stacks
+
+
+# --- photos inserted straight into the catalog ---------------------------------------------
+
+
+def insert_photos(
+    cat: Catalog, lib: int, rows: list[tuple[int | None, str | None, str | None]]
+) -> list[int]:
+    """Insert one JPEG photo per (phash, camera, taken_at); returns photo ids in order."""
+    ids: list[int] = []
+    with cat.write() as conn:
+        for i, (phash, camera, taken_at) in enumerate(rows):
+            pid = int(
+                conn.execute(
+                    "INSERT INTO photos (library_id, folder, key) VALUES (?, 'x', ?)",
+                    (lib, f"p{i:06d}"),
+                ).lastrowid
+                or 0
+            )
+            fid = conn.execute(
+                "INSERT INTO files (library_id, photo_id, rel_path, role, size, mtime_ns, "
+                "needs_analysis) VALUES (?, ?, ?, 'jpeg', 1000, 0, 0)",
+                (lib, pid, f"x/p{i:06d}.jpg"),
+            ).lastrowid
+            signed = None if phash is None else (phash - (1 << 64) if phash >= 1 << 63 else phash)
+            conn.execute(
+                "INSERT INTO analysis (file_id, width, height, taken_at, camera, phash, "
+                "sharpness, highlights, shadows, noise, analyzed_at) "
+                "VALUES (?, 600, 400, ?, ?, ?, ?, 0.01, 0.01, 2.0, 0)",
+                (fid, taken_at, camera, signed, 10.0 + i % 7),
+            )
+            ids.append(pid)
+    return ids
+
+
+def fresh(tmp_path: Path) -> tuple[Catalog, int]:
+    root = tmp_path / "lib"
+    root.mkdir()
+    cat = Catalog(tmp_path / "catalog.sqlite")
+    return cat, add_library(cat, root)
+
+
+def test_chaining_guard_caps_stacks_at_200(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    insert_photos(cat, lib, [(0x0123_4567_89AB_CDEF, None, None)] * 300)
+    group_library(cat, lib)
+    sizes = [len(m) for _, _, m in stacks_of(cat, lib).values()]
+    assert sizes
+    assert max(sizes) <= 200
+    cat.close()
+
+
+def test_bad_rows_do_not_break_grouping(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(
+        cat,
+        lib,
+        [
+            (5, "Cam", "not a date"),
+            (5, "Cam", "2024-06-01 10:00:00"),
+            (None, "Cam", "2024-06-01 10:00:01"),
+            (7, None, None),
+        ],
+    )
+    # a photo with a file but no analysis row at all
+    with cat.write() as conn:
+        pid = conn.execute(
+            "INSERT INTO photos (library_id, folder, key) VALUES (?, 'x', 'bare')", (lib,)
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO files (library_id, photo_id, rel_path, role, size, mtime_ns) "
+            "VALUES (?, ?, 'x/bare.jpg', 'jpeg', 1, 0)",
+            (lib, pid),
+        )
+    group_library(cat, lib)
+    stacks = list(stacks_of(cat, lib).values())
+    assert [(k, sorted(m)) for k, _, m in stacks] == [("lookalikes", [ids[0], ids[1], ids[3]])]
+    cat.close()
+
+
+@pytest.mark.slow
+def test_group_20k_under_15s(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    rng = random.Random(20_000)
+    rows: list[tuple[int | None, str | None, str | None]] = []
+    start = datetime(2024, 1, 1, 8, 0, 0)
+    for b in range(2000):
+        base = rng.getrandbits(64)
+        camera = f"Camera {b % 20}"
+        t0 = start + timedelta(seconds=30 * b)
+        for i in range(5):
+            h = base ^ (1 << rng.randrange(64)) if i else base
+            when = (t0 + timedelta(milliseconds=100 * i)).isoformat(
+                sep=" ", timespec="milliseconds"
+            )
+            rows.append((h, camera, when))
+    rows += [(rng.getrandbits(64), None, None) for _ in range(10_000)]
+    insert_photos(cat, lib, rows)
+
+    t = time.perf_counter()
+    report = group_library(cat, lib)
+    elapsed = time.perf_counter() - t
+    print(f"\ngroup_library on 20,000 photos: {elapsed:.2f} s ({report})")
+    assert report.bursts >= 2000
+    assert elapsed < 15.0
+    cat.close()

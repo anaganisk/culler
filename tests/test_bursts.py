@@ -54,6 +54,16 @@ def test_missing_fields_never_link() -> None:
         assert burst_pairs([base, other]) == []
 
 
+def test_malformed_time_is_skipped_not_raised() -> None:
+    shots = [
+        shot(1, "2024-05-01 10:00:00"),
+        shot(2, "not a date"),
+        shot(3, ""),
+        shot(4, "2024-05-01 10:00:01"),
+    ]
+    assert burst_pairs(shots) == [(1, 4)]
+
+
 def test_distance_limit() -> None:
     t1, t2 = "2024-05-01 10:00:00", "2024-05-01 10:00:01"
     assert burst_pairs([shot(1, t1, phash=0), shot(2, t2, phash=(1 << 16) - 1)]) == [(1, 2)]
