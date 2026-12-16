@@ -31,7 +31,7 @@ def _flip(value: int, bits: list[int]) -> int:
 def test_matches_brute_force(block: int) -> None:
     rng = random.Random(0)
     base = [rng.getrandbits(64) for _ in range(500)]
-    near = [_flip(h, rng.sample(range(64), rng.randint(0, 10))) for h in base[:50]]
+    near = [_flip(h, rng.sample(range(64), rng.randint(1, 10))) for h in base[:50]]
     hashes = base + near
     ids = list(range(1000, 1000 + len(hashes)))
     got = lookalike_pairs(ids, hashes, max_distance=8, block=block)
@@ -59,6 +59,46 @@ def test_high_bit_hashes_and_id_order() -> None:
     top = 2**64 - 1
     got = lookalike_pairs([9, 4], [top, top - 1])
     assert got == [(4, 9, 1)]
+
+
+def test_duplicates_collapse_to_a_chain() -> None:
+    h = 0x1234_5678_9ABC_DEF0
+    near = _flip(h, [0, 1, 2])
+    got = lookalike_pairs([5, 3, 9, 20], [h, h, h, near])
+    assert got == [(3, 5, 0), (3, 20, 3), (5, 9, 0)]
+
+
+def test_neighbour_cap_keeps_everyone_connected() -> None:
+    rng = random.Random(2)
+    base = rng.getrandbits(64)
+    hashes = [base]
+    while len(hashes) < 300:
+        h = _flip(base, rng.sample(range(10), rng.randint(1, 4)))
+        if h not in hashes:
+            hashes.append(h)
+    ids = list(range(300))
+    got = lookalike_pairs(ids, hashes, max_neighbours=10, block=64)
+    assert len(got) <= 300 * 10
+    assert all(a < b for a, b, _ in got)
+    seen = {i for a, b, _ in got for i in (a, b)}
+    assert seen == set(ids)
+    parent = list(ids)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b, _ in got:
+        parent[find(a)] = find(b)
+    assert len({find(i) for i in ids}) == 1
+
+
+def test_many_identical_hashes_stay_bounded() -> None:
+    got = lookalike_pairs(list(range(5_000)), [42] * 5_000)
+    assert len(got) == 4_999
+    assert all(d == 0 for _, _, d in got)
 
 
 @pytest.mark.slow
