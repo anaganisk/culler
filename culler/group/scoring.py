@@ -8,13 +8,18 @@ score = 0.55 S + 0.20 E + 0.15 R + 0.10 N, each term in [0, 1], relative to the 
 - N, noise: the stack's cleanest noise / noise (1.0 when noise is 0)
 
 A missing measurement counts as 0 for its term. Photos that couldn't be read score 0 and
-are only the pick when every photo in the stack is unreadable. Ties go to the earliest
-taken_at (a known time before an unknown one), then the lowest photo id.
+are only the pick when every photo in the stack is unreadable. Ties go to a copy set's
+keeper (identical files score the same), then the earliest taken_at (a known time before
+an unknown one), then the lowest photo id.
+
+Sharpness comes from `culler.analyze.metrics.sharpness`, which already discounts noise, so
+a noisy frame doesn't win on the detail its noise fakes; equally sharp frames then split
+on N, the cleanest winning.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 W_SHARP, W_EXPOSURE, W_RESOLUTION, W_NOISE = 0.55, 0.20, 0.15, 0.10
@@ -57,8 +62,13 @@ def _exposure_term(c: Candidate) -> float:
     return 1.0 - min(1.0, 2.0 * max(0.0, c.highlights + c.shadows))
 
 
-def score_stack(members: Sequence[Candidate]) -> tuple[int, dict[int, float]]:
-    """Return (Our pick's photo id, score per photo id) for one stack."""
+def score_stack(
+    members: Sequence[Candidate], keepers: Collection[int] = ()
+) -> tuple[int, dict[int, float]]:
+    """Return (Our pick's photo id, score per photo id) for one stack.
+
+    `keepers`: photos recommended to keep in their copy set; they win score ties.
+    """
     if not members:
         raise ValueError("a stack needs at least one photo")
     ok = [c for c in members if not c.error]
@@ -83,6 +93,7 @@ def score_stack(members: Sequence[Candidate]) -> tuple[int, dict[int, float]]:
         ok or members,
         key=lambda c: (
             -scores[c.photo_id],
+            c.photo_id not in keepers,
             c.taken_at is None,
             c.taken_at or "",
             c.photo_id,

@@ -1,8 +1,14 @@
 from __future__ import annotations
 
-import pytest
+import io
 
+import numpy as np
+import pytest
+from PIL import Image
+
+from culler.analyze.metrics import luma, measure, noise_sigma
 from culler.group.scoring import Candidate, score_stack
+from tests.fixtures import images as im
 
 
 def cand(
@@ -84,6 +90,14 @@ def test_ties_go_to_earliest_taken_at_then_lowest_id() -> None:
     assert pick == 2  # a known time sorts before an unknown one
 
 
+def test_ties_prefer_the_copy_keeper() -> None:
+    members = [cand(1), cand(2), cand(3)]
+    assert score_stack(members, keepers={2})[0] == 2
+    assert score_stack(members, keepers={3, 2})[0] == 2
+    # a keeper doesn't beat a better score
+    assert score_stack([cand(1, 200.0), cand(2)], keepers={2})[0] == 1
+
+
 def test_missing_measurements_score_low_but_valid() -> None:
     pick, scores = score_stack(
         [cand(1, None, highlights=None, shadows=None, noise=None, pixels=None), cand(2)]
@@ -113,3 +127,66 @@ def test_scores_in_unit_range() -> None:
 def test_empty_stack_is_an_error() -> None:
     with pytest.raises(ValueError):
         score_stack([])
+
+
+# --- through the real measurements (Ruling H) ------------------------------------------------
+
+
+def as_jpeg(img: im.RGB, quality: int = 90) -> Image.Image:
+    return Image.open(io.BytesIO(im.encode_jpeg(img, quality=quality))).convert("RGB")
+
+
+def measured(pid: int, img: Image.Image) -> Candidate:
+    m = measure(img)
+    return Candidate(
+        pid, m.sharpness, m.highlights, m.shadows, m.noise, img.width * img.height, None, False
+    )
+
+
+def test_noise_estimate_is_calibrated() -> None:
+    flat = np.full((400, 600, 3), 128, np.uint8)
+    sigma = noise_sigma(luma(Image.fromarray(im.add_noise(flat, 10.0, 1))))
+    luma_sigma = 10.0 * float(np.sqrt(0.299**2 + 0.587**2 + 0.114**2))  # per-channel noise
+    assert sigma == pytest.approx(luma_sigma, rel=0.1)
+
+
+def test_pure_noise_has_almost_no_detail() -> None:
+    flat = np.full((400, 600, 3), 128, np.uint8)
+    noisy = measure(Image.fromarray(im.add_noise(flat, 30.0, 2)))
+    sharp = measure(as_jpeg(im.scene(3)))
+    assert noisy.sharpness < 0.1 * sharp.sharpness
+
+
+def test_iso_series_picks_the_clean_frame() -> None:
+    base = im.scene(11)
+    frames = [as_jpeg(base, 95)] + [
+        as_jpeg(im.add_noise(base, s, 20 + i), 95) for i, s in enumerate((10.0, 25.0, 45.0))
+    ]
+    pick, _ = score_stack([measured(i, f) for i, f in enumerate(frames)])
+    assert pick == 0
+
+
+def test_evenly_noisy_burst_picks_the_sharp_frame() -> None:
+    """Every frame carries the same noise (sigma 15); only frame 1 is in focus."""
+    base = im.scene(12)
+    frames = []
+    for i, blur in enumerate((1.0, 0.0, 1.5, 2.0, 1.2)):
+        img = im.shift(base, 3 * i, i % 2)
+        img = im.gaussian_blur(img, blur)
+        frames.append(as_jpeg(im.add_noise(img, 15.0, 40 + i)))
+    pick, _ = score_stack([measured(i, f) for i, f in enumerate(frames)])
+    assert pick == 1
+
+
+def test_sharp_noisy_frame_beats_slightly_soft_clean_one() -> None:
+    """Detail that survives noise removal decides; noise only settles near-ties.
+
+    A sharp frame with heavy noise (sigma 30) keeps its detail once the noise's share of
+    the measurement is taken out, so it beats a visibly softer (blur 1.0) clean frame:
+    noise can be reduced in editing, missed focus can't be recovered.
+    """
+    base = im.scene(13)
+    noisy_sharp = as_jpeg(im.add_noise(base, 30.0, 50))
+    clean_soft = as_jpeg(im.gaussian_blur(base, 1.0))
+    pick, _ = score_stack([measured(1, noisy_sharp), measured(2, clean_soft)])
+    assert pick == 1

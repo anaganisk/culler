@@ -153,6 +153,20 @@ def test_copy_set_stack_is_lookalikes_not_burst(grouped: Grouped) -> None:
     assert kind == "lookalikes"
 
 
+def test_copy_set_stack_picks_the_keeper(grouped: Grouped) -> None:
+    for c in grouped.m.copy_sets:
+        _, pick, _ = stack_containing(grouped, grouped.photo_of(c.files[0]))
+        keeper = next(
+            k
+            for k, members in copy_sets(load_photo_facts(grouped.cat.conn, grouped.lib))
+            if pick in members
+        )
+        assert pick == keeper  # identical files tie on score; the tie goes to the keeper
+    a = grouped.m.copy_sets[0]
+    assert a.keeper is not None
+    assert stack_containing(grouped, grouped.photo_of(a.keeper))[1] == grouped.photo_of(a.keeper)
+
+
 def test_soft_pairs_pick_the_sharp_frame(grouped: Grouped) -> None:
     for soft in grouped.m.soft:
         _, pick, members = stack_containing(grouped, grouped.photo_of(soft.sharp))
@@ -160,12 +174,6 @@ def test_soft_pairs_pick_the_sharp_frame(grouped: Grouped) -> None:
         assert pick == grouped.photo_of(soft.sharp)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R6 as specified: noise inflates Laplacian sharpness (ISO 51200 frame measures ~21x "
-    "the clean frame's), so 0.55*S outweighs 0.10*N and the noisiest frame wins. "
-    "Awaiting a ruling on the formula.",
-)
 def test_noise_stack_picks_the_clean_frame(grouped: Grouped) -> None:
     clean = grouped.photo_of(grouped.m.noisy[0].clean)
     _, pick, members = stack_containing(grouped, clean)

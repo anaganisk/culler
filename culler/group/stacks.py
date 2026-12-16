@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from culler.analyze.runner import _IS_SOURCE, unsigned64
+from culler.analyze.runner import IS_SOURCE_SQL, unsigned64
 from culler.catalog.db import Catalog
 from culler.group.bursts import Shot, burst_pairs
 from culler.group.copies import copy_sets, load_photo_facts
@@ -41,7 +41,7 @@ _MEASURED = f"""
     JOIN photos p ON p.id = f.photo_id
     LEFT JOIN analysis a ON a.file_id = f.id
     WHERE f.library_id = ? AND f.state = 'present' AND p.status = 'present'
-      AND f.role != 'xmp' AND {_IS_SOURCE}
+      AND f.role != 'xmp' AND {IS_SOURCE_SQL}
 """
 
 
@@ -93,7 +93,12 @@ def _phash(value: object) -> int | None:
 
 
 def group_library(catalog: Catalog, library_id: int) -> GroupReport:
-    """Rebuild the library's copy sets and stacks. Never raises on bad analysis data."""
+    """Rebuild the library's copy sets and stacks. Never raises on bad analysis data.
+
+    Reading and linking happen before the write transaction; only the delete and rebuild
+    run inside it, which is what keeps a run atomic (R7) without holding the writer lock
+    during the lookalike search.
+    """
     started = time.perf_counter()
     conn = catalog.conn
 
@@ -120,6 +125,7 @@ def group_library(catalog: Catalog, library_id: int) -> GroupReport:
         camera = r["camera"] if isinstance(r["camera"], str) else None
         shots.append(Shot(pid, camera, taken_at, phash))
 
+    keepers = {keeper for keeper, _ in sets}
     copy_of: dict[int, int] = {}
     for n, (_, members) in enumerate(sets):
         for pid in members:
@@ -158,7 +164,8 @@ def group_library(catalog: Catalog, library_id: int) -> GroupReport:
             [
                 candidates.get(p) or Candidate(p, None, None, None, None, None, None, True)
                 for p in members
-            ]
+            ],
+            keepers,
         )
         stacks.append(("burst" if uf.burst[root] else "lookalikes", pick, scores))
     stacks.sort(key=lambda s: min(s[2]))

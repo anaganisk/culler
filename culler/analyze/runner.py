@@ -34,19 +34,21 @@ BATCH = 200
 
 # Which file of a photo is measured: JPEG first, then HEIC, other images, RAW.
 _RANK = "CASE {c}.role WHEN 'jpeg' THEN 0 WHEN 'heic' THEN 1 WHEN 'image' THEN 2 ELSE 3 END"
-_IS_SOURCE = f"""NOT EXISTS (
+# SQL condition, true when file `f` is its photo's measured file: the best-ranked present
+# image file, ties to the lowest file id. Use it with the files table aliased `f`.
+IS_SOURCE_SQL = f"""NOT EXISTS (
     SELECT 1 FROM files g
     WHERE g.photo_id = f.photo_id AND g.state = 'present' AND g.role != 'xmp' AND g.id != f.id
       AND ({_RANK.format(c="g")} < {_RANK.format(c="f")}
            OR ({_RANK.format(c="g")} = {_RANK.format(c="f")} AND g.id < f.id)))"""
 _SOURCE_FILE = f"""
     SELECT f.id, f.rel_path, f.role FROM files f
-    WHERE f.photo_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {_IS_SOURCE}"""
+    WHERE f.photo_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {IS_SOURCE_SQL}"""
 _TODO = f"""
     FROM files f
     WHERE f.library_id = ? AND f.state = 'present' AND f.role != 'xmp'
       AND (f.needs_analysis = 1
-           OR ({_IS_SOURCE} AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.file_id = f.id)))
+           OR ({IS_SOURCE_SQL} AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.file_id = f.id)))
 """
 
 
@@ -84,7 +86,7 @@ def _tasks(catalog: Catalog, library_id: int, root: Path, cache: Path) -> Iterat
     last = 0
     while True:
         rows = catalog.conn.execute(
-            f"SELECT f.id, f.rel_path, f.role, {_IS_SOURCE} AS is_source {_TODO} "
+            f"SELECT f.id, f.rel_path, f.role, {IS_SOURCE_SQL} AS is_source {_TODO} "
             "AND f.id > ? ORDER BY f.id LIMIT ?",
             (library_id, last, PAGE),
         ).fetchall()
