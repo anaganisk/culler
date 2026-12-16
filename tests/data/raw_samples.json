@@ -1,0 +1,426 @@
+{
+  "source": "https://raw.pixls.us/ (samples are CC0 public domain)",
+  "note": "Curated: smallest sample per extension (<= 60 MB) plus current bodies and tricky variants. sha256 and expect are filled in by scripts/fetch_raw_samples.py --record.",
+  "not_sampled_too_large": [
+    "arq",
+    "fff",
+    "lri",
+    "sti"
+  ],
+  "samples": [
+    {
+      "maker": "Hasselblad",
+      "model": "CFV",
+      "file": "RAW_HASSELBLAD_CFV.3FR",
+      "ext": "3fr",
+      "size": 22000000,
+      "url": "https://raw.pixls.us/data/Hasselblad/CFV/RAW_HASSELBLAD_CFV.3FR",
+      "why": "smallest .3fr"
+    },
+    {
+      "maker": "Arri",
+      "model": "Alexa Mini",
+      "file": "A004C002_190722_R20I.478.ari",
+      "ext": "ari",
+      "size": 11000000,
+      "url": "https://raw.pixls.us/data/Arri/Alexa%20Mini/A004C002_190722_R20I.478.ari",
+      "why": "smallest .ari"
+    },
+    {
+      "maker": "Sony",
+      "model": "ILCE-7S",
+      "file": "DSC04126.ARW",
+      "ext": "arw",
+      "size": 5900000,
+      "url": "https://raw.pixls.us/data/Sony/ILCE-7S/DSC04126.ARW",
+      "why": "smallest .arw"
+    },
+    {
+      "maker": "Sony",
+      "model": "ILCE-9M3",
+      "file": "DSC00116.ARW",
+      "ext": "arw",
+      "size": 13000000,
+      "url": "https://raw.pixls.us/data/Sony/ILCE-9M3/DSC00116.ARW",
+      "why": "Sony ARW, current body"
+    },
+    {
+      "maker": "Casio",
+      "model": "QV-11",
+      "file": "QV-11_01.cam",
+      "ext": "cam",
+      "size": 25000,
+      "url": "https://raw.pixls.us/data/Casio/QV-11/QV-11_01.cam",
+      "why": "smallest .cam"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 40D",
+      "file": "_MG_0154.CR2",
+      "ext": "cr2",
+      "size": 5500000,
+      "url": "https://raw.pixls.us/data/Canon/EOS%2040D/_MG_0154.CR2",
+      "why": "smallest .cr2"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS R6",
+      "file": "Canon_EOS_R6_CRAW_ISO_100_crop_nodual.CR3",
+      "ext": "cr3",
+      "size": 5000000,
+      "url": "https://raw.pixls.us/data/Canon/EOS%20R6/Canon_EOS_R6_CRAW_ISO_100_crop_nodual.CR3",
+      "why": "smallest .cr3"
+    },
+    {
+      "maker": "Canon",
+      "model": "PowerShot Pro70",
+      "file": "RAW_CANON_PRO70_SRGB.CRW",
+      "ext": "crw",
+      "size": 1900000,
+      "url": "https://raw.pixls.us/data/Canon/PowerShot%20Pro70/RAW_CANON_PRO70_SRGB.CRW",
+      "why": "smallest .crw"
+    },
+    {
+      "maker": "Kodak",
+      "model": "DCS760C",
+      "file": "86L57188.DCR",
+      "ext": "dcr",
+      "size": 7200000,
+      "url": "https://raw.pixls.us/data/Kodak/DCS760C/86L57188.DCR",
+      "why": "smallest .dcr"
+    },
+    {
+      "maker": "Adobe DNG Converter",
+      "model": "Canon EOS 5D Mark III",
+      "file": "5G4A9395-compressed-lossy.DNG",
+      "ext": "dng",
+      "size": 2400000,
+      "url": "https://raw.pixls.us/data/Adobe%20DNG%20Converter/Canon%20EOS%205D%20Mark%20III/5G4A9395-compressed-lossy.DNG",
+      "why": "Adobe DNG Converter, lossy"
+    },
+    {
+      "maker": "Apple",
+      "model": "iPhone 12 Pro",
+      "file": "IMG_1361.DNG",
+      "ext": "dng",
+      "size": 28000000,
+      "url": "https://raw.pixls.us/data/Apple/iPhone%2012%20Pro/IMG_1361.DNG",
+      "why": "Apple ProRAW DNG"
+    },
+    {
+      "maker": "Canon",
+      "model": "EOS 60D",
+      "file": "M14-1451_000085_cDNG_compressed.dng",
+      "ext": "dng",
+      "size": 460000,
+      "url": "https://raw.pixls.us/data/Canon/EOS%2060D/M14-1451_000085_cDNG_compressed.dng",
+      "why": "smallest .dng"
+    },
+    {
+      "maker": "DJI",
+      "model": "FC4382",
+      "file": "DJI_20250506184749_0011_D.DNG",
+      "ext": "dng",
+      "size": 14000000,
+      "url": "https://raw.pixls.us/data/DJI/FC4382/DJI_20250506184749_0011_D.DNG",
+      "why": "DJI drone DNG"
+    },
+    {
+      "maker": "Google",
+      "model": "Pixel 4 XL",
+      "file": "IMG_20191023_125156.dng",
+      "ext": "dng",
+      "size": 11000000,
+      "url": "https://raw.pixls.us/data/Google/Pixel%204%20XL/IMG_20191023_125156.dng",
+      "why": "Google Pixel DNG"
+    },
+    {
+      "maker": "Leica",
+      "model": "M8",
+      "file": "L1030132.DNG",
+      "ext": "dng",
+      "size": 10000000,
+      "url": "https://raw.pixls.us/data/Leica/M8/L1030132.DNG",
+      "why": "Leica DNG"
+    },
+    {
+      "maker": "Ricoh",
+      "model": "GR",
+      "file": "R0003611.DNG",
+      "ext": "dng",
+      "size": 12000000,
+      "url": "https://raw.pixls.us/data/Ricoh/GR/R0003611.DNG",
+      "why": "Pentax/Ricoh DNG"
+    },
+    {
+      "maker": "Samsung",
+      "model": "SM-G973U",
+      "file": "20200402_181931.dng",
+      "ext": "dng",
+      "size": 1300000,
+      "url": "https://raw.pixls.us/data/Samsung/SM-G973U/20200402_181931.dng",
+      "why": "Samsung phone DNG"
+    },
+    {
+      "maker": "Sigma",
+      "model": "fp",
+      "file": "A002_653_20240229_000001_2k_8bit.DNG",
+      "ext": "dng",
+      "size": 2100000,
+      "url": "https://raw.pixls.us/data/Sigma/fp/A002_653_20240229_000001_2k_8bit.DNG",
+      "why": "Sigma fp DNG"
+    },
+    {
+      "maker": "Epson",
+      "model": "R-D1",
+      "file": "_EPS0672.ERF",
+      "ext": "erf",
+      "size": 9500000,
+      "url": "https://raw.pixls.us/data/Epson/R-D1/_EPS0672.ERF",
+      "why": "smallest .erf"
+    },
+    {
+      "maker": "GoPro",
+      "model": "HERO7 Black",
+      "file": "GOPR0055.GPR",
+      "ext": "gpr",
+      "size": 2900000,
+      "url": "https://raw.pixls.us/data/GoPro/HERO7%20Black/GOPR0055.GPR",
+      "why": "smallest .gpr"
+    },
+    {
+      "maker": "Phase One",
+      "model": "P65+",
+      "file": "CF027312.IIQ",
+      "ext": "iiq",
+      "size": 11000000,
+      "url": "https://raw.pixls.us/data/Phase%20One/P65+/CF027312.IIQ",
+      "why": "smallest .iiq"
+    },
+    {
+      "maker": "Kodak",
+      "model": "DC50",
+      "file": "RAW_KODAK_DC50.KDC",
+      "ext": "kdc",
+      "size": 91000,
+      "url": "https://raw.pixls.us/data/Kodak/DC50/RAW_KODAK_DC50.KDC",
+      "why": "smallest .kdc"
+    },
+    {
+      "maker": "Minolta",
+      "model": "RD 175",
+      "file": "M001.MDC",
+      "ext": "mdc",
+      "size": 1100000,
+      "url": "https://raw.pixls.us/data/Minolta/RD%20175/M001.MDC",
+      "why": "smallest .mdc"
+    },
+    {
+      "maker": "Mamiya",
+      "model": "ZD",
+      "file": "RAW_MAMIYA_ZD.MEF",
+      "ext": "mef",
+      "size": 35000000,
+      "url": "https://raw.pixls.us/data/Mamiya/ZD/RAW_MAMIYA_ZD.MEF",
+      "why": "smallest .mef"
+    },
+    {
+      "maker": "Leaf",
+      "model": "Aptus 22",
+      "file": "L_003172.mos",
+      "ext": "mos",
+      "size": 22000000,
+      "url": "https://raw.pixls.us/data/Leaf/Aptus%2022/L_003172.mos",
+      "why": "smallest .mos"
+    },
+    {
+      "maker": "Minolta",
+      "model": "Dimage Z2",
+      "file": "RAW_MINOLTA_DIMAGE_Z2.MRW",
+      "ext": "mrw",
+      "size": 5600000,
+      "url": "https://raw.pixls.us/data/Minolta/Dimage%20Z2/RAW_MINOLTA_DIMAGE_Z2.MRW",
+      "why": "smallest .mrw"
+    },
+    {
+      "maker": "NIKON CORPORATION",
+      "model": "NIKON Z5_2",
+      "file": "High_Efficiency_DX.NEF",
+      "ext": "nef",
+      "size": 5900000,
+      "url": "https://raw.pixls.us/data/NIKON%20CORPORATION/NIKON%20Z5_2/High_Efficiency_DX.NEF",
+      "why": "Nikon Z high-efficiency NEF"
+    },
+    {
+      "maker": "Nikon",
+      "model": "Nikon COOLSCAN IV ED",
+      "file": "NEF_from_Nikon_Scan_4.0.3_at_600dpi.nef",
+      "ext": "nef",
+      "size": 2100000,
+      "url": "https://raw.pixls.us/data/Nikon/Nikon%20COOLSCAN%20IV%20ED/NEF_from_Nikon_Scan_4.0.3_at_600dpi.nef",
+      "why": "smallest .nef"
+    },
+    {
+      "maker": "Nikon",
+      "model": "D5000",
+      "file": "DSC_5349.NEF",
+      "ext": "nef",
+      "size": 9800000,
+      "url": "https://raw.pixls.us/data/Nikon/D5000/DSC_5349.NEF",
+      "why": "Nikon DSLR NEF"
+    },
+    {
+      "maker": "Nikon",
+      "model": "Coolpix P7000",
+      "file": "RAW_NIKON_P7000.NRW",
+      "ext": "nrw",
+      "size": 15000000,
+      "url": "https://raw.pixls.us/data/Nikon/Coolpix%20P7000/RAW_NIKON_P7000.NRW",
+      "why": "smallest .nrw"
+    },
+    {
+      "maker": "Olympus",
+      "model": "C5050Z",
+      "file": "RAW_OLYMPUS_C5050Z.ORF",
+      "ext": "orf",
+      "size": 7100000,
+      "url": "https://raw.pixls.us/data/Olympus/C5050Z/RAW_OLYMPUS_C5050Z.ORF",
+      "why": "smallest .orf"
+    },
+    {
+      "maker": "Olympus",
+      "model": "E-M10 Mark IV",
+      "file": "PA040002.ORF",
+      "ext": "orf",
+      "size": 17000000,
+      "url": "https://raw.pixls.us/data/Olympus/E-M10%20Mark%20IV/PA040002.ORF",
+      "why": "Olympus/OM ORF, current"
+    },
+    {
+      "maker": "Olympus",
+      "model": "E-M5 Mark II",
+      "file": "CB252215.ORI",
+      "ext": "ori",
+      "size": 14000000,
+      "url": "https://raw.pixls.us/data/Olympus/E-M5%20Mark%20II/CB252215.ORI",
+      "why": "smallest .ori"
+    },
+    {
+      "maker": "Pentax",
+      "model": "K10D",
+      "file": "_IGP7284.PEF",
+      "ext": "pef",
+      "size": 9100000,
+      "url": "https://raw.pixls.us/data/Pentax/K10D/_IGP7284.PEF",
+      "why": "smallest .pef"
+    },
+    {
+      "maker": "Fujifilm",
+      "model": "FinePix S5000",
+      "file": "2007_0912Image0022.RAF",
+      "ext": "raf",
+      "size": 6500000,
+      "url": "https://raw.pixls.us/data/Fujifilm/FinePix%20S5000/2007_0912Image0022.RAF",
+      "why": "smallest .raf"
+    },
+    {
+      "maker": "Fujifilm",
+      "model": "X-H2S",
+      "file": "IMG-20221005-0667.raf",
+      "ext": "raf",
+      "size": 20000000,
+      "url": "https://raw.pixls.us/data/Fujifilm/X-H2S/IMG-20221005-0667.raf",
+      "why": "Fujifilm X-Trans compressed RAF"
+    },
+    {
+      "maker": "Kodak",
+      "model": "Kodak C330",
+      "file": "RAW_KODAK_C330_FORMAT422_YRGB.RAW",
+      "ext": "raw",
+      "size": 2100000,
+      "url": "https://raw.pixls.us/data/Kodak/Kodak%20C330/RAW_KODAK_C330_FORMAT422_YRGB.RAW",
+      "why": "smallest .raw"
+    },
+    {
+      "maker": "Panasonic",
+      "model": "DMC-LX7",
+      "file": "P1020372.RW2",
+      "ext": "rw2",
+      "size": 3100000,
+      "url": "https://raw.pixls.us/data/Panasonic/DMC-LX7/P1020372.RW2",
+      "why": "smallest .rw2"
+    },
+    {
+      "maker": "Panasonic",
+      "model": "DC-GH5S",
+      "file": "P1022084.RW2",
+      "ext": "rw2",
+      "size": 14000000,
+      "url": "https://raw.pixls.us/data/Panasonic/DC-GH5S/P1022084.RW2",
+      "why": "Panasonic RW2, current"
+    },
+    {
+      "maker": "Leica",
+      "model": "D-LUX 5",
+      "file": "L1010451.RWL",
+      "ext": "rwl",
+      "size": 9900000,
+      "url": "https://raw.pixls.us/data/Leica/D-LUX%205/L1010451.RWL",
+      "why": "smallest .rwl"
+    },
+    {
+      "maker": "Sony",
+      "model": "DSC-R1",
+      "file": "_DSC1477.SR2",
+      "ext": "sr2",
+      "size": 20000000,
+      "url": "https://raw.pixls.us/data/Sony/DSC-R1/_DSC1477.SR2",
+      "why": "smallest .sr2"
+    },
+    {
+      "maker": "Sony",
+      "model": "DSC-F828",
+      "file": "DSC06227.SRF",
+      "ext": "srf",
+      "size": 17000000,
+      "url": "https://raw.pixls.us/data/Sony/DSC-F828/DSC06227.SRF",
+      "why": "smallest .srf"
+    },
+    {
+      "maker": "Samsung",
+      "model": "EK-GN120",
+      "file": "20231015_094741.srw",
+      "ext": "srw",
+      "size": 20000000,
+      "url": "https://raw.pixls.us/data/Samsung/EK-GN120/20231015_094741.srw",
+      "why": "smallest .srw"
+    },
+    {
+      "maker": "Kodak",
+      "model": "EOS DCS 3",
+      "file": "DCS00240.TIF",
+      "ext": "tif",
+      "size": 1300000,
+      "url": "https://raw.pixls.us/data/Kodak/EOS%20DCS%203/DCS00240.TIF",
+      "why": "smallest .tif"
+    },
+    {
+      "maker": "Polaroid",
+      "model": "Polaroid x530",
+      "file": "RAW_POLAROID_X530.X3F",
+      "ext": "x3f",
+      "size": 6600000,
+      "url": "https://raw.pixls.us/data/Polaroid/Polaroid%20x530/RAW_POLAROID_X530.X3F",
+      "why": "smallest .x3f"
+    },
+    {
+      "maker": "Sigma",
+      "model": "Sigma SD9",
+      "file": "RAW_SIGMA_SD9_SRGB.X3F",
+      "ext": "x3f",
+      "size": 7000000,
+      "url": "https://raw.pixls.us/data/Sigma/Sigma%20SD9/RAW_SIGMA_SD9_SRGB.X3F",
+      "why": "Sigma Foveon X3F"
+    }
+  ]
+}
