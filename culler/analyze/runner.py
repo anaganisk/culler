@@ -204,20 +204,10 @@ def analyze_library(
 
 
 def confirm_copies(catalog: Catalog, library_id: int) -> int:
-    """Full-hash every file whose quick hash matches another's. Returns how many were hashed."""
-    rows = catalog.conn.execute(
-        """
-        SELECT f.id, f.rel_path FROM files f
-        WHERE f.library_id = ? AND f.state = 'present' AND f.full_hash IS NULL
-          AND f.quick_hash IN (
-              SELECT quick_hash FROM files
-              WHERE library_id = ? AND state = 'present' AND quick_hash IS NOT NULL
-              GROUP BY quick_hash HAVING count(*) > 1)
-        """,
-        (library_id, library_id),
-    ).fetchall()
-    if not rows:
-        return 0
+    """Full-hash every file whose quick hash matches another's. Returns how many were hashed.
+
+    Candidates are read and saved in pages, so thousands of copies never sit in memory at once.
+    """
     root = Path(
         catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,)).fetchone()[0]
     )
@@ -228,8 +218,27 @@ def confirm_copies(catalog: Catalog, library_id: int) -> int:
         except OSError:
             return None, r[0]
 
+    hashed = 0
+    last = 0
     with ThreadPoolExecutor(max_workers=4) as pool:  # hashing releases the GIL; I/O bound
-        hashes = list(pool.map(one, [(r[0], r[1]) for r in rows]))
-    with catalog.write() as conn:
-        conn.executemany("UPDATE files SET full_hash = ? WHERE id = ?", hashes)
-    return sum(h is not None for h, _ in hashes)
+        while True:
+            rows = catalog.conn.execute(
+                """
+                SELECT f.id, f.rel_path FROM files f
+                WHERE f.library_id = ? AND f.state = 'present' AND f.full_hash IS NULL
+                  AND f.id > ?
+                  AND f.quick_hash IN (
+                      SELECT quick_hash FROM files
+                      WHERE library_id = ? AND state = 'present' AND quick_hash IS NOT NULL
+                      GROUP BY quick_hash HAVING count(*) > 1)
+                ORDER BY f.id LIMIT ?
+                """,
+                (library_id, last, library_id, PAGE),
+            ).fetchall()
+            if not rows:
+                return hashed
+            hashes = list(pool.map(one, [(r[0], r[1]) for r in rows]))
+            with catalog.write() as conn:
+                conn.executemany("UPDATE files SET full_hash = ? WHERE id = ?", hashes)
+            hashed += sum(h is not None for h, _ in hashes)
+            last = rows[-1][0]

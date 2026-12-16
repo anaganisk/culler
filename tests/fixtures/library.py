@@ -486,7 +486,7 @@ def build_stub_library(
     With `real_jpegs`, each JPEG is a tiny decodable image made unique by trailing bytes
     (ignored by decoders); otherwise files hold a few placeholder bytes.
     """
-    tiny = im.encode_jpeg(im.scene(1, 64, 48), quality=80) if real_jpegs else b""
+    tiny = im.encode_jpeg(im.scene(1, 160, 128), quality=80) if real_jpegs else b""
     root.mkdir(parents=True, exist_ok=True)
     m = Manifest(root=str(root), seed=0)
     i = 0

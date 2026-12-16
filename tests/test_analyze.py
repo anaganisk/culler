@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import io
 import sys
 import threading
 import types
@@ -288,4 +287,3 @@ def test_quick_hash_reads_only_the_ends(tmp_path: Path) -> None:
     small = tmp_path / "small.bin"
     small.write_bytes(b"tiny")
     assert quick_hash(small) != quick_hash(tmp_path / "a.bin")
-    assert io.BytesIO  # keep the import used in older Pythons' linters
