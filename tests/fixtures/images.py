@@ -137,3 +137,15 @@ def fake_raw(ext: str, seed: int, size: int = 64 * 1024) -> bytes:
     rng = np.random.default_rng(seed)
     header = b"CULLER-FAKE-RAW\x00" + ext.upper().encode("ascii").ljust(8, b"\x00")
     return header + rng.integers(0, 256, size=size - len(header), dtype=np.uint8).tobytes()
+
+
+def encode_heic(img: RGB, exif: Exif | None = None, quality: int = 80) -> bytes:
+    import pillow_heif
+
+    heif = pillow_heif.from_bytes(mode="RGB", size=(img.shape[1], img.shape[0]), data=img.tobytes())
+    buf = io.BytesIO()
+    kwargs: dict[str, object] = {"quality": quality}
+    if exif is not None:
+        kwargs["exif"] = exif_bytes(exif)
+    heif.save(buf, **kwargs)
+    return buf.getvalue()

@@ -112,6 +112,7 @@ class Manifest:
     noisy: list[Noisy] = field(default_factory=list)
     lookalikes: list[list[str]] = field(default_factory=list)
     rotated: list[str] = field(default_factory=list)
+    heic: list[str] = field(default_factory=list)
     no_exif: list[str] = field(default_factory=list)
     corrupt: list[str] = field(default_factory=list)
     unicode_nfc: list[str] = field(default_factory=list)
@@ -382,6 +383,16 @@ def build_library(root: Path, seed: int = 0) -> Manifest:
             m.sidecars.append(Sidecar(w.xmp(f"sidecars/{name}", n % 6), j, style))
     m.sidecars.append(Sidecar(w.xmp("sidecars/IMG_0099.xmp", 1), None, "orphan"))
 
+    # HEIC (iPhone), written with pillow-heif.
+    sid, base = new_scene()
+    m.heic.append(
+        w.put(
+            "heic/IMG_6001.HEIC",
+            im.encode_heic(base, im.Exif("Apple", "iPhone 15 Pro", _taken("2024:06:12", 0))),
+            FileEntry("heic", sid, ["heic"]),
+        )
+    )
+
     # EXIF edge cases.
     sid, base = new_scene()
     m.rotated.append(
@@ -466,11 +477,16 @@ def build_library(root: Path, seed: int = 0) -> Manifest:
     return m
 
 
-def build_stub_library(root: Path, n: int, per_folder: int = 250) -> Manifest:
-    """About `n` tiny stub files for scan benchmarks: names and sizes only, no image data.
+def build_stub_library(
+    root: Path, n: int, per_folder: int = 250, *, real_jpegs: bool = False
+) -> Manifest:
+    """About `n` tiny stub files for benchmarks.
 
     Mix per 10 photos: 6 JPEG-only, 3 RAW+JPEG pairs, 1 RAW+JPEG pair with a sidecar.
+    With `real_jpegs`, each JPEG is a tiny decodable image made unique by trailing bytes
+    (ignored by decoders); otherwise files hold a few placeholder bytes.
     """
+    tiny = im.encode_jpeg(im.scene(1, 64, 48), quality=80) if real_jpegs else b""
     root.mkdir(parents=True, exist_ok=True)
     m = Manifest(root=str(root), seed=0)
     i = 0
@@ -479,7 +495,8 @@ def build_stub_library(root: Path, n: int, per_folder: int = 250) -> Manifest:
         folder.mkdir(parents=True, exist_ok=True)
         rel = f"stub/{folder.name}"
         jpeg = f"{rel}/IMG_{i:06d}.JPG"
-        (folder / f"IMG_{i:06d}.JPG").write_bytes(b"stub jpeg")
+        data = tiny + i.to_bytes(4, "little") if real_jpegs else b"stub jpeg"
+        (folder / f"IMG_{i:06d}.JPG").write_bytes(data)
         m.files[jpeg] = FileEntry("jpeg")
         if i % 10 >= 6:
             raw = f"{rel}/IMG_{i:06d}.CR3"

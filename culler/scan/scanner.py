@@ -121,7 +121,8 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
             [(library_id, f.rel_path, role_of(f.name), f.size, f.mtime_ns) for f in new],
         )
         conn.executemany(
-            "UPDATE files SET size = ?, mtime_ns = ?, state = 'present', needs_analysis = 1 "
+            "UPDATE files SET size = ?, mtime_ns = ?, state = 'present', needs_analysis = 1, "
+            "quick_hash = NULL, full_hash = NULL "
             "WHERE library_id = ? AND rel_path = ?",
             [(f.size, f.mtime_ns, library_id, f.rel_path) for f in changed + returned],
         )

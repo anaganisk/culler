@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -9,12 +10,14 @@ from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest, build_library
 
 
-@pytest.fixture(autouse=True)
-def isolated_data_dir(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No test ever touches the real Culler data folder."""
-    monkeypatch.setenv("CULLER_HOME", str(tmp_path_factory.mktemp("culler-home")))
+@pytest.fixture(scope="session", autouse=True)
+def isolated_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """No test ever touches the real Culler data folder (session-wide, so shared fixtures too)."""
+    home = tmp_path_factory.mktemp("culler-home")
+    assert_in_temp(home)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CULLER_HOME", str(home))
+        yield home
 
 
 @pytest.fixture

@@ -4,7 +4,14 @@ version = "0.0.0"
 description = "Local-first photo culling: copies, lookalikes, bursts and soft shots, with safe removal."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+]
+
+[project.optional-dependencies]
+heic = ["pillow-heif>=1.9.0"]  # iPhone photos
+raw = ["rawpy>=0.28.0"]  # previews for RAW files with no JPEG partner
 
 [project.scripts]
 culler = "culler.cli:main"
@@ -12,8 +19,7 @@ culler = "culler.cli:main"
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",
-    "numpy>=2.5.5",
-    "pillow>=13.0.0",
+    "pillow-heif>=1.9.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
@@ -50,3 +56,7 @@ markers = ["slow: long benchmarks, not run in default CI"]
 strict = true
 files = ["culler", "tests"]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["rawpy", "rawpy.*", "pillow_heif", "pillow_heif.*"]
+ignore_missing_imports = true

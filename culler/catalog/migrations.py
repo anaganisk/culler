@@ -47,6 +47,30 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX files_photo ON files(photo_id);
     CREATE INDEX photos_folder ON photos(library_id, folder);
     """,
+    # 2: analysis results and content hashes
+    """
+    ALTER TABLE files ADD COLUMN quick_hash BLOB;  -- blake2b(size, first and last 64 KiB)
+    ALTER TABLE files ADD COLUMN full_hash BLOB;   -- whole-file blake2b; copy candidates only
+    CREATE INDEX files_quick_hash ON files(quick_hash);
+
+    CREATE TABLE analysis (
+        file_id      INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        width        INTEGER,          -- as displayed (orientation applied)
+        height       INTEGER,
+        taken_at     TEXT,             -- EXIF DateTimeOriginal 'YYYY-MM-DD HH:MM:SS.fff'
+        tz_offset    TEXT,             -- EXIF OffsetTimeOriginal, e.g. '+02:00'
+        camera       TEXT,             -- 'Make Model'
+        phash        INTEGER,          -- 64-bit perceptual hash, stored signed
+        sharpness    REAL,             -- mean of the sharpest tiles (higher = sharper)
+        sharp_tiles  BLOB,             -- 6x4 tile scores, float32, row-major
+        highlights   REAL,             -- share of pixels at or near white
+        shadows      REAL,             -- share of pixels at or near black
+        noise        REAL,             -- estimated noise sigma, 0-255 scale
+        thumb        TEXT,             -- thumbnail path relative to the cache folder
+        error        TEXT,             -- why it couldn't be read; NULL if fine
+        analyzed_at  REAL NOT NULL
+    );
+    """,
 )
 
 LATEST = len(MIGRATIONS)
