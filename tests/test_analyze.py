@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -93,7 +94,8 @@ def test_raw_only_is_measured_from_the_raw(
     assert leica["camera"] == "Leica Camera AG LEICA Q2"
     assert leica["taken_at"] == "2024-06-13 10:00:00.250"
     assert leica["tz_offset"] == "+00:00"
-    assert (a["raw/rotated.DNG"]["width"], a["raw/rotated.DNG"]["height"]) == (400, 600)
+    rotated = a[unicodedata.normalize("NFC", "raw/Café 写真/rotated.DNG")]  # non-ASCII folder
+    assert (rotated["width"], rotated["height"]) == (400, 600)
     assert (a["raw/no preview.DNG"]["width"], a["raw/no preview.DNG"]["height"]) == (600, 400)
 
 

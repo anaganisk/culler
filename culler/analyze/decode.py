@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 import io
+import os
+from contextlib import ExitStack
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
+from typing import BinaryIO
 
 import numpy as np
 import rawpy
@@ -60,6 +63,7 @@ _FLIP = {
     6: Image.Transpose.ROTATE_270,  # clockwise
 }
 _TIF_EXTS = frozenset({".tif", ".tiff"})
+_WINDOWS = os.name == "nt"
 
 
 def _optional(name: str) -> ModuleType | None:
@@ -154,10 +158,20 @@ def _embedded(raw: rawpy.RawPy, edge: int, flip: int) -> tuple[Image.Image, Fiel
         return None  # an unreadable preview: demosaic instead
 
 
+def _rawpy_source(path: Path, stack: ExitStack) -> str | BinaryIO:
+    """What to hand rawpy.imread. LibRaw opens paths with narrow (ANSI) characters on Windows,
+    so a non-ASCII path there is opened by Python and passed as a file object instead (LibRaw
+    then reads it from memory). Elsewhere, and for ASCII paths, LibRaw opens the path itself."""
+    text = str(path)
+    if _WINDOWS and not text.isascii():
+        return stack.enter_context(path.open("rb"))
+    return text
+
+
 def _open_raw(path: Path, edge: int) -> Decoded:
     fields: Fields = (None, None, None)
     try:
-        with rawpy.imread(str(path)) as raw:
+        with ExitStack() as stack, rawpy.imread(_rawpy_source(path, stack)) as raw:
             width, height, flip = raw.sizes.width, raw.sizes.height, raw.sizes.flip
             if flip in (5, 6):
                 width, height = height, width

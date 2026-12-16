@@ -393,7 +393,8 @@ def build_library(root: Path, seed: int = 0) -> Manifest:
     m.raw_only.append(w.dng("raw/no preview.DNG", seed * 1000 + sid, sid, pentax, preview=False))
     sid, _ = new_scene()
     pentax = im.Exif("RICOH IMAGING COMPANY, LTD.", "PENTAX K-3 Mark III", _taken("2024:06:15", 0))
-    m.raw_only.append(w.dng("raw/rotated.DNG", seed * 1000 + sid, sid, pentax, orientation=6))
+    rotated = unicodedata.normalize("NFC", "raw/Café 写真/rotated.DNG")  # a non-ASCII folder
+    m.raw_only.append(w.dng(rotated, seed * 1000 + sid, sid, pentax, orientation=6))
 
     # Sidecars.
     for n, styles in ((10, ("stem",)), (11, ("full-name",)), (12, ("stem", "full-name"))):

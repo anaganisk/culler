@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from culler.analyze.decode import DecodeError, decode
+from culler.analyze import decode as decode_module
+from culler.analyze.decode import Decoded, DecodeError, decode
 from culler.scan.pairing import role_of
 from tests.fixtures import assert_in_temp
 from tests.fixtures.dng import make_dng
@@ -22,6 +24,7 @@ META = Exif(
 def _write(tmp_path: Path, data: bytes, name: str) -> Path:
     path = tmp_path / name
     assert_in_temp(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     return path
 
@@ -109,6 +112,57 @@ def test_rotated_without_preview_is_portrait(tmp_path: Path) -> None:
     assert d.image.size == (200, 300)
     diffs = {o: _diff(d.image, img) for o, img in _rotations(scene(9, 600, 400)).items()}
     assert min(diffs, key=lambda o: diffs[o]) == 6, diffs
+
+
+UNICODE_NAME = "Café crème/Jalapeño 写真.DNG"
+
+
+def _same(a: Decoded, b: Decoded) -> None:
+    assert (a.source, a.width, a.height, a.taken_at, a.tz_offset, a.camera) == (
+        b.source,
+        b.width,
+        b.height,
+        b.taken_at,
+        b.tz_offset,
+        b.camera,
+    )
+    assert a.image.size == b.image.size
+    assert np.array_equal(np.asarray(a.image), np.asarray(b.image))
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_unicode_path_decodes_like_ascii(tmp_path: Path, preview: bool) -> None:
+    """Runs on every OS, so Windows CI checks LibRaw at a non-ASCII path."""
+    data = make_dng(exif=META, preview=preview, seed=4)
+    ascii_path = _write(tmp_path, data, "plain.DNG")
+    unicode_path = _write(tmp_path, data, UNICODE_NAME)
+    assert not str(unicode_path).isascii()
+    _same(decode(unicode_path, "raw"), decode(ascii_path, "raw"))
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_file_object_branch_decodes_like_a_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preview: bool
+) -> None:
+    """The Windows-only branch (rawpy reads an open file object), run on every OS."""
+    data = make_dng(exif=META, preview=preview, seed=4)
+    ascii_path = _write(tmp_path, data, "plain.DNG")
+    unicode_path = _write(tmp_path, data, UNICODE_NAME)
+    expected = decode(ascii_path, "raw")
+    opened: list[Path] = []
+    real_open = Path.open
+
+    def tracking_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        opened.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(decode_module, "_WINDOWS", True)
+    monkeypatch.setattr(Path, "open", tracking_open)
+    _same(decode(unicode_path, "raw"), expected)
+    assert opened == [unicode_path, unicode_path]  # rawpy's file object, then rawmeta
+    opened.clear()
+    decode(ascii_path, "raw")
+    assert opened == [ascii_path]  # only rawmeta's header read: ASCII paths go to LibRaw
 
 
 def test_fake_raw_is_a_decode_error(tmp_path: Path) -> None:
