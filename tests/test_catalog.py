@@ -221,6 +221,13 @@ def test_an_unknown_preference_is_the_default(catalog: Catalog, value: str) -> N
     assert kept[0] == "x"
 
 
+@pytest.mark.parametrize("stored", ["CAST(x'ff' AS TEXT)", "x'ff'", "5"])
+def test_a_preference_that_isnt_text_is_the_default(catalog: Catalog, stored: str) -> None:
+    with catalog.write() as conn:
+        conn.execute(f"INSERT INTO preferences VALUES ('theme', {stored})")
+    assert preferences.load(catalog) == preferences.Preferences()
+
+
 # --- Connections of threads that have ended -------------------------------------------------
 
 

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Literal
+from typing import Final, Literal, get_args
 
 from culler.catalog.db import Catalog
 
 Theme = Literal["system", "light", "dark"]
+THEMES: Final[tuple[Theme, ...]] = get_args(Theme)
 
 
 @dataclass(frozen=True)
@@ -17,12 +18,12 @@ class Preferences:
 
 def load(catalog: Catalog) -> Preferences:
     """The saved preferences. One never saved, or with a value we don't know, is the default."""
-    row = catalog.conn.execute("SELECT value FROM preferences WHERE key = 'theme'").fetchone()
-    match row[0] if row else None:
-        case "system" | "light" | "dark" as theme:
-            return Preferences(theme=theme)
-        case _:
-            return Preferences()
+    # As bytes: sqlite3 raises on text that isn't valid UTF-8.
+    row = catalog.conn.execute(
+        "SELECT CAST(value AS BLOB) FROM preferences WHERE key = 'theme'"
+    ).fetchone()
+    stored = row[0] if row else None
+    return Preferences(theme=next((t for t in THEMES if t.encode() == stored), Preferences.theme))
 
 
 def save(catalog: Catalog, prefs: Preferences) -> None:

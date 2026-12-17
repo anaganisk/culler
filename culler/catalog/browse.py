@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
 from culler.analyze.runner import IS_SOURCE_SQL
-from culler.catalog import marks  # the module: marks imports this one too
+from culler.catalog.flags import KEEP, SET_ASIDE
 
 PileKind = Literal["burst", "lookalikes"]
 
@@ -589,7 +589,7 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
                        count(p.held_batch_id) AS held
                 FROM photos p GROUP BY p.library_id
                 """,
-                (marks.KEEP, marks.SET_ASIDE),
+                (KEEP, SET_ASIDE),
             )
         }
         groups = {

@@ -7,12 +7,11 @@ import sqlite3
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from culler.catalog import browse  # the module: browse imports this one too
+from culler.catalog import browse
 from culler.catalog.db import Catalog
-
-KEEP = 1
-NONE = 0
-SET_ASIDE = -1
+from culler.catalog.flags import KEEP as KEEP  # `as`: other modules import them from here
+from culler.catalog.flags import NONE as NONE
+from culler.catalog.flags import SET_ASIDE as SET_ASIDE
 
 
 class PileChanged(Exception):
