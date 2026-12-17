@@ -56,11 +56,12 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 - **Done when:** fixture metrics match expectations (blurred < sharp, blown frames flagged) and memory stays flat on 20k items.
 
 ### Phase 3: Stacks and picks
-- [ ] Exact-copy sets (confirmed by full hash) with a recommended keeper (has RAW partner > has sidecars > oldest)
-- [ ] Near duplicates anywhere in time (pHash, later embeddings); bursts by capture time + camera + similarity
-- [ ] Union of the above into stacks; per-stack scoring (sharpness, exposure, resolution, noise); suggested pick
-- [ ] Chunked similarity so memory stays bounded
-- **Done when:** fixture stacks match ground truth; 20k photos group in < 15 s on a laptop.
+- [x] Exact-copy sets (confirmed by full hash) with a recommended keeper (has RAW partner > has sidecars > oldest)
+- [x] Near duplicates anywhere in time (pHash, later embeddings); bursts by capture time + camera + similarity
+- [x] Union of the above into stacks; per-stack scoring (sharpness, exposure, resolution, noise); suggested pick
+- [x] Chunked similarity so memory stays bounded
+- **Done when:** fixture stacks match ground truth; 20k photos group in < 15 s on a laptop. (Met: 20k group in 0.33 s, 20k lookalike search 0.16 s.)
+- **Open before release:** metric definitions changed (sharpness is now noise-corrected, see `docs/DECISIONS.md`), so catalogs analysed before that change need re-analysis. Nothing triggers it yet: add a metrics/analyzer version that does.
 
 ### Phase 4: Safe removal (tests first)
 - [ ] Everything in `docs/SAFETY.md`, with a test per rule written before the code
