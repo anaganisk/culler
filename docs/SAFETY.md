@@ -18,6 +18,8 @@ A photo is **blocked** from a plan when:
 - removing it would leave its stack with no photo;
 - it is already in the holding area.
 
+Updating a library cancels its open plans, so a plan always shows every file it would move.
+
 **Step 2, confirm and move.** The user types the number of photos. The plan is single-use and expires after 15 minutes. At that moment every check above runs again against the disk, and also:
 - if the photo has byte-identical copies, at least one copy that stays is re-hashed and must match exactly;
 - a failure on one photo skips that photo, never the rule.
@@ -28,6 +30,7 @@ Files move to `<library>/.culler-holding/<batch-id>/`, keeping their relative pa
 
 ## Undo
 - "Put them back" restores a batch to the exact original paths. If a file with the same name has appeared there since, that photo is not restored and the UI says why.
+- A photo whose files you moved back yourself, all unchanged, counts as restored.
 
 ## Never
 - Delete or move a file not in the catalog.

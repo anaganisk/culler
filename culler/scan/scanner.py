@@ -12,17 +12,19 @@ hand is still the held photo's, until Put them back.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Container, Iterable
+from collections.abc import Container
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from culler.catalog import names
 from culler.catalog.db import Catalog
+from culler.catalog.flags import KEEP, NONE, joined
 from culler.paths import check_reachable
-from culler.safety.checks import HOLDING_DIR, back_by_hand
+from culler.safety.checks import back_by_hand
 from culler.scan.pairing import fold, group_folder, role_of
 from culler.scan.walk import Found, walk
 
@@ -107,14 +109,30 @@ def _held_photos(conn: sqlite3.Connection, library_id: int) -> dict[int, _HeldPh
     return photos
 
 
-def _back_by_hand(root: Path, held: Iterable[_HeldPhoto], on_disk: dict[str, Found]) -> set[str]:
+def _back_by_hand(
+    conn: sqlite3.Connection,
+    root: Path,
+    library_id: int,
+    held: dict[int, _HeldPhoto],
+    on_disk: dict[str, Found],
+) -> set[str]:
     """The files on the disk that are a held photo's own, moved back to their old place. The
-    disk may list one under another spelling of its name (upper and lower case, Unicode)."""
+    disk may list one under another spelling of its name (upper and lower case, Unicode). A file
+    that the catalog already has, as it is, for a photo that isn't held stays with that photo."""
+
+    def is_known(f: Found) -> bool:
+        row = conn.execute(
+            "SELECT photo_id FROM files WHERE library_id = ? AND rel_path = ? "
+            "AND state = 'present' AND size = ? AND mtime_ns = ?",
+            (library_id, f.rel_path, f.size, f.mtime_ns),
+        ).fetchone()
+        return row is not None and row[0] not in held
+
     spelt: dict[str, list[str]] = defaultdict(list)
     for rel in on_disk:
         spelt[fold(rel)].append(rel)
     out: set[str] = set()
-    for photo in held:
+    for photo in held.values():
         for rel, size, mtime_ns in photo.files:
             same = [
                 r
@@ -122,42 +140,23 @@ def _back_by_hand(root: Path, held: Iterable[_HeldPhoto], on_disk: dict[str, Fou
                 if (on_disk[r].size, on_disk[r].mtime_ns) == (size, mtime_ns)
             ]
             if same and back_by_hand(root, photo.batch, rel, size, mtime_ns):
-                out.add(rel if rel in same else same[0])
+                listed = rel if rel in same else same[0]
+                if not is_known(on_disk[listed]):
+                    out.add(listed)
     return out
 
 
-def _strays(conn: sqlite3.Connection, library_id: int, held: Container[int]) -> list[int]:
-    """Photos that gave up their names and then left the holding area without Put them back:
-    recovery returned their files after a move was cut short."""
-    rows = conn.execute(
-        "SELECT id FROM photos WHERE library_id = ? AND folder >= ? AND folder < ? "
-        "AND status = 'present' AND held_batch_id IS NULL",
-        (library_id, f"{HOLDING_DIR}/", f"{HOLDING_DIR}0"),  # '0' comes right after '/'
-    )
-    return [int(r[0]) for r in rows if r[0] not in held]
-
-
-def _return_names(
-    conn: sqlite3.Connection, library_id: int, photo_id: int, on_disk: dict[str, Found]
-) -> None:
-    """Give a stray photo its names back, for the files that are in their place. What's left
-    under a name given up goes missing in this scan."""
-    back: dict[int, str] = {}
-    for r in conn.execute(
-        "SELECT id, rel_path, size, mtime_ns FROM files WHERE photo_id = ? AND state = 'present'",
-        (photo_id,),
-    ).fetchall():
-        rel = names.original(str(r[1]))
-        found = on_disk.get(rel)
-        if found is not None and (
-            (found.size, found.mtime_ns) == (r[2], r[3])
-            or not conn.execute(
-                "SELECT 1 FROM files WHERE library_id = ? AND rel_path = ?", (library_id, rel)
-            ).fetchone()
-        ):
-            back[int(r[0])] = rel
-    if back:
-        names.take_back(conn, photo_id, back, on_disk)
+def _respelt(
+    new: list[Found], gone: list[str], existing: dict[str, tuple[int, int, str]]
+) -> dict[str, str]:
+    """Files that are gone under one spelling and new under another (upper and lower case,
+    Unicode), with the same size and time: new name to old. They are the same files, so they
+    keep their rows and their photo's mark."""
+    if not new or not gone:
+        return {}
+    old = {(fold(rel), *existing[rel][:2]): rel for rel in gone}
+    found = ((f.rel_path, old.pop((fold(f.rel_path), f.size, f.mtime_ns), None)) for f in new)
+    return {rel: was for rel, was in found if was is not None}
 
 
 def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
@@ -180,18 +179,12 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
 
     conn = catalog.conn
     held = _held_photos(conn, library_id)
-    strays = _strays(conn, library_id, held)
     files = walked.files
     held_names: set[str] = set()  # in the holding area on purpose: not missing
     displaced: list[_HeldPhoto] = []  # a new file has the name of one of its files
-    if held or strays:
+    if held:
         on_disk = {f.rel_path: f for f in files}
-        if strays:
-            with catalog.write() as w:
-                for photo_id in strays:
-                    _return_names(w, library_id, photo_id, on_disk)
-            held = _held_photos(conn, library_id)  # one may have given up its names for that
-        back = _back_by_hand(root, held.values(), on_disk)
+        back = _back_by_hand(conn, root, library_id, held, on_disk)
         if back:
             files = [f for f in files if f.rel_path not in back]
             report.unchanged = len(back)
@@ -253,10 +246,18 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
         and not _under(_folder_of(rel), walked.unreadable_dirs)
     ]
     dirty.update(_folder_of(rel) for rel in gone)
+    respelt = _respelt(new, gone, existing)
+    if respelt:
+        new = [f for f in new if f.rel_path not in respelt]
+        old_names = set(respelt.values())
+        gone = [rel for rel in gone if rel not in old_names]
+        report.unchanged += len(respelt)
+    # Were missing, and are back with another size or time.
+    other = {f.rel_path for f in returned if existing[f.rel_path][:2] != (f.size, f.mtime_ns)}
     report.new, report.changed = len(new), len(changed)
     report.returned, report.missing = len(returned), len(gone)
 
-    if not (new or changed or returned or gone):
+    if not (new or changed or returned or gone or respelt):
         _record_scan(catalog, report, started)
         return report
 
@@ -264,6 +265,10 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
     with catalog.write() as conn:
         for photo in displaced:
             names.give_up(conn, photo.id, photo.batch_id, photo.batch)
+        conn.executemany(
+            "UPDATE files SET rel_path = ? WHERE library_id = ? AND rel_path = ?",
+            [(rel, library_id, old_name) for rel, old_name in respelt.items()],
+        )
         conn.executemany(
             "INSERT INTO files (library_id, rel_path, role, size, mtime_ns) VALUES (?, ?, ?, ?, ?)",
             [(library_id, f.rel_path, role_of(f.name), f.size, f.mtime_ns) for f in new],
@@ -279,7 +284,7 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
             [(library_id, rel) for rel in gone],
         )
         for folder in sorted(dirty):
-            _pair_folder(conn, library_id, folder, names_by_folder.get(folder, []), by_place)
+            _pair_folder(conn, library_id, folder, names_by_folder.get(folder, []), by_place, other)
     _record_scan(catalog, report, started)
     return report
 
@@ -290,18 +295,44 @@ def _pair_folder(
     folder: str,
     file_names: list[str],
     held: dict[tuple[str, str], _HeldPhoto],  # by folder and key
+    other: Container[str],  # files that came back with another size or time
 ) -> None:
     grouped = group_folder(file_names)
     prefix = f"{folder}/" if folder else ""
     keep_keys: list[str] = []
     links: list[tuple[int | None, int, str]] = []
+    # The photo each picture file was in, and its mark: read before anything is linked.
+    was = {
+        str(r[0]): (int(r[1]), int(r[2]))
+        for r in conn.execute(
+            "SELECT f.rel_path, p.id, p.flag FROM files f JOIN photos p ON p.id = f.photo_id "
+            "WHERE f.library_id = ? AND f.role != 'xmp' "
+            "AND f.rel_path IN (SELECT value FROM json_each(?))",
+            (library_id, json.dumps([prefix + name for name in file_names])),
+        )
+    }
+    rows = {
+        str(r[0]): int(r[1])
+        for r in conn.execute(
+            "SELECT key, id FROM photos WHERE library_id = ? AND folder = ?", (library_id, folder)
+        )
+    }
     for key, files in grouped.photos.items():
+        pictures = [prefix + name for name in files if role_of(name) != "xmp"]
         if photo := held.get((folder, key)):  # these files aren't the held photo's
             names.give_up(conn, photo.id, photo.batch_id, photo.batch)
+        elif key in rows and all(rel not in was or was[rel][0] != rows[key] for rel in pictures):
+            names.retire(conn, rows[key])  # none of these files was in it
+        marks = [was[rel][1] if rel in was else NONE for rel in pictures]
+        mark = joined(
+            m if m == KEEP or rel not in other else NONE
+            for rel, m in zip(pictures, marks, strict=True)
+        )
         photo_id = conn.execute(
-            "INSERT INTO photos (library_id, folder, key) VALUES (?, ?, ?) "
-            "ON CONFLICT (library_id, folder, key) DO UPDATE SET status = 'present' RETURNING id",
-            (library_id, folder, key),
+            "INSERT INTO photos (library_id, folder, key, flag) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (library_id, folder, key) "
+            "DO UPDATE SET status = 'present', flag = excluded.flag RETURNING id",
+            (library_id, folder, key, mark),
         ).fetchone()[0]
         keep_keys.append(key)
         links += [(photo_id, library_id, prefix + name) for name in files]

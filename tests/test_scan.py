@@ -13,7 +13,9 @@ from typing import Any
 import pytest
 
 from culler.catalog.db import Catalog
+from culler.catalog.marks import KEEP, NONE, SET_ASIDE
 from culler.paths import LibraryUnreachable, extended
+from culler.safety.checks import Reasons
 from culler.safety.move import recover_interrupted
 from culler.scan.scanner import ScanReport, add_library, scan_library
 from tests import held_library
@@ -464,7 +466,7 @@ def test_new_files_at_a_held_photos_place_are_photos_of_their_own(
 
     assert (report.new, report.changed, report.returned, report.missing) == (len(new), 0, 0, 0)
     assert small.shown(photo) == before  # its name, folder, mark, time, picture and files
-    assert small.in_batch(batch) == [photo]
+    assert small.in_batch(batch) == [photo] and _photo_status(small.cat, photo) == "present"
     images = {rel for rel in new if not rel.endswith(".xmp")}
     assert images <= set(small.current()) and photo not in small.current().values()
     for rel in images:
@@ -596,7 +598,7 @@ def test_a_photo_that_recovery_puts_back_gets_its_names_back(
     small.take_away(tmp_path, "a/IMG.jpg")
     small.back_by_hand(batch, "a/IMG.CR3")  # so recovery puts the rest back
     assert recover_interrupted(small.cat, small.lib) == []
-    assert small.shown(photo).files == before.files  # already, before the next scan
+    assert small.names(photo) == names and small.blocked("a/IMG.jpg") == {}  # before any scan
     disk = small.disk()
     assert nothing_new(small.scan())
     assert small.names(photo) == names
@@ -605,25 +607,49 @@ def test_a_photo_that_recovery_puts_back_gets_its_names_back(
     assert small.disk() == disk
 
 
-def test_a_photo_that_recovery_puts_back_and_that_is_gone_again(
-    small: HeldLibrary, tmp_path: Path
-) -> None:
+def test_recovery_leaves_the_new_photo_at_the_old_place(small: HeldLibrary) -> None:
+    """The held file was deleted by hand, so to recovery the new file there looks like it."""
     small.write("a/IMG.jpg")
     small.scan()
     photo = small.photo("a/IMG.jpg")
     batch = small.hold(photo)
     small.write("a/IMG.jpg")
     small.scan()
-    small.take_away(tmp_path, "a/IMG.jpg")
+    new = small.photo("a/IMG.jpg")
+    small.mark("a/IMG.jpg", KEEP)
+    small.held_path(batch, "a/IMG.jpg").unlink()
     _moving(small, batch)
-    small.back_by_hand(batch, "a/IMG.jpg")
     assert recover_interrupted(small.cat, small.lib) == []
-    small.take_away(tmp_path, "a/IMG.jpg")
-    small.write("a/IMG.jpg")  # and another file is there now
+    for _ in range(2):
+        assert small.current() == {"a/IMG.jpg": new} and small.marks() == {"a/IMG.jpg": KEEP}
+        assert _photo_status(small.cat, photo) == "missing"
+        assert nothing_new(small.scan())
+
+
+def test_recovery_of_a_photo_with_only_its_sidecar_left(small: HeldLibrary) -> None:
+    """A photo never goes by its sidecar alone, and one with a file lost can be moved again."""
+    small.write("IMG.png", "IMG.xmp", "two.CR3", "two.jpg")
     small.scan()
-    assert _photo_status(small.cat, photo) == "missing"
-    assert list(small.current()) == ["a/IMG.jpg"]
-    assert nothing_new(small.scan())
+    photo = small.photo("IMG.png")
+    batch = small.hold(photo, small.photo("two.jpg"))
+    small.write("IMG.png", "two.CR3")
+    small.scan()
+    for rel in ("IMG.png", "two.CR3"):
+        small.held_path(batch, rel).unlink()
+    small.back_by_hand(batch, "IMG.xmp", "two.jpg")
+    _moving(small, batch)
+    assert recover_interrupted(small.cat, small.lib) == []
+    for _ in range(2):
+        current = small.current()
+        assert sorted(current) == ["IMG.png", "IMG.xmp", "two.CR3", "two.jpg"]
+        assert current["IMG.png"] == current["IMG.xmp"] and current["two.CR3"] == current["two.jpg"]
+        assert current["IMG.png"] != photo
+        assert small.blocked("IMG.png", "two.jpg") == {}
+        assert nothing_new(small.scan())
+        small.write(f"{len(small.disk())}.jpg")  # the folder is paired again
+        small.scan()
+        small.path(f"{len(small.disk()) - 1}.jpg").unlink()
+        small.scan()
 
 
 def test_a_scan_that_fails_leaves_the_names_alone(
@@ -659,3 +685,171 @@ def test_with_nothing_held_a_rescan_asks_the_same_however_many_files(small: Held
     small.write(*(f"a/{n}.jpg" for n in range(2, 40)))
     small.scan()
     assert statements() == few
+
+
+def test_a_copy_already_on_screen_is_not_taken_for_the_held_file(
+    small: HeldLibrary, tmp_path: Path
+) -> None:
+    """The same file came back from a backup with its time and is a photo of its own. Then the
+    held one is deleted by hand."""
+    small.write("IMG.jpg")
+    small.scan()
+    photo = small.photo("IMG.jpg")
+    batch = small.hold(photo)
+    shutil.copy2(small.held_path(batch, "IMG.jpg"), small.path("IMG.jpg"))
+    small.scan()
+    copy = small.photo("IMG.jpg")
+    small.mark("IMG.jpg", KEEP)
+    small.held_path(batch, "IMG.jpg").unlink()
+    assert nothing_new(small.scan())
+    assert small.current() == {"IMG.jpg": copy} and small.marks() == {"IMG.jpg": KEEP}
+    assert small.in_batch(batch) == [photo]
+
+
+# --- marks when pairing joins files (R24) -----------------------------------------------------
+
+
+def _three_marked(small: HeldLibrary, raw: int, jpeg: int) -> None:
+    """Three files with one stem are three photos. Once the PNG goes, two of them are one."""
+    small.write("IMG.CR3", "IMG.jpg", "IMG.png")
+    small.scan()
+    small.mark("IMG.CR3", raw)
+    small.mark("IMG.jpg", jpeg)
+    small.mark("IMG.png", SET_ASIDE)
+
+
+@pytest.mark.parametrize(
+    ("raw", "jpeg", "joined"),
+    [
+        (KEEP, SET_ASIDE, KEEP),
+        (SET_ASIDE, KEEP, KEEP),
+        (KEEP, NONE, KEEP),
+        (SET_ASIDE, SET_ASIDE, SET_ASIDE),
+        (SET_ASIDE, NONE, NONE),
+        (NONE, SET_ASIDE, NONE),
+        (NONE, NONE, NONE),
+    ],
+)
+def test_the_mark_of_a_joined_photo(
+    small: HeldLibrary, tmp_path: Path, raw: int, jpeg: int, joined: int
+) -> None:
+    _three_marked(small, raw, jpeg)
+    small.write("IMG.xmp")  # belongs to none of the three, and never counts
+    small.scan()
+    small.take_away(tmp_path, "IMG.png")
+    small.scan()
+    assert small.photo("IMG.CR3") == small.photo("IMG.jpg")
+    assert small.marks() == {"IMG.CR3": joined, "IMG.jpg": joined}
+    assert (small.blocked("IMG.jpg") == {"IMG.jpg": Reasons.KEPT}) == (joined == KEEP)
+    expected = {"IMG.CR3", "IMG.jpg", "IMG.xmp"} if joined == SET_ASIDE else set()
+    assert small.set_aside_files() == expected
+
+
+def test_a_kept_photo_keeps_its_mark_when_its_stem_is_its_own_again(
+    small: HeldLibrary, tmp_path: Path
+) -> None:
+    """Without the Holding area: set aside, a file with the same stem comes, then Keep."""
+    small.write("IMG.jpg")
+    small.scan()
+    small.mark("IMG.jpg", SET_ASIDE)
+    small.write("IMG.png")
+    small.scan()
+    assert small.marks() == {"IMG.jpg": SET_ASIDE, "IMG.png": NONE}
+    small.mark("IMG.jpg", KEEP)
+    small.take_away(tmp_path, "IMG.png")
+    small.scan()
+    assert small.marks() == {"IMG.jpg": KEEP}
+    assert small.blocked("IMG.jpg") == {"IMG.jpg": Reasons.KEPT}
+
+
+@pytest.mark.parametrize(("mark", "after"), [(KEEP, KEEP), (SET_ASIDE, NONE), (NONE, NONE)])
+def test_a_new_file_that_joins_has_no_mark(small: HeldLibrary, mark: int, after: int) -> None:
+    small.write("IMG.CR3")
+    small.scan()
+    small.mark("IMG.CR3", mark)
+    small.write("IMG.jpg")
+    small.scan()
+    assert small.photo("IMG.CR3") == small.photo("IMG.jpg")
+    assert small.marks() == {"IMG.CR3": after, "IMG.jpg": after}
+
+
+@pytest.mark.parametrize("mark", [KEEP, SET_ASIDE])
+def test_a_sidecar_changes_no_mark(small: HeldLibrary, tmp_path: Path, mark: int) -> None:
+    small.write("IMG.jpg")
+    small.scan()
+    small.mark("IMG.jpg", mark)
+    small.write("IMG.xmp")
+    small.scan()
+    assert small.marks() == {"IMG.jpg": mark}
+    small.take_away(tmp_path, "IMG.xmp")
+    small.scan()
+    assert small.marks() == {"IMG.jpg": mark}
+
+
+@pytest.mark.parametrize("mark", [KEEP, SET_ASIDE])
+def test_the_same_files_keep_their_mark(small: HeldLibrary, mark: int) -> None:
+    """Nothing changed, a file edited in place, and one file of two gone."""
+    small.write("IMG.CR3", "IMG.jpg")
+    small.scan()
+    small.mark("IMG.jpg", mark)
+    rows = small.rows()
+    small.scan()
+    assert small.rows() == rows
+    small.write("IMG.jpg", "other.jpg")  # edited, and the folder is paired again
+    small.scan()
+    assert small.marks() == {"IMG.CR3": mark, "IMG.jpg": mark, "other.jpg": NONE}
+    small.path("IMG.CR3").unlink()
+    small.scan()
+    assert small.marks() == {"IMG.jpg": mark, "other.jpg": NONE}
+
+
+@pytest.mark.parametrize(
+    ("mark", "same", "other"), [(KEEP, KEEP, KEEP), (SET_ASIDE, SET_ASIDE, NONE)]
+)
+def test_the_mark_of_a_file_that_comes_back(
+    small: HeldLibrary, tmp_path: Path, mark: int, same: int, other: int
+) -> None:
+    small.write("a.jpg", "b.jpg")
+    small.scan()
+    small.mark("a.jpg", mark)
+    small.mark("b.jpg", mark)
+    for rel in ("a.jpg", "b.jpg"):
+        small.path(rel).rename(tmp_path / rel)
+    small.scan()
+    (tmp_path / "a.jpg").rename(small.path("a.jpg"))
+    small.write("b.jpg")
+    assert small.scan().returned == 2
+    assert small.marks() == {"a.jpg": same, "b.jpg": other}
+
+
+def test_a_missing_photos_mark_is_not_for_another_file(small: HeldLibrary, tmp_path: Path) -> None:
+    """Nor is it lost: the kept file still has it when it is back."""
+    small.write("IMG.jpg")
+    small.scan()
+    small.mark("IMG.jpg", KEEP)
+    small.path("IMG.jpg").rename(tmp_path / "IMG.jpg")
+    small.scan()
+    small.write("IMG.png")
+    small.scan()
+    assert small.marks() == {"IMG.png": NONE}
+    assert small.blocked("IMG.png") == {}  # the missing file isn't part of it
+    (tmp_path / "IMG.jpg").rename(small.path("IMG.jpg"))
+    small.scan()
+    assert small.marks() == {"IMG.png": NONE, "IMG.jpg": KEEP}
+
+
+@pytest.mark.parametrize("new", ["img.JPG", "A/IMG.jpg"])
+def test_a_file_spelt_another_way_keeps_its_mark(small: HeldLibrary, new: str) -> None:
+    """Renamed in upper and lower case only, with the same size and time: the same file."""
+    old = "IMG.jpg" if new == "img.JPG" else "a/IMG.jpg"
+    small.write(old)
+    small.scan()
+    small.mark(old, KEEP)
+    small.path(old).rename(small.root / "moving.tmp")
+    if "/" in new:
+        small.path("a").rmdir()
+        small.path("A").mkdir()
+    (small.root / "moving.tmp").rename(small.path(new))
+    small.scan()
+    assert small.marks() == {new: KEEP}
+    assert nothing_new(small.scan())

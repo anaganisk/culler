@@ -114,6 +114,27 @@ class HeldLibrary:
         folder, key = row.fetchone()
         return str(folder), str(key), [str(r[0]) for r in files]
 
+    def mark(self, rel: str, flag: int) -> None:
+        set_flag(self.cat, [self.photo(rel)], flag)
+
+    def marks(self) -> dict[str, int]:
+        """The mark of every picture file on screen outside the Holding area."""
+        return {
+            rel: self.shown(photo).photo.flag
+            for rel, photo in self.current().items()
+            if not rel.endswith(".xmp")
+        }
+
+    def blocked(self, *rels: str) -> dict[str, str]:
+        """Why a plan won't move the photos of these files, by file."""
+        plan = make_plan(self.cat, self.lib, [self.photo(rel) for rel in rels])
+        reasons = {b.photo_id: b.reason for b in plan.blocked}
+        return {rel: reasons[self.photo(rel)] for rel in rels if self.photo(rel) in reasons}
+
+    def set_aside_files(self) -> set[str]:
+        """What a plan of every set-aside photo would move."""
+        return {f.rel_path for p in make_plan(self.cat, self.lib).photos for f in p.files}
+
     def take_away(self, tmp_path: Path, *rels: str) -> None:
         """Move files out of the library."""
         away = tmp_path / "away"

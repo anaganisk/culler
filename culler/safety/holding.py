@@ -12,7 +12,6 @@ happens outside write transactions.
 
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -20,7 +19,6 @@ from pathlib import Path
 
 import send2trash
 
-from culler.catalog import names
 from culler.catalog.db import Catalog
 from culler.paths import extended
 from culler.safety.checks import (
@@ -45,6 +43,7 @@ from culler.safety.move import (
     recover_interrupted,
 )
 from culler.safety.plan import PlanError
+from culler.safety.returned import pair, release
 
 UNSETTLED = "Culler couldn't finish an earlier move for it. Nothing of it was changed."
 NOT_IN_BATCH = "It isn't in this batch of the holding area."
@@ -183,8 +182,9 @@ def put_back(
     `photo_ids=None` means every photo the batch still holds. Per photo, all or nothing:
     if anything sits at one of its original paths, or a check or rename fails, the photo
     stays held (any of its files already returned go back) with a reason. Restored photos
-    leave the holding area; their flags (Keep, Set aside) and journal rows stay. The batch
-    becomes `restored` when it holds no photo.
+    leave the holding area; their flags (Keep, Set aside) and journal rows stay, except that a
+    photo joined with files that are there by then gets the mark R24 gives. The batch becomes
+    `restored` when it holds no photo.
 
     A photo whose files were all moved back by hand, unchanged, counts as restored and no
     file is touched (R23). If new files had taken a photo's names in the catalog, it gets
@@ -224,20 +224,10 @@ def put_back(
                 if reason is not None:
                     reasons[pid] = reason
                     continue
-                paths = {r.file_id: r.rel_path for r in rows}
-                renamed = names.gave_up(catalog.conn, pid)
-                there: set[str] = set()
-                if renamed:
-                    rivals = names.rival_files(catalog.conn, pid, paths)
-                    there = _others_there(info.root, rivals, paths.values())
                 with catalog.write() as w:
-                    w.execute(
-                        "UPDATE photos SET held_batch_id = NULL WHERE id = ? AND held_batch_id = ?",
-                        (pid, batch_id),
-                    )
-                    if renamed:
-                        names.take_back(w, pid, paths, there)
+                    release(w, batch_id, pid, {r.file_id: r.rel_path for r in rows})
                 restored.append(pid)
+            pair(catalog, info.root, restored, keep_rows=True)
             if was != "moving":
                 _settle(catalog, batch_id, "restored")
 
@@ -256,42 +246,6 @@ def _settle(catalog: Catalog, batch_id: int, done: str) -> None:
             "UPDATE batches SET state = ?, finished_at = ? WHERE id = ?",
             ("held" if any_held else done, time.time(), batch_id),
         )
-
-
-def _others_there(root: Path, rel_paths: Iterable[str], mine: Iterable[str]) -> set[str]:
-    """Which of these files are on the disk. One of `mine` (the files just put back) that
-    answers to another spelling of its name isn't one of them. If Culler can't look, it is."""
-
-    def look(rel_path: str) -> os.stat_result | None:
-        path = safe_path(root, rel_path)
-        if path is None:
-            raise OSError(f"Not a safe path: {rel_path}")
-        try:
-            return extended(path).lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-
-    own: list[os.stat_result] = []
-    for rel in mine:
-        try:
-            st = look(rel)
-        except OSError:
-            continue
-        if st is not None:
-            own.append(st)
-    there: set[str] = set()
-    for rel in rel_paths:
-        try:
-            st = look(rel)
-        except OSError:
-            there.add(rel)
-            continue
-        if st is not None and not any(
-            os.path.samestat(st, o) and (st.st_size, st.st_mtime_ns) == (o.st_size, o.st_mtime_ns)
-            for o in own
-        ):
-            there.add(rel)
-    return there
 
 
 def _make_parents(root: Path, rel_path: str) -> bool:
@@ -387,10 +341,10 @@ def empty_batch(
     instead and ignores `trash`. Only files of photos this batch still holds, each a
     regular file safely inside `<root>/.culler-holding/<batch>/`; a photo with any file
     that isn't is refused and none of its files are touched. Emptied photos become
-    missing and leave the holding area. If removing one file of a photo fails, the files
-    already removed stay removed (that can't be undone) and the photo stays held with the
-    rest. The batch becomes `emptied` when it holds no photo; its now-empty folders are
-    then removed (never a tree delete).
+    missing, lose their mark (R25) and leave the holding area. If removing one file of a
+    photo fails, the files already removed stay removed (that can't be undone) and the photo
+    stays held with the rest. The batch becomes `emptied` when it holds no photo; its
+    now-empty folders are then removed (never a tree delete).
 
     Any exception other than PlanError means the batch needs recovery.
     """
@@ -413,7 +367,7 @@ def empty_batch(
                 w.executemany("UPDATE files SET state = 'missing' WHERE id = ?", gone_ids)
                 if reason is None:
                     w.execute(
-                        "UPDATE photos SET status = 'missing', held_batch_id = NULL "
+                        "UPDATE photos SET status = 'missing', flag = 0, held_batch_id = NULL "
                         "WHERE id = ? AND held_batch_id = ?",
                         (pid, batch_id),
                     )

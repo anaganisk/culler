@@ -93,6 +93,11 @@ def _stem(name: str) -> str:
     return name[: name.rfind(".")]
 
 
+def stem_of_key(key: str) -> str:
+    """The folded stem of a photo's files, from its key (see `group_folder`)."""
+    return fold(_stem(key[1:])) if key.startswith("\x00") else key
+
+
 @dataclass
 class FolderPhotos:
     photos: dict[str, list[str]] = field(default_factory=dict)  # key -> file names

@@ -37,6 +37,7 @@ from culler.safety.checks import (
     safe_path,
 )
 from culler.safety.plan import PLAN_TTL_S, PlanError
+from culler.safety.returned import in_place, pair, release
 
 # One move or put-back at a time in this process, so that one confirm never "recovers" a
 # batch another thread is still moving. Put them back and empty take it too (re-entrant).
@@ -222,6 +223,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
         return list(by_photo)
 
     unresolved: list[int] = []
+    released: list[int] = []
     for pid, files in by_photo.items():
         placed = place_files(root, folder, files, pid in held_here)
         in_hold, at_orig = placed.in_hold, placed.at_orig
@@ -245,8 +247,11 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
                     unresolved.append(pid)
                     continue
 
+        returned = None
+        if not held_now:
+            returned = in_place(conn, root, pid, files, {f.file_id for f, _, _ in in_hold})
         with catalog.write() as w:
-            if held_now:
+            if returned is None:
                 w.execute(
                     "UPDATE batch_files SET moved = 1 WHERE batch_id = ? AND photo_id = ?",
                     (batch_id, pid),
@@ -257,11 +262,10 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
                     "DELETE FROM batch_files WHERE batch_id = ? AND photo_id = ?",
                     (batch_id, pid),
                 )
-                w.execute(
-                    "UPDATE photos SET held_batch_id = NULL WHERE id = ? AND held_batch_id = ?",
-                    (pid, batch_id),
-                )
+                release(w, batch_id, pid, returned)
+                released.append(pid)
 
+    pair(catalog, root, released, keep_rows=False)
     if unresolved:
         return unresolved
     with catalog.write() as w:
