@@ -40,7 +40,7 @@ from tests.fixtures.library import Manifest
 from tests.fixtures.xmp import xmp_sidecar
 from tests.held_library import HeldLibrary
 from tests.server_client import client, make_ctx
-from tests.test_safety_holding import FakeTrash
+from tests.test_safety_holding import FakeTrash, _unplugged_before_pairing
 from tests.test_safety_move import (
     SPACES,
     _interrupted,
@@ -664,6 +664,26 @@ def test_a_confirm_that_recovers_first_moves_only_what_its_plan_listed(
     left = {rel for rel in before if rel not in small.disk()}
     assert other in result["moved"] and left <= set(listed)
     assert "IMG.CR3" in small.disk()
+
+
+@pytest.mark.parametrize("by", ["start", "update"])
+def test_photos_left_unpaired_are_paired_at_start_and_before_an_update(
+    small_api: Remover, small: HeldLibrary, tmp_path: Path, by: str
+) -> None:
+    """No move was cut short, but the drive was away when the RAW should have been paired."""
+    raw = small.photo("IMG.CR3")
+    batch = small_api.hold([raw, small.photo("IMG.png")])
+    with pytest.MonkeyPatch.context() as mp:
+        _unplugged_before_pairing(small, tmp_path, mp)
+        small_api.result(small_api.put_back(batch, [raw]), "put_back")
+    assert small.photo("IMG.CR3") != small.photo("IMG.jpg")
+    if by == "start":
+        start_recovery(small_api.ctx)
+        ended = _ended(small_api.ctx.jobs)
+        assert (ended.kind, ended.state) == ("recover", "done")
+    else:
+        small_api.update()
+    assert small.photo("IMG.CR3") == small.photo("IMG.jpg")
 
 
 # --- Put them back -------------------------------------------------------------------------

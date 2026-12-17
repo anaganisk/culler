@@ -23,8 +23,9 @@ from pathlib import Path
 from culler.catalog import names
 from culler.catalog.db import Catalog
 from culler.catalog.flags import KEEP, NONE, joined
-from culler.paths import check_reachable
+from culler.paths import LibraryUnreachable, check_reachable
 from culler.safety.checks import back_by_hand
+from culler.safety.returned import pair
 from culler.scan.pairing import fold, group_folder, role_of
 from culler.scan.walk import Found, walk
 
@@ -169,6 +170,9 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
     walked = walk(root)
     # If the drive went away meanwhile, files that were listed but not looked at seem missing.
     check_reachable(root)
+    # Photos that came back from the Holding area, if pairing them was cut short.
+    if not pair(catalog, root, library_id, keep_rows=False):
+        raise LibraryUnreachable(root)
     report = ScanReport(
         library_id,
         seen=len(walked.files),
@@ -257,15 +261,7 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
     report.new, report.changed = len(new), len(changed)
     report.returned, report.missing = len(returned), len(gone)
 
-    # Photos that came back and still have to be paired.
-    unpaired = [
-        (photo_id, folder)
-        for photo_id, folder in names.unpaired(conn, library_id)
-        if photo_id not in held and not _under(folder, walked.unreadable_dirs)
-    ]
-    dirty.update(folder for _, folder in unpaired)
-
-    if not (new or changed or returned or gone or respelt or unpaired):
+    if not (new or changed or returned or gone or respelt):
         _record_scan(catalog, report, started)
         return report
 
@@ -291,15 +287,8 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
             "UPDATE files SET state = 'missing' WHERE library_id = ? AND rel_path = ?",
             [(library_id, rel) for rel in gone],
         )
-        for photo_id, folder in unpaired:
-            names.settle(conn, photo_id, folder)
         for folder in sorted(dirty):
             _pair_folder(conn, library_id, folder, names_by_folder.get(folder, []), by_place, other)
-        if unpaired:
-            done = {photo_id for photo_id, _ in unpaired}
-            for photo_id, _ in names.unpaired(conn, library_id):
-                if photo_id in done:
-                    names.retire(conn, photo_id)  # its files are in other photos now
     _record_scan(catalog, report, started)
     return report
 
@@ -314,7 +303,7 @@ def _pair_folder(
 ) -> None:
     grouped = group_folder(file_names)
     prefix = f"{folder}/" if folder else ""
-    keep_keys: list[str] = []
+    kept = {photo.id for photo in held.values()}
     links: list[tuple[int | None, int, str]] = []
     # The photo each picture file was in, and its mark: read before anything is linked.
     was = {
@@ -349,20 +338,19 @@ def _pair_folder(
             "DO UPDATE SET status = 'present', flag = excluded.flag RETURNING id",
             (library_id, folder, key, mark),
         ).fetchone()[0]
-        keep_keys.append(key)
+        kept.add(photo_id)
         links += [(photo_id, library_id, prefix + name) for name in files]
     links += [(None, library_id, prefix + name) for name in grouped.orphans]
     conn.executemany("UPDATE files SET photo_id = ? WHERE library_id = ? AND rel_path = ?", links)
     # Photos in this folder with no present file left.
-    present = set(keep_keys)
     stale = [
         (r[0],)
         for r in conn.execute(
-            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ? AND status = 'present' "
+            "SELECT id FROM photos WHERE library_id = ? AND folder = ? AND status = 'present' "
             "AND held_batch_id IS NULL",
             (library_id, folder),
         )
-        if r[1] not in present and (folder, r[1]) not in held
+        if r[0] not in kept
     ]
     conn.executemany("UPDATE photos SET status = 'missing' WHERE id = ?", stale)
 

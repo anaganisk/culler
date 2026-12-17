@@ -21,6 +21,7 @@ from pathlib import Path
 
 from culler.analyze.hashing import full_hash
 from culler.catalog.db import Catalog
+from culler.catalog.names import Others
 from culler.paths import extended
 from culler.safety.checks import (
     HOLDING_DIR,
@@ -101,6 +102,9 @@ def recover_interrupted(catalog: Catalog, library_id: int) -> list[int]:
     The batch ends `held` if any photo is held, else `restored`. If a rename fails during
     recovery and undoing it fails too, that batch stays `moving` with its photos counted
     unsettled, and the other batches are still recovered.
+
+    Last, the photos that are back in their place, also those an earlier run left over, are
+    paired with the files there, if the library can be reached.
     """
     with MOVE_LOCK:
         conn = catalog.conn
@@ -111,15 +115,17 @@ def recover_interrupted(catalog: Catalog, library_id: int) -> list[int]:
             "SELECT id, folder FROM batches WHERE library_id = ? AND state = 'moving' ORDER BY id",
             (library_id,),
         ).fetchall()
+        others = Others(conn, library_id)
         unresolved: list[int] = []
         for batch in batches:
             batch_id = int(batch[0])
             try:
-                unresolved += _recover_batch(catalog, root, batch_id, str(batch[1]))
+                unresolved += _recover_batch(catalog, root, others, batch_id, str(batch[1]))
             except OSError:
                 # A rename failed and so did undoing it: leave this batch `moving`, its
                 # photos unsettled, and go on with the others rather than wedge the library.
                 unresolved += list(in_play(conn, batch_id))
+        pair(catalog, root, library_id, keep_rows=False)
         return unresolved
 
 
@@ -211,7 +217,9 @@ def _move_all(pairs: list[tuple[Path, Path]]) -> bool:
     return True
 
 
-def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> list[int]:
+def _recover_batch(
+    catalog: Catalog, root: Path, others: Others, batch_id: int, folder: str
+) -> list[int]:
     conn = catalog.conn
     by_photo = in_play(conn, batch_id)
     held_here = {
@@ -223,7 +231,6 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
         return list(by_photo)
 
     unresolved: list[int] = []
-    released: list[int] = []
     for pid, files in by_photo.items():
         placed = place_files(root, folder, files, pid in held_here)
         in_hold, at_orig = placed.in_hold, placed.at_orig
@@ -249,7 +256,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
 
         returned = None
         if not held_now:
-            returned = in_place(conn, root, pid, files, {f.file_id for f, _, _ in in_hold})
+            returned = in_place(others, root, pid, files, {f.file_id for f, _, _ in in_hold})
         with catalog.write() as w:
             if returned is None:
                 w.execute(
@@ -263,9 +270,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
                     (batch_id, pid),
                 )
                 release(w, batch_id, pid, returned)
-                released.append(pid)
 
-    pair(catalog, root, released, keep_rows=False)
     if unresolved:
         return unresolved
     with catalog.write() as w:

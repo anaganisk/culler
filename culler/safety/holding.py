@@ -227,7 +227,7 @@ def put_back(
                 with catalog.write() as w:
                     release(w, batch_id, pid, {r.file_id: r.rel_path for r in rows})
                 restored.append(pid)
-            pair(catalog, info.root, restored, keep_rows=True)
+            pair(catalog, info.root, info.library_id, keep_rows=True)
             if was != "moving":
                 _settle(catalog, batch_id, "restored")
 

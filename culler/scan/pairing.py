@@ -93,8 +93,16 @@ def _stem(name: str) -> str:
     return name[: name.rfind(".")]
 
 
+def real_key(key: str) -> str:
+    """The key that `group_folder` gave, without the mark of a name that is hidden
+    (`culler/catalog/names.py`)."""
+    end = key.find("\x00", 1)
+    return key if end < 0 else key[:end]
+
+
 def stem_of_key(key: str) -> str:
-    """The folded stem of a photo's files, from its key (see `group_folder`)."""
+    """The folded stem of a photo's files, from its key."""
+    key = real_key(key)
     return fold(_stem(key[1:])) if key.startswith("\x00") else key
 
 

@@ -12,6 +12,7 @@ from typing import Final
 from fastapi import APIRouter, HTTPException
 
 from culler.analyze.runner import AnalyzeReport, analyze_library
+from culler.catalog import names
 from culler.catalog.db import Catalog
 from culler.group.stacks import GroupReport, group_library
 from culler.paths import check_reachable
@@ -43,11 +44,14 @@ def _drop_plans(catalog: Catalog, library_id: int) -> None:
 
 
 def _interrupted(catalog: Catalog) -> list[int]:
-    """The libraries with a batch whose move, or way back, was cut short."""
-    rows = catalog.conn.execute(
-        "SELECT DISTINCT library_id FROM batches WHERE state = 'moving' ORDER BY library_id"
-    )
-    return [int(r[0]) for r in rows]
+    """The libraries with a batch whose move, or way back, was cut short, or with photos that
+    are back but not paired yet."""
+    conn = catalog.conn
+    moving = {
+        int(r[0]) for r in conn.execute("SELECT library_id FROM batches WHERE state = 'moving'")
+    }
+    libraries = [int(r[0]) for r in conn.execute("SELECT id FROM libraries ORDER BY id")]
+    return [i for i in libraries if i in moving or names.unpaired(conn, i)]
 
 
 def recover_work(

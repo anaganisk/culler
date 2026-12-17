@@ -2,7 +2,7 @@
 
 Put them back and recovery both need this. `release` runs in the write that takes the photo out
 of its batch. `pair` follows once every photo of the batch is back, because photos that are put
-back together may share a stem.
+back together may share a stem. Recovery and scans do it too, for photos that were left over.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ class _Journalled(Protocol):
 
 
 def in_place(
-    conn: sqlite3.Connection,
+    others: names.Others,
     root: Path,
     photo_id: int,
     files: Iterable[_Journalled],
@@ -47,9 +47,7 @@ def in_place(
     return {
         f.file_id: f.rel_path
         for f in files
-        if f.file_id in moved
-        or not names.is_taken(conn, photo_id, f.rel_path)
-        or _unchanged(root, f)
+        if f.file_id in moved or not others.have(photo_id, f.rel_path) or _unchanged(root, f)
     }
 
 
@@ -71,17 +69,22 @@ def release(w: sqlite3.Connection, batch_id: int, photo_id: int, paths: Mapping[
     names.take_back(w, photo_id, paths)
 
 
-def pair(catalog: Catalog, root: Path, photo_ids: Iterable[int], *, keep_rows: bool) -> None:
-    """Pair the released photos with what is in their place by now, as a scan would. If this is
-    cut short, or the drive goes away, the next update does it. `keep_rows`: see `pair_again`."""
-    for stem in names.stems_of(catalog.conn, photo_ids):
+def pair(catalog: Catalog, root: Path, library_id: int, *, keep_rows: bool) -> bool:
+    """Pair every photo that came back with what is in its place by now, as a scan would. False
+    if the drive isn't there (any more): whatever is left waits for the next recovery or scan.
+    `keep_rows`: see `names.pair_again`."""
+    stems = names.unpaired(catalog.conn, library_id)
+    if stems and not reachable(root):
+        return False
+    for stem in stems:
         mine, others = names.files_of(catalog.conn, stem)
         there, same = _on_disk(root, others, mine)
         # A file that isn't found is gone only if the drive is there.
-        if len(there) < len(others) and not (reachable(root) and (_stats(root, mine) or not mine)):
-            return
+        if len(there) < len(others) and not reachable(root):
+            return False
         with catalog.write() as w:
             names.pair_again(w, stem, there, same, keep_rows=keep_rows)
+    return True
 
 
 def _lstat(root: Path, rel_path: str) -> os.stat_result | None:

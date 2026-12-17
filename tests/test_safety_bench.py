@@ -15,6 +15,7 @@ from culler.catalog.db import Catalog
 from culler.safety import holding
 from culler.safety.checks import HOLDING_DIR
 from culler.safety.holding import put_back
+from culler.safety.move import recover_interrupted
 from culler.safety.notices import notices
 from culler.safety.returned import pair
 from tests import held_library
@@ -112,3 +113,15 @@ def test_pairing_2000_stems_that_two_photos_share(
     print(f"\n{stems} stems shared by two photos: pairing {took:.2f}s, put_back {put:.2f}s")
     assert [r[:5] for r in small.rows()["photos"]] == [r[:5] for r in before]
     assert took < 2.0
+
+    # Moved back by hand from a batch that was cut short: recovery returns them.
+    batch = small.hold(*jpegs)
+    small.back_by_hand(batch, *(f"a/I{n}.jpg" for n in range(stems)))
+    with small.cat.write() as conn:
+        conn.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (batch,))
+    start = time.perf_counter()
+    assert recover_interrupted(small.cat, small.lib) == []
+    recovered = time.perf_counter() - start
+    print(f"{stems} stems shared by two photos: recovery {recovered:.2f}s")
+    assert [r[:5] for r in small.rows()["photos"]] == [r[:5] for r in before]
+    assert recovered < 2.0
