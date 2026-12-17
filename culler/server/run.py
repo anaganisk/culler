@@ -13,8 +13,9 @@ import sys
 import threading
 import webbrowser
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
+from types import FrameType
 from typing import Final
 
 import uvicorn
@@ -24,6 +25,7 @@ from culler.paths import catalog_path
 from culler.server import errors
 from culler.server.app import create_app
 from culler.server.context import ServerContext
+from culler.server.work import Work
 
 DEFAULT_PORT: Final = 4680
 HOST: Final = "127.0.0.1"
@@ -91,23 +93,32 @@ def quiet(record: logging.LogRecord) -> bool:
     return not (isinstance(exc, asyncio.CancelledError) or getattr(exc, errors.LOGGED, False))
 
 
-@contextmanager
-def _stop_like_ctrl_c() -> Iterator[None]:
-    """Uvicorn stops gracefully on a signal, then raises it again for whoever handled it
-    before. For SIGTERM that would end the process on the spot, so make it a
-    KeyboardInterrupt, like Ctrl+C, and `serve` always gets to clean up."""
-    if threading.current_thread() is not threading.main_thread():
-        yield  # signals only reach the main thread
-        return
-    signals = [signal.SIGTERM]
-    if sys.platform == "win32":
-        signals.append(signal.SIGBREAK)
-    before = {sig: signal.signal(sig, signal.default_int_handler) for sig in signals}
-    try:
-        yield
-    finally:
-        for sig, handler in before.items():
-            signal.signal(sig, handler)
+class _Signals:
+    """Ctrl+C and SIGTERM for as long as `serve` runs. While Culler starts, either one is a
+    KeyboardInterrupt. Uvicorn handles them while it runs, then raises them again for us.
+    From then on they do nothing: Culler is quitting already, and must close in order."""
+
+    def __init__(self) -> None:
+        self.ignored = False
+
+    def _handle(self, number: int, frame: FrameType | None) -> None:
+        if not self.ignored:
+            raise KeyboardInterrupt
+
+    @contextmanager
+    def handled(self) -> Iterator[None]:
+        if threading.current_thread() is not threading.main_thread():
+            yield  # signals only reach the main thread
+            return
+        signals = [signal.SIGINT, signal.SIGTERM]
+        if sys.platform == "win32":
+            signals.append(signal.SIGBREAK)
+        before = {sig: signal.signal(sig, self._handle) for sig in signals}
+        try:
+            yield
+        finally:
+            for sig, handler in before.items():
+                signal.signal(sig, handler)
 
 
 class _Server(uvicorn.Server):
@@ -122,26 +133,42 @@ class _Server(uvicorn.Server):
 
 def serve(port: int | None, *, open_browser: bool) -> int:
     """Run Culler until Ctrl+C and return the exit code. Raises OSError with a plain message
-    if the port or the catalog can't be used. The caller holds the data-folder lock."""
+    if the port or the catalog can't be used. The caller holds the data-folder lock and
+    releases it after this returns."""
+    signals = _Signals()
+    work = Work()
     try:
         with (
-            _stop_like_ctrl_c(),
+            signals.handled(),
             closing(bind(port)) as sock,
             closing(_open_catalog(catalog_path())) as catalog,
         ):
-            _run(sock, catalog, open_browser=open_browser)
-    except KeyboardInterrupt:  # Ctrl+C, also while starting or once the server has stopped
+            try:
+                with work.counting():
+                    _run(sock, catalog, signals, open_browser=open_browser)
+            finally:
+                # The server has stopped. Whatever still uses the catalog ends here, before
+                # it closes, however we got here.
+                signals.ignored = True
+                work.finish(_say_finishing)
+    except KeyboardInterrupt:  # Ctrl+C while starting
         pass
     return 0
 
 
-def _run(sock: socket.socket, catalog: Catalog, *, open_browser: bool) -> None:
+def _say_finishing() -> None:
+    with suppress(OSError, ValueError):  # the terminal may be gone; the wait goes on
+        print("Culler is finishing up. It will close in a moment.", flush=True)
+
+
+def _run(sock: socket.socket, catalog: Catalog, signals: _Signals, *, open_browser: bool) -> None:
     ctx = ServerContext(
         catalog=catalog, token=secrets.token_urlsafe(32), port=sock.getsockname()[1]
     )
     url = f"http://{HOST}:{ctx.port}"
 
     def started() -> None:
+        signals.ignored = True  # uvicorn has them now, and gives them back when it stops
         print(f"Culler is running at {url}. Press Ctrl+C to quit.", flush=True)
         if open_browser:  # on its own thread: some browsers block until they close
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

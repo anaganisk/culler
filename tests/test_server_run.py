@@ -11,12 +11,14 @@ import queue
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -512,3 +514,118 @@ def test_serve_works_outside_the_main_thread(home: Path, monkeypatch: pytest.Mon
     assert codes == [0]
     assert len(servers) == 1
     assert not instance.is_held(home)
+
+
+# --- Quitting while a route is still working --------------------------------------------
+
+FINISHING = "Culler is finishing up. It will close in a moment."
+
+# `culler` with routes that write to the catalog for longer than uvicorn's 3 seconds.
+WITH_SLOW_WRITES = """
+import sys, time
+from culler.cli import main
+from culler.paths import data_dir
+from culler.server import run
+
+real = run.create_app
+
+def create_app(ctx):
+    app = real(ctx)
+    with ctx.catalog.write() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS probe (note TEXT)")
+
+    def note(text):
+        with ctx.catalog.write() as conn:
+            conn.execute("INSERT INTO probe VALUES (?)", (text,))
+
+    @app.get("/api/two-writes")
+    def two_writes():
+        note("first")
+        (data_dir() / "started").touch()
+        time.sleep(4.5)
+        note("last")
+        (data_dir() / "ended").touch()
+
+    @app.get("/api/many-writes")
+    def many_writes():
+        (data_dir() / "started").touch()
+        end = time.monotonic() + 3.8
+        while time.monotonic() < end:
+            note("one of many")
+        note("last")
+        (data_dir() / "ended").touch()
+
+    return app
+
+run.create_app = create_app
+raise SystemExit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
+
+
+@contextmanager
+def _working(home: Path, path: str) -> Iterator[subprocess.Popen[str]]:
+    """A real `culler` whose route at `path` has started and is still working."""
+    port = _free_port()
+    with (
+        _running(home, port, WITH_SLOW_WRITES) as proc,
+        socket.create_connection(("127.0.0.1", port), timeout=10) as request,
+    ):
+        request.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        deadline = time.monotonic() + 30
+        while not (home / "started").exists():
+            assert time.monotonic() < deadline, "the route never started"
+            time.sleep(0.01)
+        yield proc
+
+
+def _notes(home: Path) -> list[str]:
+    """The last few notes the route wrote."""
+    with closing(sqlite3.connect(home / "catalog.sqlite")) as conn:
+        rows = conn.execute("SELECT note FROM probe ORDER BY rowid DESC LIMIT 3").fetchall()
+    return [row[0] for row in reversed(rows)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signals to a child are POSIX only")
+@pytest.mark.parametrize(
+    "more", [[], [signal.SIGINT, signal.SIGTERM, signal.SIGINT]], ids=["once", "impatient"]
+)
+def test_a_working_route_finishes_before_the_catalog_closes(
+    home: Path, more: list[signal.Signals]
+) -> None:
+    with _working(home, "/api/two-writes") as proc:
+        proc.send_signal(signal.SIGINT)
+        signalled = time.monotonic()
+        while proc.poll() is None:
+            assert time.monotonic() - signalled < 30
+            if more and time.monotonic() - signalled > 0.5 * (4 - len(more)):
+                proc.send_signal(more.pop(0))
+            try:
+                instance.release(instance.acquire(home))
+            except instance.AlreadyRunning:
+                pass
+            else:  # free: only once the route is done
+                assert (home / "ended").exists()
+            time.sleep(0.02)
+        assert more == []
+        assert proc.returncode == 0
+        assert proc.stdout is not None
+        shown = proc.stdout.read()
+    assert _notes(home) == ["first", "last"]
+    assert shown.count(FINISHING) == 1
+    assert "Traceback" not in shown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signals to a child are POSIX only")
+def test_quitting_during_many_writes_never_crashes(tmp_path: Path) -> None:
+    def quit_once(number: int) -> tuple[int, str, str]:
+        home = tmp_path / f"home {number}"
+        with _working(home, "/api/many-writes") as proc:
+            proc.send_signal(signal.SIGINT)
+            code = proc.wait(timeout=60)
+            assert proc.stdout is not None
+            shown = proc.stdout.read()
+        return code, _notes(home)[-1], "Traceback" if "Traceback" in shown else ""
+
+    count = 16
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(quit_once, range(count))) == [(0, "last", "")] * count
