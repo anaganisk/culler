@@ -7,14 +7,21 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from culler.catalog.db import Catalog
+from culler.safety import holding
 from culler.safety.checks import HOLDING_DIR
 from culler.safety.holding import put_back
 from culler.safety.notices import notices
+from culler.safety.returned import pair
+from tests import held_library
 from tests.fixtures import assert_in_temp
+from tests.held_library import HeldLibrary
+
+small = held_library.small
 
 BATCH = 1
 
@@ -74,3 +81,34 @@ def test_notices_and_put_back_for_10k_held_photos(tmp_path: Path, catalog: Catal
     # 9.9 s without the index on batch_files, 3.3 s with it. What is left is looking at each file
     # on disk, and at every folder above it for links, as the safety rules need.
     assert looked < 5.0
+
+
+@pytest.mark.slow
+def test_pairing_2000_stems_that_two_photos_share(
+    small: HeldLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One folder with 2,000 JPEGs and a PNG beside each: the JPEGs go and come back."""
+    stems = 2_000
+    small.path("a").mkdir()
+    for n in range(stems):
+        for ext in ("jpg", "png"):
+            small.path(f"a/I{n}.{ext}").write_bytes(f"{n}{ext}".encode())
+    small.scan()
+    before = small.rows()["photos"]
+    jpegs = [small.photo(f"a/I{n}.jpg") for n in range(stems)]
+    batch = small.hold(*jpegs)
+    took = 0.0
+
+    def timed(*args: Any, **kwargs: Any) -> None:
+        nonlocal took
+        start = time.perf_counter()
+        pair(*args, **kwargs)
+        took = time.perf_counter() - start
+
+    monkeypatch.setattr(holding, "pair", timed)
+    start = time.perf_counter()
+    assert len(put_back(small.cat, batch).restored) == stems
+    put = time.perf_counter() - start
+    print(f"\n{stems} stems shared by two photos: pairing {took:.2f}s, put_back {put:.2f}s")
+    assert [r[:5] for r in small.rows()["photos"]] == [r[:5] for r in before]
+    assert took < 2.0

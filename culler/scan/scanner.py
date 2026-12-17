@@ -257,7 +257,15 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
     report.new, report.changed = len(new), len(changed)
     report.returned, report.missing = len(returned), len(gone)
 
-    if not (new or changed or returned or gone or respelt):
+    # Photos that came back and still have to be paired.
+    unpaired = [
+        (photo_id, folder)
+        for photo_id, folder in names.unpaired(conn, library_id)
+        if photo_id not in held and not _under(folder, walked.unreadable_dirs)
+    ]
+    dirty.update(folder for _, folder in unpaired)
+
+    if not (new or changed or returned or gone or respelt or unpaired):
         _record_scan(catalog, report, started)
         return report
 
@@ -283,8 +291,15 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
             "UPDATE files SET state = 'missing' WHERE library_id = ? AND rel_path = ?",
             [(library_id, rel) for rel in gone],
         )
+        for photo_id, folder in unpaired:
+            names.settle(conn, photo_id, folder)
         for folder in sorted(dirty):
             _pair_folder(conn, library_id, folder, names_by_folder.get(folder, []), by_place, other)
+        if unpaired:
+            done = {photo_id for photo_id, _ in unpaired}
+            for photo_id, _ in names.unpaired(conn, library_id):
+                if photo_id in done:
+                    names.retire(conn, photo_id)  # its files are in other photos now
     _record_scan(catalog, report, started)
     return report
 

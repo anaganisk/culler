@@ -16,14 +16,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Container, Mapping
+from collections.abc import Container, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Final
 
 from culler.catalog.flags import joined
 from culler.safety.checks import HOLDING_DIR
-from culler.scan.pairing import group_folder, role_of, stem_of_key
+from culler.scan.pairing import fold, group_folder, role_of, stem_of_key
 
-GONE_DIR: Final = ".culler-gone"  # names only: no such folder is ever made
+# Names only: no such folder is ever made.
+GONE_DIR: Final = ".culler-gone"  # of a row whose file or photo is gone, and its place taken
+BACK_DIR: Final = ".culler-back"  # of a photo that came back and is not paired yet
 
 _IDS: Final = "(SELECT value FROM json_each(?))"
 
@@ -35,7 +38,7 @@ def _under(place: str, path: str) -> str:
 def original(path: str) -> str:
     """The path or folder that a name belongs to, whether it was given up or not."""
     parts = path.split("/", 2)
-    if parts[0] not in (HOLDING_DIR, GONE_DIR):
+    if parts[0] not in (HOLDING_DIR, GONE_DIR, BACK_DIR):
         return path
     return parts[2] if len(parts) > 2 else ""
 
@@ -43,7 +46,7 @@ def original(path: str) -> str:
 def gave_up(conn: sqlite3.Connection, photo_id: int) -> bool:
     """Whether the photo gave up its names. It does so as a whole, with all its files."""
     row = conn.execute("SELECT folder FROM photos WHERE id = ?", (photo_id,)).fetchone()
-    return row is not None and original(str(row[0])) != str(row[0])
+    return row is not None and str(row[0]).startswith(f"{HOLDING_DIR}/")
 
 
 def give_up(conn: sqlite3.Connection, photo_id: int, batch_id: int, batch: str) -> None:
@@ -61,8 +64,9 @@ def give_up(conn: sqlite3.Connection, photo_id: int, batch_id: int, batch: str) 
             ).fetchall()
         ],
     )
-    folder = conn.execute("SELECT folder FROM photos WHERE id = ?", (photo_id,)).fetchone()[0]
-    conn.execute("UPDATE photos SET folder = ? WHERE id = ?", (_under(place, folder), photo_id))
+    row = conn.execute("SELECT folder FROM photos WHERE id = ?", (photo_id,)).fetchone()
+    folder = _under(place, original(str(row[0])))
+    conn.execute("UPDATE photos SET folder = ? WHERE id = ?", (folder, photo_id))
 
 
 def retire(conn: sqlite3.Connection, photo_id: int) -> None:
@@ -72,6 +76,15 @@ def retire(conn: sqlite3.Connection, photo_id: int) -> None:
     conn.execute(
         "UPDATE photos SET status = 'missing', folder = ? WHERE id = ?",
         (_under(f"{GONE_DIR}/{photo_id}", original(str(folder))), photo_id),
+    )
+
+
+def _forget(conn: sqlite3.Connection, file_id: int) -> None:
+    """Free the name of a file that is gone for good. It is part of no photo any more."""
+    conn.execute(
+        f"UPDATE files SET rel_path = '{GONE_DIR}/' || id || '/' || rel_path, "
+        "state = 'missing', photo_id = NULL WHERE id = ?",
+        (file_id,),
     )
 
 
@@ -87,68 +100,25 @@ def _batch_of(conn: sqlite3.Connection, photo_id: int) -> tuple[int, str] | None
     return None if row is None else (int(row[0]), str(row[1]))
 
 
-def _around(conn: sqlite3.Connection, photo_id: int) -> tuple[set[int], dict[str, int]]:
-    """What may pair with this photo: the other photos with its stem, and sidecars that belong to
-    no photo (path to file id)."""
+def is_taken(conn: sqlite3.Connection, photo_id: int, rel_path: str) -> bool:
+    """Whether the catalog has this file for another photo, maybe under another spelling (upper
+    and lower case, Unicode) that the disk takes for the same name."""
     library, folder, key = conn.execute(
         "SELECT library_id, folder, key FROM photos WHERE id = ?", (photo_id,)
     ).fetchone()
+    if conn.execute(
+        "SELECT 1 FROM files WHERE library_id = ? AND rel_path = ? AND photo_id IS NOT ?",
+        (library, rel_path, photo_id),
+    ).fetchone():
+        return True
     stem = stem_of_key(str(key))
-    photos = {
-        int(r[0])
-        for r in conn.execute(
-            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ? AND key = ? UNION ALL "
-            "SELECT id, key FROM photos "
-            "WHERE library_id = ? AND folder = ? AND key > ? AND key < ?",
-            (library, folder, stem, library, folder, "\x00", "\x01"),
-        )
-        if stem_of_key(str(r[1])) == stem
-    }
-    photos.discard(photo_id)
-    pictures = {
-        str(r[0])
-        for r in conn.execute(
-            f"SELECT rel_path FROM files WHERE photo_id IN {_IDS} AND state = 'present' "
-            "AND role != 'xmp'",
-            (json.dumps([photo_id, *photos]),),
-        )
-    }
-    # As cameras and programs spell them. The next scan that pairs this folder finds any other.
-    prefix = f"{folder}/" if folder else ""
-    sidecars = {
-        prefix + spelt + ext
-        for rel in pictures
-        for name in (rel.removeprefix(prefix), rel.removeprefix(prefix).rpartition(".")[0])
-        for spelt in (name, name.lower(), name.upper())
-        for ext in (".xmp", ".XMP")
-    }
-    loose = conn.execute(
-        f"SELECT rel_path, id FROM files WHERE library_id = ? AND rel_path IN {_IDS} "
-        "AND photo_id IS NULL AND state = 'present'",
-        (library, json.dumps(list(sidecars))),
+    names = conn.execute(
+        "SELECT f.rel_path FROM photos p JOIN files f ON f.photo_id = p.id "
+        "WHERE p.library_id = ? AND p.folder = ? AND (p.key = ? OR (p.key > ? AND p.key < ?)) "
+        "AND p.id != ? AND p.held_batch_id IS NULL AND f.state = 'present'",
+        (library, original(str(folder)), stem, "\x00", "\x01", photo_id),
     )
-    return photos, {str(r[0]): int(r[1]) for r in loose}
-
-
-def neighbours(conn: sqlite3.Connection, photo_id: int) -> set[str]:
-    """The files to look for on the disk before `pair_again`, which needs to know which of them
-    are there."""
-    photos, loose = _around(conn, photo_id)
-    rows = conn.execute(
-        f"SELECT rel_path FROM files WHERE state = 'present' AND photo_id IN {_IDS}",
-        (json.dumps([p for p in photos if _batch_of(conn, p) is None]),),
-    )
-    return {str(r[0]) for r in rows} | set(loose)
-
-
-def is_taken(conn: sqlite3.Connection, photo_id: int, rel_path: str) -> bool:
-    """Whether the catalog has the name for a file that isn't this photo's."""
-    row = conn.execute(
-        "SELECT 1 FROM photos p JOIN files f ON f.library_id = p.library_id "
-        "WHERE p.id = ? AND f.rel_path = ? AND f.photo_id IS NOT p.id",
-        (photo_id, rel_path),
-    ).fetchone()
-    return row is not None
+    return any(fold(str(name)) == fold(rel_path) for (name,) in names)
 
 
 def take_back(conn: sqlite3.Connection, photo_id: int, paths: Mapping[int, str]) -> None:
@@ -157,21 +127,19 @@ def take_back(conn: sqlite3.Connection, photo_id: int, paths: Mapping[int, str])
 
     Whatever has one of those names now gives it up, because the file there is this photo's: a
     held photo as in `give_up`, any other row as `.culler-gone/<row id>/...`, missing and part of
-    no photo. `pair_again` comes next: until then the key may be a makeshift one.
+    no photo. `pair_again` comes next: until then the photo's folder is `.culler-back/<id>/...`,
+    so that its key is in nobody's way. If no picture file is left, the photo is gone.
     """
     conn.execute(
         "UPDATE files SET photo_id = NULL, state = 'missing' WHERE photo_id = ? "
         f"AND id NOT IN {_IDS}",
         (photo_id, json.dumps(list(paths))),
     )
-    if not gave_up(conn, photo_id):
-        return  # nobody else can have them
-    library, folder, key, flag = conn.execute(
-        "SELECT library_id, folder, key, flag FROM photos WHERE id = ?", (photo_id,)
+    library, folder, flag = conn.execute(
+        "SELECT library_id, folder, flag FROM photos WHERE id = ?", (photo_id,)
     ).fetchone()
-    folder = original(str(folder))
     mark = int(flag)
-    for file_id, rel in paths.items():
+    for file_id, rel in paths.items() if gave_up(conn, photo_id) else ():
         taker = conn.execute(
             "SELECT f.id, f.photo_id, p.flag, f.state = 'present' AND f.size = m.size "
             "AND f.mtime_ns = m.mtime_ns FROM files f JOIN files m ON m.id = ? "
@@ -179,39 +147,27 @@ def take_back(conn: sqlite3.Connection, photo_id: int, paths: Mapping[int, str])
             "WHERE f.library_id = ? AND f.rel_path = ? AND f.id != m.id",
             (file_id, library, rel),
         ).fetchone()
-        if taker is None:
-            continue
-        taker_id, its_photo, its_mark, same_file = taker
-        batch = None if its_photo is None else _batch_of(conn, its_photo)
-        if batch is not None:
-            give_up(conn, its_photo, *batch)
-        elif same_file and its_mark is not None:  # this very file, catalogued as another photo
-            mark = joined((mark, int(its_mark)))
-        # Unless it just gave the name up.
-        conn.execute(
-            f"UPDATE files SET rel_path = '{GONE_DIR}/' || id || '/' || rel_path, "
-            "state = 'missing', photo_id = NULL WHERE id = ? AND rel_path = ?",
-            (taker_id, rel),
-        )
-        if batch is None and its_photo is not None and not _has_picture(conn, its_photo):
-            retire(conn, its_photo)
-    conn.executemany(
-        "UPDATE files SET rel_path = ? WHERE id = ?", [(rel, i) for i, rel in paths.items()]
-    )
-    other = conn.execute(
-        "SELECT id FROM photos WHERE library_id = ? AND folder = ? AND key = ?",
-        (library, folder, key),
-    ).fetchone()
-    if other is not None:
-        batch = _batch_of(conn, other[0])
-        if batch is not None:
-            give_up(conn, other[0], *batch)
-        else:
-            key = f"\x00{stem_of_key(str(key))}.\x00{photo_id}"  # no file can have this name
-    conn.execute(
-        "UPDATE photos SET folder = ?, key = ?, flag = ? WHERE id = ?",
-        (folder, key, mark, photo_id),
-    )
+        if taker is not None:
+            taker_id, its_photo, its_mark, same_file = taker
+            batch = None if its_photo is None else _batch_of(conn, its_photo)
+            if batch is not None:
+                give_up(conn, its_photo, *batch)
+            elif same_file and its_mark is not None:  # this very file, catalogued as another photo
+                mark = joined((mark, int(its_mark)))
+            if (
+                conn.execute("SELECT rel_path FROM files WHERE id = ?", (taker_id,)).fetchone()[0]
+                == rel
+            ):
+                _forget(conn, taker_id)
+            if batch is None and its_photo is not None and not _has_picture(conn, its_photo):
+                retire(conn, its_photo)
+        conn.execute("UPDATE files SET rel_path = ? WHERE id = ?", (rel, file_id))
+    if _has_picture(conn, photo_id):
+        place = _under(f"{BACK_DIR}/{photo_id}", original(str(folder)))
+        conn.execute("UPDATE photos SET folder = ?, flag = ? WHERE id = ?", (place, mark, photo_id))
+    else:
+        conn.execute("UPDATE files SET photo_id = NULL WHERE photo_id = ?", (photo_id,))
+        retire(conn, photo_id)
 
 
 def _has_picture(conn: sqlite3.Connection, photo_id: int) -> bool:
@@ -222,54 +178,141 @@ def _has_picture(conn: sqlite3.Connection, photo_id: int) -> bool:
     return row is not None
 
 
-def needs_pairing(conn: sqlite3.Connection, photo_id: int) -> bool:
-    """Whether `pair_again` might change anything for a photo that was just released."""
-    row = conn.execute("SELECT folder, key FROM photos WHERE id = ?", (photo_id,)).fetchone()
-    if original(str(row[0])) != str(row[0]):
-        return False  # joined with another photo already
-    photos, loose = _around(conn, photo_id)
-    return bool(photos or loose) or "\x00" in str(row[1]) or not _has_picture(conn, photo_id)
+# --- Pairing on the way back ---------------------------------------------------------------
+
+
+@dataclass
+class Stem:
+    """Files of one stem in one folder, where photos came back."""
+
+    library: int
+    folder: str
+    stem: str
+    back: list[int]  # the photos that came back
+    others: list[int]  # the photos that are there already, held ones too
+
+
+def stems_of(conn: sqlite3.Connection, photo_ids: Iterable[int]) -> list[Stem]:
+    """What has to be paired for these photos, which were just released. Each folder is read
+    once, however many photos came back to it."""
+    found: dict[tuple[int, str, str], Stem] = {}
+    for photo_id in photo_ids:
+        library, folder, key, status = conn.execute(
+            "SELECT library_id, folder, key, status FROM photos WHERE id = ?", (photo_id,)
+        ).fetchone()
+        place = (int(library), original(str(folder)), stem_of_key(str(key)))
+        stem = found.setdefault(place, Stem(*place, [], []))
+        if status == "present":  # else it has no picture: only its sidecars may have come back
+            stem.back.append(photo_id)
+    for library, folder in {place[:2] for place in found}:
+        for photo_id, key in conn.execute(
+            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ?", (library, folder)
+        ):
+            here = found.get((library, folder, stem_of_key(str(key))))
+            if here is not None:
+                here.others.append(int(photo_id))
+    return list(found.values())
+
+
+def _loose(conn: sqlite3.Connection, stem: Stem) -> dict[str, int]:
+    """Sidecars of these photos that belong to no photo: path to file id."""
+    prefix = f"{stem.folder}/" if stem.folder else ""
+    pictures = [
+        str(r[0]).removeprefix(prefix)
+        for r in conn.execute(
+            f"SELECT rel_path FROM files WHERE photo_id IN {_IDS} AND state = 'present' "
+            "AND role != 'xmp'",
+            (json.dumps(stem.back + stem.others),),
+        )
+    ]
+    # As cameras and programs spell them. The next scan that pairs this folder finds any other.
+    sidecars = {
+        prefix + spelt + ext
+        for picture in pictures
+        for name in (picture, picture.rpartition(".")[0])
+        for spelt in (name, name.lower(), name.upper())
+        for ext in (".xmp", ".XMP")
+    }
+    rows = conn.execute(
+        f"SELECT rel_path, id FROM files WHERE library_id = ? AND rel_path IN {_IDS} "
+        "AND photo_id IS NULL AND state = 'present'",
+        (stem.library, json.dumps(list(sidecars))),
+    )
+    return {str(r[0]): int(r[1]) for r in rows}
+
+
+def _present(conn: sqlite3.Connection, photo_ids: Iterable[int]) -> list[str]:
+    rows = conn.execute(
+        f"SELECT rel_path FROM files WHERE state = 'present' AND photo_id IN {_IDS}",
+        (json.dumps(list(photo_ids)),),
+    )
+    return [str(r[0]) for r in rows]
+
+
+def files_of(conn: sqlite3.Connection, stem: Stem) -> tuple[list[str], list[str]]:
+    """The files of the photos that came back, and the others that `pair_again` needs to know
+    about: are they on the disk?"""
+    others = [p for p in stem.others if _batch_of(conn, p) is None]
+    return _present(conn, stem.back), [*_present(conn, others), *_loose(conn, stem)]
 
 
 def pair_again(
-    conn: sqlite3.Connection, photo_id: int, there: Container[str], *, keep_row: bool
+    conn: sqlite3.Connection,
+    stem: Stem,
+    there: Container[str],
+    same: Mapping[str, str],
+    *,
+    keep_rows: bool,
 ) -> None:
-    """Pair the files with this photo's stem as a scan would, so that the next one has nothing
-    to rearrange. `there` says which of the `neighbours` are on the disk; the photo's own are.
+    """Pair the files of a stem as a scan would, so that the next one has nothing to rearrange.
 
-    The photo may be joined with files that came meanwhile (R24 gives the mark), or its stem may
-    no longer be its own. Photos keep their rows as far as possible, this one first. But one that
-    gains a file gets a new row, so that no plan made before moves a file it didn't show. With
-    `keep_row` this photo is an exception: it was held, so it is in no plan.
+    `there` says which of the other files are on the disk. `same` are those that turned out to be
+    a file that came back, under another spelling of its name: other name to its own.
+
+    A photo that came back may be joined with files that are there (R24 gives the mark), or the
+    stem may not be its own any more. Photos keep their rows as far as possible, those that came
+    back first. Without `keep_rows` one whose files change gets a new row: recovery runs inside
+    the confirming of a plan, which must move exactly the files it showed.
     """
-    library, folder, flag = conn.execute(
-        "SELECT library_id, folder, flag FROM photos WHERE id = ?", (photo_id,)
-    ).fetchone()
-    photos, loose = _around(conn, photo_id)
+    folder, back = stem.folder, set(stem.back)
+    prefix = f"{folder}/" if folder else ""
+    loose = _loose(conn, stem)
+    if not stem.others and not loose and len(back) == 1:
+        (photo_id,) = back
+        if len(group_folder([r.removeprefix(prefix) for r in _present(conn, back)]).photos) == 1:
+            conn.execute(
+                "UPDATE photos SET folder = ?, key = ? WHERE id = ?", (folder, stem.stem, photo_id)
+            )
+            return
     ids = {rel: file_id for rel, file_id in loose.items() if rel in there}
     owner: dict[str, int] = {}
-    marks = {photo_id: int(flag)}  # of the photos whose files are paired again
-    for other in sorted(photos):
-        batch = _batch_of(conn, other)
+    marks: dict[int, int] = {}  # of the photos whose files are paired again
+    for photo in [*stem.back, *sorted(stem.others)]:
+        batch = _batch_of(conn, photo) if photo not in back else None
         if batch is not None:
-            give_up(conn, other, *batch)
+            give_up(conn, photo, *batch)
             continue
-        row = conn.execute("SELECT flag FROM photos WHERE id = ?", (other,)).fetchone()
-        marks[other] = int(row[0])
+        row = conn.execute("SELECT flag FROM photos WHERE id = ?", (photo,)).fetchone()
+        marks[photo] = int(row[0])
     had: dict[int, set[str]] = {photo: set() for photo in marks}  # file names
-    for photo in marks:
-        for file_id, rel in conn.execute(
-            "SELECT id, rel_path FROM files WHERE photo_id = ? AND state = 'present'", (photo,)
+    sizes: dict[str, tuple[int, int]] = {}
+    for photo in marks:  # those that came back come first
+        for file_id, rel, size, mtime_ns in conn.execute(
+            "SELECT id, rel_path, size, mtime_ns FROM files "
+            "WHERE photo_id = ? AND state = 'present'",
+            (photo,),
         ).fetchall():
-            if photo == photo_id or rel in there:
-                ids[rel], owner[rel] = file_id, photo
+            if photo in back or rel in there:
+                ids[rel], owner[rel], sizes[rel] = file_id, photo, (size, mtime_ns)
                 had[photo].add(rel.rpartition("/")[2])
+            elif (mine := same.get(rel)) is not None and sizes.get(mine) == (size, mtime_ns):
+                marks[owner[mine]] = joined((marks[owner[mine]], marks[photo]))
+                _forget(conn, file_id)
             else:
                 conn.execute("UPDATE files SET state = 'missing' WHERE id = ?", (file_id,))
     for photo in marks:  # out of the way of each other's keys; one without pictures stays there
         retire(conn, photo)
 
-    prefix = f"{folder}/" if folder else ""
     grouped = group_folder([rel.removeprefix(prefix) for rel in ids])
     conn.executemany(
         "UPDATE files SET photo_id = NULL WHERE id = ?",
@@ -284,16 +327,15 @@ def pair_again(
         owners = [
             owner[rel]
             for rel in pictures
-            if owner[rel] in free
-            and ((keep_row and owner[rel] == photo_id) or had[owner[rel]].issuperset(files))
+            if owner[rel] in free and (keep_rows or had[owner[rel]] == set(files))
         ]
         if owners:
-            row_id = photo_id if photo_id in owners else owners[0]
+            row_id = next((photo for photo in owners if photo in back), owners[0])
             free.remove(row_id)
         else:
             row_id = conn.execute(
                 "INSERT INTO photos (library_id, folder, key) VALUES (?, ?, ?) RETURNING id",
-                (library, folder, key),
+                (stem.library, folder, key),
             ).fetchone()[0]
         conn.execute(
             "UPDATE photos SET folder = ?, key = ?, status = 'present', flag = ? WHERE id = ?",
@@ -307,3 +349,23 @@ def pair_again(
 def _rank(rel_path: str) -> tuple[int, str]:
     """Which file a photo goes by comes first: JPEG, HEIC, other image, RAW."""
     return ("jpeg", "heic", "image", "raw").index(role_of(rel_path) or ""), rel_path
+
+
+def unpaired(conn: sqlite3.Connection, library_id: int) -> list[tuple[int, str]]:
+    """Photos that came back but were never paired, because Culler died or the drive went away:
+    (id, folder)."""
+    rows = conn.execute(
+        "SELECT id, folder FROM photos WHERE library_id = ? AND folder >= ? AND folder < ? "
+        "AND status = 'present' AND held_batch_id IS NULL",
+        (library_id, f"{BACK_DIR}/", f"{BACK_DIR}0"),  # '0' comes right after '/'
+    )
+    return [(int(r[0]), original(str(r[1]))) for r in rows]
+
+
+def settle(conn: sqlite3.Connection, photo_id: int, folder: str) -> None:
+    """Give an unpaired photo its place, if that is free, before a scan pairs its folder."""
+    conn.execute(
+        "UPDATE photos SET folder = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM photos o "
+        "WHERE o.library_id = photos.library_id AND o.folder = ? AND o.key = photos.key)",
+        (folder, photo_id, folder),
+    )

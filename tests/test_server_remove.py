@@ -31,11 +31,14 @@ from culler.scan.scanner import add_library, scan_library
 from culler.server import routes_jobs, routes_remove
 from culler.server.guard import TOKEN_HEADER
 from culler.server.jobs import JobControl, JobKind
+from culler.server.routes_jobs import start_recovery
+from tests import held_library, test_server_jobs
 from tests import test_safety_plan as tsp
-from tests import test_server_jobs
 from tests.fixtures import assert_in_temp
 from tests.fixtures.images import fake_raw
+from tests.fixtures.library import Manifest
 from tests.fixtures.xmp import xmp_sidecar
+from tests.held_library import HeldLibrary
 from tests.server_client import client, make_ctx
 from tests.test_safety_holding import FakeTrash
 from tests.test_safety_move import (
@@ -56,6 +59,7 @@ from tests.test_server_jobs import ALL_KINDS, BUSY, REMOVAL_FAILED, Slow, _ended
 prepared = tsp.prepared
 lib = tsp.lib
 slow = test_server_jobs.slow
+small = held_library.small
 
 NOT_FOUND = "Culler can't find that."
 INVALID = "Culler didn't understand that request."
@@ -554,6 +558,112 @@ def test_an_update_drops_only_its_own_librarys_unused_plans(api: Remover, tmp_pa
     api.update()
     for old in (used, plan):  # kept, so that they can say what they are
         _refused(api.confirm(old, 1), 409, "refused", PLAN_USED)
+
+
+# A photo that leaves the Holding area can be joined with files that are there. A plan made
+# before that never showed them, so it goes too (R17).
+
+THREE = ("IMG.CR3", "IMG.jpg", "IMG.png")  # one stem, so three photos
+
+
+@pytest.fixture
+def small_api(small: HeldLibrary, synthetic_library: Manifest, tmp_path: Path) -> Iterator[Remover]:
+    """The removal API of the tiny library, with these three photos in it."""
+    small.write(*THREE)
+    small.scan()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(runner, "default_workers", lambda: 0)
+        remover = Remover(Lib(synthetic_library, small.cat, small.lib, small.root), tmp_path / "b")
+        yield remover
+        remover.ctx.jobs.shutdown()
+
+
+def _listed(plan: Any) -> list[str]:
+    return [file["rel_path"] for photo in plan["photos"] for file in photo["files"]]
+
+
+def _plan_for_the_raw(api: Remover, small: HeldLibrary) -> str:
+    plan = api.planned([small.photo("IMG.CR3")])
+    assert _listed(plan) == ["IMG.CR3"]
+    return str(plan["id"])
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_put_back_drops_the_plans_made_before_it(
+    small_api: Remover, small: HeldLibrary, tmp_path: Path, by_hand: bool
+) -> None:
+    raw, png = small.photo("IMG.CR3"), small.photo("IMG.png")
+    old = _plan_for_the_raw(small_api, small)
+    batch = small_api.hold([raw] if by_hand else [raw, png])
+    if by_hand:
+        small.take_away(tmp_path, "IMG.png")
+    result = small_api.result(small_api.put_back(batch, [raw]), "put_back")
+    assert result["restored"] == [raw]
+    assert small.photo("IMG.CR3") == small.photo("IMG.jpg")
+    disk = small.disk()
+    _refused(small_api.confirm(old, 1), 404, "plan_gone", PLAN_GONE)
+    assert small.disk() == disk
+    new = small_api.planned([raw])
+    assert _listed(new) == ["IMG.CR3", "IMG.jpg"]
+
+
+def test_recovery_at_start_drops_the_plans_made_before_it(
+    small_api: Remover, small: HeldLibrary
+) -> None:
+    raw, png = small.photo("IMG.CR3"), small.photo("IMG.png")
+    old = _plan_for_the_raw(small_api, small)
+    batch = small_api.hold([raw, png])
+    with small.cat.write() as conn:  # put back, and killed after the rename
+        conn.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (batch,))
+    small.back_by_hand(batch, "IMG.CR3")
+    start_recovery(small_api.ctx)
+    assert _ended(small_api.ctx.jobs).state == "done"
+    assert small.in_batch(batch) == [png]
+    disk = small.disk()
+    _refused(small_api.confirm(old, 1), 404, "plan_gone", PLAN_GONE)
+    assert small.disk() == disk
+
+
+def test_put_back_leaves_another_librarys_plans_and_used_ones(
+    small_api: Remover, small: HeldLibrary, tmp_path: Path
+) -> None:
+    (tmp_path / "Other").mkdir()
+    (tmp_path / "Other" / "a.jpg").write_bytes(b"a")
+    other = add_library(small.cat, tmp_path / "Other")
+    scan_library(small.cat, other)
+    photo = small.photo("IMG.png") + 1
+    plan = make_plan(small.cat, other, [photo])
+    assert plan.photo_count == 1
+    used = _plan_for_the_raw(small_api, small)
+    batch = small_api.result(small_api.confirm(used, 1), "move")["batch_id"]
+    small_api.result(small_api.put_back(batch), "put_back")
+    _refused(small_api.confirm(used, 1), 409, "refused", PLAN_USED)
+    assert small_api.confirm(plan.id, 1).status_code == 202
+    assert _ended(small_api.ctx.jobs).result == {
+        "batch_id": batch + 1,
+        "moved": [photo],
+        "skipped": [],
+    }
+
+
+def test_a_confirm_that_recovers_first_moves_only_what_its_plan_listed(
+    small_api: Remover, small: HeldLibrary
+) -> None:
+    batch = small_api.hold([small.photo("IMG.CR3"), small.photo("IMG.png")])
+    with small.cat.write() as conn:
+        conn.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (batch,))
+    small.back_by_hand(batch, "IMG.CR3")
+    small.write("other.jpg")
+    small.scan()
+    other = small.photo("other.jpg")
+    plan = small_api.planned([small.photo("IMG.jpg"), other])
+    listed = _listed(plan)
+    assert listed == ["IMG.jpg", "other.jpg"]
+    before = small.disk()
+    result = small_api.result(small_api.confirm(plan["id"], 2), "move")
+    left = {rel for rel in before if rel not in small.disk()}
+    assert other in result["moved"] and left <= set(listed)
+    assert "IMG.CR3" in small.disk()
 
 
 # --- Put them back -------------------------------------------------------------------------

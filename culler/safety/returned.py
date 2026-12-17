@@ -16,7 +16,7 @@ from typing import Protocol
 
 from culler.catalog import names
 from culler.catalog.db import Catalog
-from culler.paths import extended
+from culler.paths import extended, reachable
 from culler.safety.checks import safe_path
 
 
@@ -54,29 +54,34 @@ def in_place(
 
 
 def release(w: sqlite3.Connection, batch_id: int, photo_id: int, paths: Mapping[int, str]) -> None:
-    """The photo leaves the batch, under its own names. `paths`: where its files are, by id."""
+    """The photo leaves the batch, under its own names. `paths`: where its files are, by id.
+
+    It may be joined with files that are there, which no plan made until now has shown. So the
+    library's unused plans go, as they do in an update (R17).
+    """
     w.execute(
         "UPDATE photos SET held_batch_id = NULL WHERE id = ? AND held_batch_id = ?",
         (photo_id, batch_id),
+    )
+    w.execute(
+        "DELETE FROM removal_plans WHERE used_at IS NULL "
+        "AND library_id = (SELECT library_id FROM photos WHERE id = ?)",
+        (photo_id,),
     )
     names.take_back(w, photo_id, paths)
 
 
 def pair(catalog: Catalog, root: Path, photo_ids: Iterable[int], *, keep_rows: bool) -> None:
     """Pair the released photos with what is in their place by now, as a scan would. If this is
-    cut short, the next scan of a folder that changed does it. `keep_rows`: see `pair_again`."""
-    for photo_id in photo_ids:
-        if not names.needs_pairing(catalog.conn, photo_id):
-            continue
-        mine = [
-            str(r[0])
-            for r in catalog.conn.execute(
-                "SELECT rel_path FROM files WHERE photo_id = ? AND state = 'present'", (photo_id,)
-            )
-        ]
-        there = _on_disk(root, names.neighbours(catalog.conn, photo_id), mine)
+    cut short, or the drive goes away, the next update does it. `keep_rows`: see `pair_again`."""
+    for stem in names.stems_of(catalog.conn, photo_ids):
+        mine, others = names.files_of(catalog.conn, stem)
+        there, same = _on_disk(root, others, mine)
+        # A file that isn't found is gone only if the drive is there.
+        if len(there) < len(others) and not (reachable(root) and (_stats(root, mine) or not mine)):
+            return
         with catalog.write() as w:
-            names.pair_again(w, photo_id, there, keep_row=keep_rows)
+            names.pair_again(w, stem, there, same, keep_rows=keep_rows)
 
 
 def _lstat(root: Path, rel_path: str) -> os.stat_result | None:
@@ -102,27 +107,44 @@ def _unchanged(root: Path, f: _Journalled) -> bool:
     )
 
 
-def _on_disk(root: Path, rel_paths: Iterable[str], mine: Iterable[str]) -> set[str]:
-    """Which of these files are on the disk. One of `mine` that answers to another spelling of
-    its name isn't one of them. If Culler can't look, the file is there."""
-    own: list[os.stat_result] = []
-    for rel in mine:
-        try:
-            st = _lstat(root, rel)
-        except OSError:
-            continue
-        if st is not None:
-            own.append(st)
+def _on_disk(
+    root: Path, rel_paths: Iterable[str], mine: Iterable[str]
+) -> tuple[set[str], dict[str, str]]:
+    """Which of these files are on the disk. If Culler can't look, the file is there. One of
+    `mine` that answers to another spelling of its name isn't counted, but listed: the other
+    name, and its own."""
     there: set[str] = set()
+    same: dict[str, str] = {}
+    own: dict[str, os.stat_result] | None = None
     for rel in rel_paths:
         try:
             st = _lstat(root, rel)
         except OSError:
             there.add(rel)
             continue
-        if st is not None and not any(
-            os.path.samestat(st, o) and (st.st_size, st.st_mtime_ns) == (o.st_size, o.st_mtime_ns)
-            for o in own
-        ):
+        if st is None:
+            continue
+        if own is None:
+            own = _stats(root, mine)
+        for name, o in own.items():
+            if os.path.samestat(st, o) and (st.st_size, st.st_mtime_ns) == (
+                o.st_size,
+                o.st_mtime_ns,
+            ):
+                same[rel] = name
+                break
+        else:
             there.add(rel)
-    return there
+    return there, same
+
+
+def _stats(root: Path, rel_paths: Iterable[str]) -> dict[str, os.stat_result]:
+    out: dict[str, os.stat_result] = {}
+    for rel in rel_paths:
+        try:
+            st = _lstat(root, rel)
+        except OSError:
+            continue
+        if st is not None:
+            out[rel] = st
+    return out
