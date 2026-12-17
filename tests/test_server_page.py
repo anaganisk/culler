@@ -18,7 +18,7 @@ from culler.catalog.db import Catalog
 from culler.catalog.preferences import Theme
 from culler.server.app import create_app
 from culler.server.page import WebFiles, render_page
-from tests.server_client import TOKEN, client, make_ctx
+from tests.server_client import RUN, TOKEN, client, make_ctx
 from tests.test_server_guard import _assert_error, _assert_safe_headers, asyncio_call
 
 REPO: Final = Path(__file__).parent.parent
@@ -192,14 +192,21 @@ def test_page_loads_when_the_preferences_cannot_be_read(
     assert record.exc_info is not None
 
 
-def test_token_is_escaped() -> None:
-    page = render_page(WEB, "\"'><script>&", "dark")
+def test_token_and_run_id_are_escaped() -> None:
+    page = render_page(WEB, "\"'><script>&", "\"'<b>", "dark")
     meta = '<meta name="culler-token" content="&quot;&#x27;&gt;&lt;script&gt;&amp;">'
     assert meta in page
+    assert '<meta name="culler-run" content="&quot;&#x27;&lt;b&gt;">' in page
+
+
+def test_the_page_has_the_run_id_of_the_api(catalog: Catalog) -> None:
+    http = client(make_ctx(catalog))
+    meta = f'<meta name="culler-run" content="{http.get("/api/job").json()["run"]}">'
+    assert meta in http.get("/").text
 
 
 def test_nothing_is_left_to_fill_in() -> None:
-    page = render_page(WEB, TOKEN, "system")
+    page = render_page(WEB, TOKEN, RUN, "system")
     assert page.count(TOKEN) == 1
     assert "{" not in page
 

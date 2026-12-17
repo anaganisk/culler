@@ -9,9 +9,8 @@ function openName() {
 
 /** To the screen with this name. If it is open already, it is shown again. */
 export function go(name) {
-  const address = `#/${name}`;
-  if (location.hash === address) window.dispatchEvent(new HashChangeEvent("hashchange"));
-  else location.hash = address;
+  if (name === openName()) window.dispatchEvent(new HashChangeEvent("hashchange"));
+  else location.hash = `#/${name}`;
 }
 
 /**

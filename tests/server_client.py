@@ -17,6 +17,7 @@ from tests.fixtures import assert_in_temp
 PORT = 4680
 BASE_URL = f"http://127.0.0.1:{PORT}"
 TOKEN = "test-token-for-this-launch"
+RUN = "test-run"
 
 
 def _no_real_trash(path: str) -> None:
@@ -26,7 +27,9 @@ def _no_real_trash(path: str) -> None:
 def make_ctx(catalog: Catalog, trash: Callable[[str], None] = _no_real_trash) -> ServerContext:
     """A server context over a temp catalog. The Trash is never the real one."""
     assert_in_temp(catalog.path)
-    return ServerContext(catalog=catalog, token=TOKEN, port=PORT, jobs=JobRunner(), trash=trash)
+    return ServerContext(
+        catalog=catalog, token=TOKEN, run=RUN, port=PORT, jobs=JobRunner(), trash=trash
+    )
 
 
 def client(ctx: ServerContext, app: FastAPI | None = None) -> TestClient:

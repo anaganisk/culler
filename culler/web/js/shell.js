@@ -3,7 +3,7 @@
 import { put } from "./api.js";
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
-import { toastError } from "./ui.js";
+import { markBusy, toastError } from "./ui.js";
 
 /** The screens by their address, `#/name`, in the order of the top bar. */
 export const SCREENS = new Map([
@@ -81,6 +81,7 @@ export function setScreen(...cards) {
   const focused = document.activeElement;
   const wasInside = grid.contains(focused);
   grid.replaceChildren(...cards);
+  markBusy();
   if (wasInside) focusAgain(focused);
 }
 

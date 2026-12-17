@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Browser, Page, Request, Route, expect
+from playwright.sync_api import Browser, Locator, Page, Request, Route, expect
 
 from culler.server import errors, folders, guard, jobs, routes_jobs, routes_remove
 from tests.browser.conftest import new_tab, running_culler
@@ -61,6 +61,17 @@ def _until(page: Page, true: Callable[[], bool]) -> None:
         _round_trip(page)
 
 
+def _pass_time(page: Page, true: Callable[[], bool]) -> None:
+    """Time goes by until it happens. After a request that failed, the test can't know when the
+    page has heard of that and set its timer, so one jump ahead could come too early."""
+
+    def happened() -> bool:
+        page.clock.run_for(100)
+        return true()
+
+    _until(page, happened)
+
+
 def _stop_the_clock(page: Page, screen: str = "home") -> None:
     """Time in the page moves only when a test says so."""
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -97,7 +108,7 @@ def test_only_changes_carry_the_token(page: Page, problems: list[str]) -> None:
     token = page.locator('meta[name="culler-token"]').get_attribute("content")
     sent: list[Request] = []
     page.on("request", lambda request: sent.append(request))
-    assert _call(page, "get", "/api/job") == {"job": None}
+    assert _call(page, "get", "/api/job")["job"] is None
     assert _call(page, "put", "/api/preferences", {"theme": "system"}) == {"theme": "system"}
     mark = {"photo_ids": [1], "mark": "keep"}
     assert _call(page, "post", "/api/photos/mark", mark) == _error(
@@ -112,6 +123,29 @@ def test_only_changes_carry_the_token(page: Page, problems: list[str]) -> None:
     ]
     assert [r.all_headers().get("x-culler-token") for r in sent] == [None, token, token, token]
     _only_failed_requests(problems)
+
+
+def test_every_request_stays_at_its_address(page: Page, problems: list[str]) -> None:
+    """The CSP is the other lock: it stops a request to another address too, so the two tests
+    below pass with either of them."""
+    _open(page)
+    options = page.evaluate("""async () => {
+      const api = await import("/app/js/api.js");
+      const real = window.fetch;
+      const seen = [];
+      window.fetch = (path, options) => {
+        seen.push([path, options?.mode, options?.redirect]);
+        return real(path, options);
+      };
+      await api.get("/api/job");
+      await api.put("/api/preferences", { theme: "system" });
+      await api.post("/api/piles/1/keep-pick", {}).catch(() => {});
+      await api.isRunning();
+      return seen;
+    }""")
+    paths = ["/api/job", "/api/preferences", "/api/piles/1/keep-pick", "/api/status"]
+    assert options == [[path, "same-origin", "error"] for path in paths]
+    _only_failed_requests(problems)  # the pile that isn't there
 
 
 @pytest.mark.parametrize("address", ["http://127.0.0.1:1/api/job", "//127.0.0.1:1/api/job"])
@@ -198,6 +232,43 @@ def test_no_answer_to_one_request(page: Page, problems: list[str]) -> None:
     _only_failed_requests(problems)
 
 
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_short_interruption(page: Page, problems: list[str], failures: int) -> None:
+    """One look more, a second later, before the page goes."""
+    _stop_the_clock(page)
+    asked = _refuse_everything(page, failures)
+    page.evaluate("""async () => {
+      const { get } = await import("/app/js/api.js");
+      get("/api/libraries").catch((error) => { window.code = error.code; });
+    }""")
+    _until(page, lambda: len(asked) >= 2)
+    _round_trip(page)
+    if failures == 2:
+        assert asked == ["GET libraries", "GET status"]
+        page.clock.run_for(900)
+        _round_trip(page)
+        assert len(asked) == 2
+    _pass_time(page, lambda: page.evaluate("window.code") is not None)
+    assert page.evaluate("window.code") == "no_answer"
+    expect(_notice(page)).to_have_count(0)
+    assert asked == ["GET libraries", *["GET status"] * failures]
+    _only_failed_requests(problems)
+
+
+def test_one_look_for_all_that_fail_together(page: Page, problems: list[str]) -> None:
+    _stop_the_clock(page)
+    asked = _refuse_everything(page)
+    page.evaluate("""async () => {
+      const { get } = await import("/app/js/api.js");
+      window.codes = [];
+      for (let i = 0; i < 3; i += 1) get("/api/job").catch((e) => { window.codes.push(e.code); });
+    }""")
+    _pass_time(page, lambda: page.evaluate("window.codes.length") == 3)
+    assert page.evaluate("window.codes") == ["gone"] * 3
+    assert sorted(asked) == ["GET job"] * 3 + ["GET status"] * 2
+    _only_failed_requests(problems)
+
+
 # --- The two notices ---------------------------------------------------------------------
 
 DIALOG_AND_TOAST: Final = """async () => {
@@ -207,18 +278,37 @@ DIALOG_AND_TOAST: Final = """async () => {
 }"""
 
 
-def _refuse_everything(page: Page) -> list[str]:
-    """Culler looks quit. Returns the requests since then, as they come."""
+def _refuse_everything(page: Page, times: int | None = None) -> list[str]:
+    """Culler looks quit, for good or for so many requests. Returns the requests since then,
+    as they come."""
     asked: list[str] = []
 
     def refuse(route: Route) -> None:
         name = route.request.url.rpartition("/")[2]
         if name != "preferences":  # that is `_round_trip`
             asked.append(f"{route.request.method} {name}")
-        route.abort("connectionrefused")
+        if times is not None and len(asked) > times:
+            route.continue_()
+        else:
+            route.abort("connectionrefused")
 
     page.route("**/*", refuse)
     return asked
+
+
+LOSE: Final = """async ([method, ...args]) => {
+  const api = await import("/app/js/api.js");
+  api[method](...args).catch(({ status, code, message }) => {
+    window.ended = [status, code, message];
+  });
+}"""
+
+
+def _lose(page: Page, asked: list[str], *args: object) -> None:
+    """A request that nobody answers. The clock must stand still."""
+    page.evaluate(LOSE, list(args))
+    _pass_time(page, lambda: _notice(page).count() == 1)
+    assert page.evaluate("window.ended") == [0, "gone", GONE]
 
 
 def test_a_notice_replaces_everything(page: Page, problems: list[str]) -> None:
@@ -226,13 +316,13 @@ def test_a_notice_replaces_everything(page: Page, problems: list[str]) -> None:
     page.evaluate(DIALOG_AND_TOAST)
     expect(page.get_by_role("dialog")).to_be_visible()
     asked = _refuse_everything(page)
-    assert _call(page, "post", "/api/photos/mark", {}) == _error(0, "gone", GONE)
+    _lose(page, asked, "post", "/api/photos/mark", {})
     _says(page, GONE)
     expect(page.get_by_role("button")).to_have_count(0)  # reloading now would only fail
     # Nothing that was under way brings anything back, or asks Culler for more.
-    assert asked == ["POST mark", "GET status"]
+    assert asked == ["POST mark", "GET status", "GET status"]
     assert _call(page, "get", "/api/job")["code"] == "gone"
-    assert asked == ["POST mark", "GET status"]
+    assert asked == ["POST mark", "GET status", "GET status"]
     page.evaluate(DIALOG_AND_TOAST)
     page.evaluate("async () => (await import('/app/js/live.js')).announce('Kept 1')")
     page.evaluate("async () => (await import('/app/js/router.js')).go('home')")
@@ -245,15 +335,14 @@ def test_a_notice_replaces_everything(page: Page, problems: list[str]) -> None:
 def test_the_gone_notice_notices_culler_is_back(page: Page, problems: list[str]) -> None:
     _stop_the_clock(page)
     asked = _refuse_everything(page)
-    _call(page, "get", "/api/job")
+    _lose(page, asked, "get", "/api/job")
     _says(page, GONE)
     asked.clear()
     for times in (1, 2, 3):
-        page.clock.run_for(2900)
+        page.clock.run_for(2500)
         _round_trip(page)
-        assert len(asked) == times - 1  # no more than once every three seconds
-        with page.expect_event("requestfailed"):
-            page.clock.run_for(100)
+        assert len(asked) == times - 1  # no more than once every three seconds or so
+        _pass_time(page, lambda times=times: len(asked) == times)  # type: ignore[misc]
     assert asked == ["GET status"] * 3
     _hide(page, True)
     page.clock.run_for(9000)
@@ -261,8 +350,7 @@ def test_the_gone_notice_notices_culler_is_back(page: Page, problems: list[str])
     assert len(asked) == 3  # nobody is looking
     _hide(page, False)
     page.unroute("**/*")
-    page.clock.run_for(3000)
-    expect(_notice(page).get_by_role("button", name="Reload")).to_be_visible()
+    _pass_time(page, lambda: page.get_by_role("button", name="Reload").count() == 1)
     _says(page, BACK)
     sent: list[str] = []
     page.on("request", lambda request: sent.append(request.url.rpartition("/")[2]))
@@ -273,16 +361,17 @@ def test_the_gone_notice_notices_culler_is_back(page: Page, problems: list[str])
 
 
 def test_a_tab_from_an_earlier_run(chromium: Browser, tmp_path: Path, problems: list[str]) -> None:
-    """A real Culler that is stopped and started again: one tab notices that it is gone, and
-    one only asks when the new one runs."""
+    """A real Culler that is stopped and started again: one tab notices that it is gone,
+    one saves something when the new one runs, and one only follows the job."""
     port = _free_port()
     address = f"http://127.0.0.1:{port}"
     with (
         new_tab(chromium, address, problems) as quit_tab,
         new_tab(chromium, address, problems) as old_tab,
+        new_tab(chromium, address, problems) as watching_tab,
     ):
         with running_culler(tmp_path, port):
-            for tab in (quit_tab, old_tab):
+            for tab in (quit_tab, old_tab, watching_tab):
                 _open(tab, "copies")
                 tab.evaluate(DIALOG_AND_TOAST)
                 tab.keyboard.press("Escape")
@@ -290,9 +379,12 @@ def test_a_tab_from_an_earlier_run(chromium: Browser, tmp_path: Path, problems: 
         expect(_notice(quit_tab)).to_be_visible()
         _says(quit_tab, GONE)
         with running_culler(tmp_path, port):
-            # Reading still works in the old tab; a change is refused.
-            assert _call(old_tab, "get", "/api/job") == {"job": None}
-            expect(_notice(old_tab)).to_have_count(0)
+            # The jobs of the new run are none of this page's business.
+            watching_tab.evaluate(WATCH, "a")
+            expect(_notice(watching_tab)).to_be_visible()
+            _says(watching_tab, guard.OLD_PAGE)
+            assert _seen(watching_tab) == []
+            assert _call(watching_tab, "get", "/api/job") == _error(403, "old_page", guard.OLD_PAGE)
             old_tab.get_by_role("button", name="Dark theme").click()
             expect(_notice(old_tab)).to_be_visible()
             _says(old_tab, guard.OLD_PAGE)
@@ -468,9 +560,52 @@ def test_a_slow_answer_is_waited_for(page: Page) -> None:
     server.asks_no_more()
     _hide(page, True)
     _hide(page, False)
-    server.asks_no_more()
+    page.clock.run_for(4900)
+    _round_trip(page)
+    assert server.asked == 1
     server.answer(_job(done=1))
     assert _seen(page) == ["running 1"]
+
+
+def test_a_poll_is_given_up_after_ten_seconds(page: Page, problems: list[str]) -> None:
+    """That is a failed poll like any other. Culler isn't gone: something took the request, so
+    there is no need to look."""
+    looks: list[Route] = []
+    page.route("**/api/status", lambda route: looks.append(route))
+    server = _Jobs(page)
+    _stop_the_clock(page)
+    page.evaluate(WATCH, "a")
+    _until(page, lambda: len(server.waiting) == 1)
+    with page.expect_event("requestfailed"):
+        page.clock.run_for(10_000)
+    server.waiting.clear()
+    _round_trip(page)
+    expect(_notice(page)).to_have_count(0)
+    page.clock.run_for(500)
+    server.answer(_job(done=1))
+    assert _seen(page) == ["running 1"]
+    assert looks == []
+    assert problems == []
+
+
+def test_only_looking_has_a_time_limit(page: Page) -> None:
+    """A change is never given up: Culler may be at it, and it would look as if it wasn't."""
+    marks = _Marks(page)
+    held: list[Route] = []
+    page.route("**/api/status", lambda route: held.append(route))
+    _stop_the_clock(page)
+    page.evaluate("""async () => {
+      const { isRunning, post } = await import("/app/js/api.js");
+      window.ends = {};
+      isRunning().then((answer) => { window.ends.look = answer; });
+      post("/api/photos/mark", {}).then((answer) => { window.ends.change = answer; });
+    }""")
+    _until(page, lambda: len(marks.waiting) == len(held) == 1)
+    page.clock.run_for(60_000)
+    _round_trip(page)
+    assert page.evaluate("window.ends") == {"look": False}
+    marks.waiting.pop().fulfill(json={"changed": 1})
+    _until(page, lambda: page.evaluate("window.ends.change") == {"changed": 1})
 
 
 def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
@@ -481,8 +616,6 @@ def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
     page.clock.run_for(500)
     server.answer(_job(done=1))
     page.clock.run_for(500)
-    server.answer(status=500)
-    page.clock.run_for(500)
     _until(page, lambda: len(server.waiting) == 1)
     server.waiting.pop().abort()  # Culler itself still answers
     _round_trip(page)
@@ -492,15 +625,40 @@ def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
     _only_failed_requests(problems)
 
 
+def test_after_many_failures_it_asks_less_often(page: Page, problems: list[str]) -> None:
+    server = _Jobs(page)
+    _stop_the_clock(page)
+    page.evaluate(WATCH, "a")
+    server.answer(_job(done=1))
+    page.clock.run_for(500)
+    for wait in (500, 1000, 2000, 4000, 8000, 8000):
+        server.answer(status=500)
+        page.clock.run_for(wait - 1)
+        _round_trip(page)
+        assert server.waiting == [], wait
+        page.clock.run_for(1)
+    server.answer(_job(done=2))
+    page.clock.run_for(500)  # as before
+    server.answer(status=500)
+    page.clock.run_for(500)
+    server.answer(status=500)
+    _hide(page, True)
+    _hide(page, False)  # somebody looks: at once
+    server.answer(_job("done", done=3))
+    assert _seen(page) == ["running 1", "running 2", "done 3"]
+    _only_failed_requests(problems)
+
+
 def test_watching_ends_when_culler_is_gone(page: Page, problems: list[str]) -> None:
     _stop_the_clock(page)
     page.evaluate("async () => { await import('/app/js/job.js'); }")
     asked = _refuse_everything(page)
     page.evaluate(WATCH, "a")
+    _pass_time(page, lambda: _notice(page).count() == 1)
     _says(page, GONE)
     page.clock.run_for(2000)
     _round_trip(page)
-    assert asked == ["GET job", "GET status"]
+    assert asked == ["GET job", "GET status", "GET status"]
     assert _seen(page) == []
     _only_failed_requests(problems)
 
@@ -558,6 +716,21 @@ def test_starting_and_stopping_a_job(page: Page, problems: list[str]) -> None:
 
 
 # --- Addresses ---------------------------------------------------------------------------
+
+
+def test_home_at_the_bare_address_is_already_open(page: Page) -> None:
+    page.goto("/")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Home")
+    found = page.evaluate("""async () => {
+      const { go, onRoute } = await import("/app/js/router.js");
+      const shown = [];
+      onRoute((name) => { shown.push(name); });
+      const before = history.length;
+      go("home");
+      await new Promise((done) => { setTimeout(done, 50); });
+      return [shown, history.length - before, location.hash];
+    }""")
+    assert found == [["home", "home"], 0, ""]
 
 
 def test_addresses(page: Page) -> None:
@@ -639,8 +812,269 @@ def test_two_quick_clicks_send_one_request(page: Page, how: str) -> None:
     expect(keep).to_be_enabled()
     expect(keep).to_be_focused()
     expect(page.locator(".toast")).to_have_text("Kept 2042")
-    keep.click()
+    page.keyboard.press("Enter")
     _until(page, lambda: len(marks.waiting) == 1)  # and again, when the first is through
+
+
+def _instant_marks(page: Page) -> list[str]:
+    """Every mark is answered at once. Returns them, as they come."""
+    marks: list[str] = []
+
+    def answer(route: Route) -> None:
+        marks.append(route.request.method)
+        route.fulfill(json={"changed": 1})
+
+    page.route("**/api/photos/mark", answer)
+    return marks
+
+
+def _clicks(page: Page, at: Locator, times: int, *, counted: bool, gap: int = 120) -> None:
+    """Quick clicks with the gap a hand leaves. `counted`: the browser says which click of a
+    double click each one is, as with a mouse. A touch screen may not."""
+    box = at.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    for i in range(times):
+        if i:
+            page.wait_for_timeout(gap)
+        count = i + 1 if counted else 1
+        page.mouse.down(click_count=count)
+        page.mouse.up(click_count=count)
+
+
+@pytest.mark.parametrize("counted", [True, False])
+@pytest.mark.parametrize("times", [2, 3])
+def test_a_double_click_is_one_press(page: Page, times: int, counted: bool) -> None:
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "toast")
+    keep = page.get_by_role("button", name="Keep")
+    _clicks(page, keep, times, counted=counted)
+    _round_trip(page)
+    assert len(marks) == 1
+    page.get_by_role("button", name="Other").click()  # another button, straight away
+    _until(page, lambda: len(marks) == 2)
+    page.wait_for_timeout(600)
+    _clicks(page, keep, 1, counted=True)  # later: a press of its own
+    _until(page, lambda: len(marks) == 3)
+
+
+def test_a_slow_double_click_is_one_press_too(page: Page) -> None:
+    """How slow one may be is a setting of the computer. The browser's count knows it."""
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "toast")
+    _clicks(page, page.get_by_role("button", name="Keep"), 2, counted=True, gap=600)
+    _round_trip(page)
+    assert len(marks) == 1
+
+
+def test_a_double_click_never_confirms_what_it_opened(page: Page) -> None:
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "")
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const { setScreen } = await import("/app/js/shell.js");
+      setScreen(el("button", { type: "button", id: "ask", onclick: window.ask }, "Ask"));
+      window.ask();
+      const { x, y } = document.querySelector("dialog .btn").getBoundingClientRect();
+      (await import("/app/js/ui.js")).closeDialog();
+      const { style } = document.getElementById("ask");
+      Object.assign(style, { position: "fixed", left: `${x}px`, top: `${y}px` });
+    }""")
+    _clicks(page, page.get_by_role("button", name="Ask"), 2, counted=True)
+    expect(page.get_by_role("dialog")).to_be_visible()
+    _round_trip(page)
+    assert marks == []
+    page.wait_for_timeout(600)
+    page.get_by_role("button", name="Yes").click()
+    _until(page, lambda: len(marks) == 1)
+
+
+def _hold(page: Page, key: str) -> None:
+    for _ in range(12):
+        page.keyboard.down(key)
+        page.wait_for_timeout(15)
+    page.keyboard.up(key)
+    _round_trip(page)
+
+
+@pytest.mark.parametrize("key", ["Enter", "Space", "NumpadEnter"])
+def test_a_held_key_is_one_press(page: Page, key: str) -> None:
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "toast")
+    page.get_by_role("button", name="Keep").focus()
+    _hold(page, key)
+    assert len(marks) == 1
+    for _ in range(2):
+        expect(page.get_by_role("button", name="Keep")).to_be_enabled()  # the one before is through
+        page.keyboard.press(key)
+        _round_trip(page)
+    _until(page, lambda: len(marks) == 3)
+
+
+@pytest.mark.parametrize("key", ["Enter", "Space"])
+@pytest.mark.parametrize("opens", ["at once", "late"])
+def test_a_held_key_never_confirms_a_dialog(page: Page, key: str, opens: str) -> None:
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "")
+    page.evaluate(
+        """async (opens) => {
+          const { el } = await import("/app/js/dom.js");
+          const { setScreen } = await import("/app/js/shell.js");
+          const button = el("button", { type: "button" }, "Ask");
+          if (opens === "at once") button.onclick = window.ask;
+          // While the key is down, whatever opened it.
+          else button.onkeydown = ({ repeat }) => { if (!repeat) setTimeout(window.ask, 50); };
+          setScreen(button);
+          button.focus();
+        }""",
+        opens,
+    )
+    _hold(page, key)
+    expect(page.get_by_role("dialog", name="Sure?")).to_be_visible()
+    assert marks == []
+    page.keyboard.press(key)  # a press of its own
+    _until(page, lambda: len(marks) == 1)
+    _round_trip(page)
+    assert len(marks) == 1
+
+
+def test_a_held_key_still_works_in_a_text_field(page: Page) -> None:
+    _open(page)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const { setScreen } = await import("/app/js/shell.js");
+      setScreen(el("input", { id: "name", "aria-label": "Name" }));
+      document.getElementById("name").focus();
+    }""")
+    _hold(page, "Space")
+    assert page.evaluate("document.getElementById('name').value") == " " * 12
+
+
+@pytest.mark.parametrize("by", ["setScreen", "the screen itself"])
+def test_a_button_drawn_again_stays_busy(page: Page, by: str) -> None:
+    marks = _Marks(page)
+    _open(page)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const { post } = await import("/app/js/api.js");
+      const { setScreen } = await import("/app/js/shell.js");
+      const { oneAtATime } = await import("/app/js/ui.js");
+      const keep = oneAtATime(() => post("/api/photos/mark", {}));
+      window.draw = (by) => {
+        const button = (id, onclick) => el("button", { id, type: "button", onclick }, id);
+        const buttons = [button("Keep", oneAtATime(() => post("/api/photos/mark", {}))),
+                         button("Other", keep)];
+        if (by === "setScreen") setScreen(...buttons);
+        else document.querySelector("main").replaceChildren(...buttons);
+      };
+      window.draw("setScreen");
+    }""")
+    keep = page.get_by_role("button", name="Keep")
+    other = page.get_by_role("button", name="Other")
+    keep.press("Enter")
+    _until(page, lambda: len(marks.waiting) == 1)
+    page.evaluate("(by) => window.draw(by)", by)
+    if by == "setScreen":
+        expect(keep).to_be_disabled()
+        expect(keep).to_be_focused()
+    expect(other).to_be_enabled()
+    keep.focus()
+    page.keyboard.press("Enter")
+    page.evaluate("document.getElementById('Keep').click()")
+    _round_trip(page)
+    assert len(marks.waiting) == 1
+    marks.waiting.pop().fulfill(json={})
+    expect(keep).to_be_enabled()
+    page.keyboard.press("Enter")
+    _until(page, lambda: len(marks.waiting) == 1)
+
+
+# A dialog whose action sends a mark, says so, and closes it, as a screen would write it.
+FIRST: Final = """async () => {
+  const { post } = await import("/app/js/api.js");
+  const { closeDialog, openDialog, toast } = await import("/app/js/ui.js");
+  window.second = () => openDialog({ title: "Second", body: "", actions: [{ label: "OK" }] });
+  openDialog({ title: "First", body: "", actions: [
+    { label: "Cancel" },
+    { label: "Yes", onClick: async () => {
+      await post("/api/photos/mark", {});
+      toast("Kept 2042");
+      closeDialog();
+    } },
+  ] });
+}"""
+
+
+@pytest.mark.parametrize("focus", ["Yes", "page"])
+def test_a_dialog_at_work_stays_open(page: Page, problems: list[str], focus: str) -> None:
+    marks = _Marks(page)
+    _open(page)
+    page.evaluate(FIRST)
+    dialog = page.get_by_role("dialog", name="First")
+    cancel = dialog.get_by_role("button", name="Cancel")
+    dialog.get_by_role("button", name="Yes").press("Enter")
+    _until(page, lambda: len(marks.waiting) == 1)
+    expect(cancel).to_be_disabled()
+    cancel.click(force=True)
+    if focus == "page":
+        page.evaluate("document.activeElement.blur()")
+    for _ in range(3):  # Chromium closes a dialog at the second Escape, whatever the page says
+        page.keyboard.press("Escape")
+    page.evaluate("document.querySelector('dialog').requestClose()")  # what Back is on a phone
+    _round_trip(page)
+    expect(dialog).to_be_visible()
+    marks.waiting.pop().fulfill(status=500, json={})
+    expect(cancel).to_be_enabled()
+    expect(dialog).to_be_visible()  # it failed, and now it can be closed
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    _only_failed_requests(problems)
+
+
+def test_an_action_closes_only_its_own_dialog(page: Page) -> None:
+    marks = _Marks(page)
+    _open(page)
+    page.evaluate(FIRST)
+    first = page.get_by_role("dialog", name="First")
+    second = page.get_by_role("dialog", name="Second")
+    first.get_by_role("button", name="Yes").click()
+    _until(page, lambda: len(marks.waiting) == 1)
+    page.evaluate("window.second()")  # waits for its turn
+    expect(first).to_be_visible()
+    expect(second).to_have_count(0)
+    marks.waiting.pop().fulfill(json={})
+    expect(second).to_be_visible()
+    _round_trip(page)
+    expect(first).to_have_count(0)
+    expect(second).to_be_visible()
+    second.get_by_role("button", name="OK").press("Enter")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_a_new_address_waits_for_a_dialog_at_work(
+    page: Page, problems: list[str], status: int
+) -> None:
+    marks = _Marks(page)
+    _open(page)
+    page.evaluate(FIRST)
+    dialog = page.get_by_role("dialog", name="First")
+    dialog.get_by_role("button", name="Yes").click()
+    _until(page, lambda: len(marks.waiting) == 1)
+    page.evaluate("location.hash = '#/copies'")
+    heading = page.get_by_role("heading", level=1, include_hidden=True)
+    expect(heading).to_have_text("Copies")
+    expect(dialog).to_be_visible()
+    marks.waiting.pop().fulfill(status=status, json={})
+    expect(dialog).to_have_count(0)  # it belongs to the screen before
+    expect(page.locator(".toast")).to_have_text("Kept 2042" if status == 200 else errors.UNEXPECTED)
+    if status != 200:
+        _only_failed_requests(problems)
 
 
 def test_the_button_comes_back_after_an_error(page: Page, problems: list[str]) -> None:
@@ -656,7 +1090,7 @@ def test_the_button_comes_back_after_an_error(page: Page, problems: list[str]) -
     expect(keep).to_be_enabled()
     _only_failed_requests(problems)
     # A mistake in our own code isn't hidden, but the button comes back too.
-    keep.click()
+    keep.press("Enter")
     _until(page, lambda: len(marks.waiting) == 1)
     marks.waiting.pop().fulfill(json={})
     expect(keep).to_be_enabled()
@@ -709,12 +1143,11 @@ def test_screenshots_of_the_notices(page: Page, problems: list[str]) -> None:
     shoot(page, "old-page-focus")
     page.reload()
     expect(page.get_by_role("navigation")).to_be_visible()
-    _refuse_everything(page)
-    _call(page, "get", "/api/job")
+    _lose(page, _refuse_everything(page), "get", "/api/job")
     _says(page, GONE)
     shoot(page, "gone")
     page.unroute("**/*")
-    page.clock.run_for(3000)
+    _pass_time(page, lambda: page.get_by_role("button", name="Reload").count() == 1)
     _says(page, BACK)
     shoot(page, "back")
     _only_failed_requests(problems)

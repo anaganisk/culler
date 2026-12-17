@@ -1,9 +1,16 @@
 // Every request to Culler, and the only place that sends the launch token.
 
-const token = document.querySelector('meta[name="culler-token"]').content;
+const meta = (name) => document.querySelector(`meta[name="${name}"]`).content;
+const token = meta("culler-token");
+const run = meta("culler-run"); // which run of Culler this page is from
+
+/** ms: how long to wait for an answer that comes at once, unless something is wrong. */
+export const LIMIT = 10_000;
+const LOOK_AGAIN = 1000; // ms
 
 const GONE = "Culler isn't running. Start it again, then reload this page.";
 const NO_ANSWER = "Culler didn't answer. Try again.";
+const OLD_PAGE = "This page is from an earlier run of Culler. Reload it."; // as the server says it
 const UNEXPECTED = "Something went wrong in Culler. Try again."; // as the server says it
 
 /** Why a request came to nothing. `message` is for the user. Without an answer, `status` is 0. */
@@ -36,33 +43,58 @@ function lose(error) {
   return error;
 }
 
-/** These resolve to the answer's JSON, or throw an ApiError. */
-export const get = (path) => ask("GET", path);
-export const post = (path, body) => ask("POST", path, body);
-export const put = (path, body) => ask("PUT", path, body);
+/**
+ * These resolve to the answer's JSON, or throw an ApiError. With a `limit` in ms, reading gives
+ * up after that. A change has none: Culler may still be at it when the page gives up.
+ */
+export const get = (path, limit) => ask("GET", path, { limit });
+export const post = (path, body) => ask("POST", path, { body });
+export const put = (path, body) => ask("PUT", path, { body });
 
-async function ask(method, path, body) {
+async function ask(method, path, { body, limit }) {
   if (lost) throw lost;
-  const headers = method === "GET" ? {} : { "X-Culler-Token": token };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const request = { method, headers, body: JSON.stringify(body) };
   let response;
   let text;
   try {
-    // Never to another address, so that the token stays here.
-    response = await fetch(path, { ...request, mode: "same-origin", redirect: "error" });
-    text = await response.text(); // always: unread, an answer keeps its connection open
-  } catch {
-    // Look again before the whole page goes: the computer may just have changed networks.
-    if (await isRunning()) throw new ApiError(0, "no_answer", NO_ANSWER);
+    ({ response, text } = await send(method, path, { body, limit }));
+  } catch (error) {
+    // Look before the whole page goes: the computer may just have changed networks. Something
+    // that took the request and is slow isn't gone either.
+    const isThere = error.name === "AbortError" || (await isStillRunning());
+    if (isThere) throw new ApiError(0, "no_answer", NO_ANSWER);
     throw lose(new ApiError(0, "gone", GONE));
   }
   const answer = parse(text);
+  // Only the answers that tell of the running job name the run.
+  if (answer?.run !== undefined && answer.run !== run) {
+    throw lose(new ApiError(403, "old_page", OLD_PAGE));
+  }
   if (response.ok && answer !== undefined) return answer;
   const { code, message } = answer?.error ?? {};
   if (!code || !message) throw new ApiError(response.status, "unexpected", UNEXPECTED);
   const error = new ApiError(response.status, code, message);
   throw code === "old_page" ? lose(error) : error;
+}
+
+/** The answer and all of its text: unread, an answer keeps its connection open. */
+async function send(method, path, { body, limit } = {}) {
+  const headers = method === "GET" ? {} : { "X-Culler-Token": token };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const controller = new AbortController();
+  const timer = limit && setTimeout(() => controller.abort(), limit);
+  try {
+    const response = await fetch(path, {
+      method,
+      headers,
+      body: JSON.stringify(body),
+      mode: "same-origin", // with `redirect`: never to another address, so the token stays here
+      redirect: "error",
+      signal: controller.signal,
+    });
+    return { response, text: await response.text() };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function parse(text) {
@@ -76,10 +108,25 @@ function parse(text) {
 /** Whether a Culler answers at this address, this run or another. */
 export async function isRunning() {
   try {
-    const response = await fetch("/api/status");
-    await response.text();
+    const { response } = await send("GET", "/api/status", { limit: LIMIT });
     return response.ok;
   } catch {
     return false;
   }
+}
+
+let looking = null;
+
+/** The same, with a second look a moment later. One for all requests that fail together. */
+function isStillRunning() {
+  looking ??= (async () => {
+    if (await isRunning()) return true;
+    await new Promise((done) => {
+      setTimeout(done, LOOK_AGAIN);
+    });
+    return isRunning();
+  })().finally(() => {
+    looking = null;
+  });
+  return looking;
 }

@@ -22,6 +22,7 @@ _TYPES: Final[Mapping[str, str]] = {
 # What `render_page` fills in, as index.html has it.
 _HTML: Final = '<html lang="en">'
 _TOKEN: Final = "{token}"
+_RUN: Final = "{run}"
 
 
 class WebFiles:
@@ -44,10 +45,12 @@ class WebFiles:
         return _TYPES[PurePosixPath(path).suffix]
 
 
-def render_page(root: Path, token: str, theme: Theme) -> str:
-    """index.html with the launch token, and the chosen theme so that it never flashes. With
-    `system` there is no theme attribute, and tokens.css follows the computer."""
+def render_page(root: Path, token: str, run: str, theme: Theme) -> str:
+    """index.html with the launch token, the id of this run, and the chosen theme so that it
+    never flashes. With `system` there is no theme attribute, and tokens.css follows the
+    computer."""
     page = (root / "index.html").read_text(encoding="utf-8")
     if theme != "system":
         page = page.replace(_HTML, f'<html lang="en" data-theme="{theme}">', 1)
+    page = page.replace(_RUN, html.escape(run), 1)
     return page.replace(_TOKEN, html.escape(token), 1)

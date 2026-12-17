@@ -134,8 +134,8 @@ def router(ctx: ServerContext) -> APIRouter:
         return ctx.jobs.start("update", library_id, work, stoppable=True)
 
     @api.get("/job")
-    def job() -> dict[str, JobStatus | None]:
-        return {"job": ctx.jobs.current()}
+    def job() -> dict[str, str | JobStatus | None]:
+        return {"run": ctx.run, "job": ctx.jobs.current()}
 
     @api.post("/job/{job_id}/stop")
     def stop(job_id: Id) -> JobStatus:

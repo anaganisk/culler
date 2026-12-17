@@ -1,17 +1,21 @@
 // The running job. However many screens watch it, one timer asks for it.
 
-import { get, pageIsLost, post } from "./api.js";
+import { get, LIMIT, pageIsLost, post } from "./api.js";
 
 const EVERY = 500; // ms, while a job runs and the tab is visible; otherwise it isn't asked for
+const AT_MOST = 8000; // ms, between tries while they keep failing
 
 const watchers = new Set(); // {onChange, seen}
 let timer = 0;
 let asking = false;
 let askAgain = false;
+let failures = 0; // in a row
 
 /**
  * Calls `onChange` with the job, now and each time it changes: the running one, else the last
  * one that ended, or null if there was none yet. Returns a function that stops that.
+ * A screen isn't told when asking fails: it keeps what it has, and hears the next answer. The
+ * tries go on, further apart each time. If Culler is gone, the full-page notice comes.
  */
 export function watchJob(onChange) {
   const watcher = { onChange, seen: undefined };
@@ -49,16 +53,23 @@ async function ask() {
   const audience = [...watchers]; // whoever joins later gets an answer that isn't older
   let goOn = true; // after a failure too
   try {
-    const { job } = await get("/api/job");
+    const { job } = await get("/api/job", LIMIT);
     goOn = job !== null && ["running", "stopping"].includes(job.state);
+    failures = 0;
     audience.forEach((watcher) => tell(watcher, job));
   } catch {
     if (pageIsLost()) return; // the notice is all there is now
+    failures += 1;
   } finally {
     asking = false;
   }
   if (askAgain) ask();
-  else if (goOn) timer = setTimeout(ask, EVERY);
+  else if (goOn) timer = setTimeout(ask, pause());
+}
+
+/** 500 ms, also after the first failure; then twice as long after each one more. */
+function pause() {
+  return Math.min(EVERY * 2 ** Math.max(failures - 1, 0), AT_MOST);
 }
 
 function tell(watcher, job) {

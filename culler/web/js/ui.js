@@ -31,36 +31,67 @@ export function toastError(error, text = error.message) {
   toast(text);
 }
 
+const atWork = new Set(); // the ids of the buttons whose action runs, or those without one
+
 /**
  * An `onclick` for a button whose `action` takes a while: clicks do nothing until it is
  * through, however it ends. What was refused and not caught by `action` shows as a toast.
- * The button is marked with aria-disabled, because a `disabled` one would lose the focus.
+ * If the screen may be drawn again meanwhile, give the button an `id`: the new one with that
+ * id is busy too. The button is marked with aria-disabled, because a `disabled` one would
+ * lose the focus. (That a double click or a held key is one press is up to press.js.)
  */
 export function oneAtATime(action) {
   return async ({ currentTarget: button }) => {
-    if (button.ariaDisabled === "true") return;
+    const key = button.id || button;
+    if (atWork.has(key) || button.ariaDisabled === "true") return;
+    atWork.add(key);
     button.ariaDisabled = "true";
     try {
       await action();
     } catch (error) {
       toastError(error);
     } finally {
+      atWork.delete(key);
       button.ariaDisabled = null;
+      const drawnAgain = button.id && document.getElementById(button.id);
+      if (drawnAgain) drawnAgain.ariaDisabled = null;
     }
   };
 }
 
+/** Marks the buttons that were drawn again while their action runs. `setScreen` does this. */
+export function markBusy() {
+  for (const key of atWork) {
+    const button = typeof key === "string" && document.getElementById(key);
+    if (button) button.ariaDisabled = "true";
+  }
+}
+
 let openedDialog = null; // {dialog, opener}
+let dialogAtWork = false; // one of its actions runs
+let nextDialog = null; // waits until that is through
+let addressChanged = false; // meanwhile
 
 /**
  * Opens a dialog, in place of one that is open. The browser keeps the focus in it, closes it
  * with Escape and then gives the focus back. A new address closes it too.
  * `body` is text or an element; if it is long, it scrolls between the title and the buttons.
  * Each of `actions` is {label, kind, onClick}: `kind` is "primary", "set-aside" or nothing, and
- * a button without `onClick` closes the dialog. `onClick` may take a while, see `oneAtATime`.
+ * a button without `onClick` closes the dialog.
+ *
+ * `onClick` may take a while. Until it is through, nothing in the dialog's row of buttons works,
+ * the user can't close it, a new address closes it only afterwards, and another dialog waits
+ * for its turn. So `closeDialog` in an `onClick` always closes that dialog, never a later one.
+ *
+ * The press that opened a dialog never confirms it too, however long the key is held and
+ * wherever a double click lands: see press.js.
  */
 export function openDialog({ title, body, actions }) {
   if (pageIsLost()) return;
+  if (dialogAtWork) {
+    nextDialog = { title, body, actions };
+    return;
+  }
   closeDialog();
   const heading = el("h2", { id: "dialog-title" }, title);
   const content = el(
@@ -77,6 +108,9 @@ export function openDialog({ title, body, actions }) {
     liveRegion(),
   );
   dialog.addEventListener("close", afterClosing); // Escape
+  dialog.addEventListener("cancel", (event) => {
+    if (dialogAtWork) event.preventDefault();
+  });
   openedDialog = { dialog, opener: document.activeElement };
   document.body.append(dialog);
   dialog.showModal();
@@ -90,6 +124,7 @@ export function openDialog({ title, body, actions }) {
   }
 }
 
+/** Closes the dialog that is open. Not for code that has nothing to do with it. */
 export function closeDialog() {
   openedDialog?.dialog.close();
   afterClosing();
@@ -104,9 +139,42 @@ function afterClosing() {
   if (!opener.isConnected) focusAgain(opener); // otherwise the browser has done it
 }
 
-window.addEventListener("hashchange", closeDialog);
+window.addEventListener("hashchange", () => {
+  if (dialogAtWork) addressChanged = true;
+  else closeDialog();
+});
+
+// Browsers let a second Escape close a dialog even if its "cancel" event was prevented. The
+// focus may be on the page itself, so this can't listen on the dialog.
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key === "Escape" && dialogAtWork && openedDialog) event.preventDefault();
+  },
+  true,
+);
 
 function dialogButton({ label, kind, onClick = closeDialog }) {
   const look = kind ? `btn btn-${kind}` : "btn";
-  return el("button", { class: look, type: "button", onclick: oneAtATime(onClick) }, label);
+  const onclick = oneAtATime(() => runInDialog(onClick));
+  return el("button", { class: look, type: "button", onclick }, label);
+}
+
+async function runInDialog(onClick) {
+  const buttons = openedDialog.dialog.querySelectorAll(".dialog-actions button");
+  const disable = (value) => buttons.forEach((button) => (button.ariaDisabled = value));
+  disable("true");
+  dialogAtWork = true;
+  try {
+    await onClick();
+  } finally {
+    disable(null);
+    dialogAtWork = false;
+    const next = nextDialog;
+    const isOld = addressChanged; // what it asks, and what comes after, is from another screen
+    nextDialog = null;
+    addressChanged = false;
+    if (isOld) closeDialog();
+    else if (next) openDialog(next);
+  }
 }

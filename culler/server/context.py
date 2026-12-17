@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -18,3 +19,5 @@ class ServerContext:
     jobs: JobRunner  # whoever makes it shuts it down before closing the catalog
     trash: Callable[[str], None] | None = None  # None: the system Trash
     previews: PreviewQueue = field(default_factory=PreviewQueue)
+    # Tells the page which run of Culler answers. No secret, and unrelated to the token.
+    run: str = field(default_factory=lambda: secrets.token_hex(8))

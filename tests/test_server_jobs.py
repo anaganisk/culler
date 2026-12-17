@@ -613,7 +613,7 @@ def test_update_scans_analyses_and_groups(
     library_id = add_library(catalog, library)
     ctx = make_ctx(catalog)
     with client(ctx) as c:
-        assert c.get("/api/job").json() == {"job": None}
+        assert c.get("/api/job").json()["job"] is None
         answer = c.post(f"/api/libraries/{library_id}/update")
         assert answer.status_code == 202
         job = answer.json()

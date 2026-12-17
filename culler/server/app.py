@@ -63,7 +63,7 @@ def create_app(ctx: ServerContext) -> FastAPI:
         except sqlite3.Error:  # the page can still say what is wrong
             log.exception("can't read the preferences")
             theme = preferences.Preferences.theme
-        return render_page(WEB, ctx.token, theme)
+        return render_page(WEB, ctx.token, ctx.run, theme)
 
     @app.get("/app/{path:path}")
     def web_file(path: str) -> Response:

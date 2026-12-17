@@ -45,7 +45,7 @@ from culler.server.jobs import JobControl
 from tests import test_safety_plan as tsp
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest
-from tests.server_client import client, make_ctx
+from tests.server_client import RUN, client, make_ctx
 from tests.test_safety_move import symlink_or_skip
 from tests.test_safety_plan import Lib
 from tests.test_safety_read_only import snapshot
@@ -213,7 +213,8 @@ def test_async_routes_are_found() -> None:
 def test_status(catalog: Catalog) -> None:
     ctx = make_ctx(catalog)
     http = client(ctx)
-    assert http.get("/api/status").json() == {"version": __version__, "job": None}
+    assert http.get("/api/status").json() == {"version": __version__, "run": RUN, "job": None}
+    assert http.get("/api/job").json() == {"run": RUN, "job": None}
     ctx.jobs.start("update", 1, lambda control: {}, stoppable=False)
     ctx.jobs.shutdown()
     status = http.get("/api/status").json()

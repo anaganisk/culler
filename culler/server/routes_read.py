@@ -105,7 +105,7 @@ def router(ctx: ServerContext) -> APIRouter:
 
     @api.get("/status")
     def status() -> Json:
-        return {"version": __version__, "job": ctx.jobs.current()}
+        return {"version": __version__, "run": ctx.run, "job": ctx.jobs.current()}
 
     @api.get("/libraries")
     def libraries() -> Json:

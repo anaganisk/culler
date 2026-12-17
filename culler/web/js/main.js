@@ -3,6 +3,7 @@
 import { onLost } from "./api.js";
 import { el } from "./dom.js";
 import { showNotice } from "./notice.js";
+import "./press.js";
 import { onRoute } from "./router.js";
 import { renderShell, SCREENS, setActive, setScreen } from "./shell.js";
 

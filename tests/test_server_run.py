@@ -324,11 +324,15 @@ def test_serve_frees_the_port_when_the_catalog_will_not_open(
         pass
 
 
-def test_each_launch_has_its_own_token(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_each_launch_has_its_own_token_and_run_id(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tokens: list[str] = []
+    runs: list[str] = []
 
     def stop_here(ctx: ServerContext) -> None:
         tokens.append(ctx.token)
+        runs.append(ctx.run)
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(run, "create_app", stop_here)
@@ -338,6 +342,10 @@ def test_each_launch_has_its_own_token(home: Path, monkeypatch: pytest.MonkeyPat
         assert not instance.is_held(home)  # whatever goes wrong, the catalog is closed
     assert tokens[0] != tokens[1]
     assert min(len(t) for t in tokens) >= 43  # 32 random bytes
+    assert runs[0] != runs[1]
+    assert min(len(r) for r in runs) >= 16
+    # The run id is no secret, so it must say nothing about the token.
+    assert not any(r in t or t in r for r in runs for t in tokens)
 
 
 # --- A real `culler` ------------------------------------------------------------------
@@ -844,7 +852,7 @@ def test_a_killed_move_is_made_whole_at_the_next_start(removal: Removal, files: 
 def test_a_start_with_nothing_to_recover_has_no_job(removal: Removal) -> None:
     port = _free_port()
     with _running(removal.home, port):
-        assert _api(port, "/api/job") == {"job": None}
+        assert _api(port, "/api/job")["job"] is None
 
 
 def _cut_short(removal: Removal, files: int) -> None:
