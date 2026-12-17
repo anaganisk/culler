@@ -8,8 +8,318 @@
   font-display: swap;
 }
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* The browser's own parts, such as scroll bars, in the page's theme. */
+:root {
+  color-scheme: light dark;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 body {
+  margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: var(--font);
+  font: 400 var(--fs-body)/var(--lh-body) var(--font);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word; /* long file names */
+}
+
+h1,
+h2,
+p,
+dl,
+dd {
+  margin: 0;
+}
+
+h1 {
+  margin-bottom: var(--gap-4);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+}
+
+h2 {
+  font-size: var(--fs-card);
+  font-weight: var(--fw-card);
+  line-height: var(--lh-card);
+}
+
+p {
+  color: var(--ink-2);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Top bar */
+
+.top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-10) var(--gap-22);
+  padding: var(--pad-bar);
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-8);
+  font-size: var(--fs-logo);
+  font-weight: var(--fw-logo);
+}
+
+.logo-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  background: var(--ink);
+  box-shadow: inset -5px -5px 0 var(--sun);
+}
+
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-4);
+}
+
+.nav-pill {
+  padding: var(--pad-nav);
+  border-radius: var(--r-pill);
+  color: var(--ink-2);
+  font-weight: var(--fw-nav);
+  text-decoration: none;
+}
+
+.nav-pill[aria-current] {
+  background: var(--ink);
+  color: var(--card);
+  font-weight: var(--fw-nav-active);
+}
+
+.nav-count {
+  opacity: 0.7;
+}
+
+.top-bar-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-10) var(--gap-22);
+  margin-left: auto;
+}
+
+.hints {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+.hints b {
+  color: var(--ink);
+}
+
+/* Grid */
+
+.grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, auto);
+  gap: var(--gap);
+  padding: var(--pad-page);
+}
+
+.card {
+  padding: var(--pad-card);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+
+.card h2 {
+  margin-bottom: var(--gap-6);
+}
+
+.span-1 { grid-column: span 1; }
+.span-2 { grid-column: span 2; }
+.span-3 { grid-column: span 3; }
+.span-4 { grid-column: span 4; }
+.span-5 { grid-column: span 5; }
+.span-6 { grid-column: span 6; }
+.span-7 { grid-column: span 7; }
+.span-8 { grid-column: span 8; }
+.span-9 { grid-column: span 9; }
+.span-10 { grid-column: span 10; }
+.span-11 { grid-column: span 11; }
+.span-12 { grid-column: span 12; }
+
+/* The big card beside a right column of three. */
+@media (min-width: 1280px) {
+  .rows-3 { grid-row: span 3; }
+}
+
+/* The big card takes the full width, the right column becomes a row of three, and the bottom
+   row wraps two by two. */
+@media (max-width: 1279.98px) {
+  .grid > .card { grid-column: span 12; }
+  .grid > .span-5 { grid-column: span 4; }
+  .grid > :is(.span-1, .span-2, .span-3, .span-4, .span-6) { grid-column: span 6; }
+}
+
+@media (max-width: 899.98px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .grid > .card { grid-column: auto; }
+}
+
+/* Buttons */
+
+.btn {
+  padding: var(--pad-button);
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--fs-button);
+  font-weight: var(--fw-button);
+  line-height: inherit;
+}
+
+.btn-primary {
+  width: 100%;
+  padding: var(--pad-button-primary);
+  background: var(--keep);
+  border: 0;
+  color: var(--keep-ink);
+  font-size: var(--fs-button-primary);
+  font-weight: var(--fw-button-primary);
+}
+
+.btn-set-aside {
+  color: var(--set-aside);
+}
+
+.btn-small {
+  padding: var(--pad-button-small);
+  font-size: var(--fs-meta);
+}
+
+/* Inside cards */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+}
+
+.stat-list {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--gap-2) var(--gap-10);
+  font-size: var(--fs-meta);
+}
+
+.stat-list dt {
+  color: var(--ink-2);
+}
+
+.stat-list dd {
+  font-weight: 700;
+}
+
+.reassure {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-align: center;
+}
+
+/* Floating things: the only ones with a shadow */
+
+.dialog {
+  width: calc(100% - 2 * var(--gap-22));
+  max-width: var(--w-dialog);
+  padding: var(--pad-card);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-float);
+  color: var(--ink);
+}
+
+.dialog h2 {
+  margin-bottom: var(--gap-6);
+  font-size: var(--fs-dialog);
+  font-weight: var(--fw-dialog);
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--gap-10);
+  margin-top: var(--gap-22);
+}
+
+.dialog-actions .btn-primary {
+  width: auto;
+}
+
+.toast {
+  position: fixed;
+  bottom: var(--gap-22);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--gap-22));
+  padding: var(--pad-button);
+  background: var(--ink);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-float);
+  color: var(--card);
+  pointer-events: none; /* never in the way of a button */
+}
+
+/* Read out by a screen reader, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

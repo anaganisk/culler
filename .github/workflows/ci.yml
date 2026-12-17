@@ -37,6 +37,23 @@ jobs:
       - name: "Benchmarks (Phase 1: 20k-file rescan < 5 s)"
         run: uv run pytest -m slow -s
 
+  browser:
+    name: browser / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run pytest -m browser
+
   raw-samples:
     name: real RAW samples / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

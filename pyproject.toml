@@ -27,6 +27,7 @@ dev = [
     "httpx2>=2.0.0",  # Starlette's TestClient
     "mypy>=2.4.1",
     "pillow-heif>=1.9.0",
+    "playwright>=1.66.0",  # the browser tests
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
@@ -56,9 +57,10 @@ select = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow and not raw_samples"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow and not raw_samples and not browser"]
 markers = [
     "slow: long benchmarks, not run in default CI",
+    "browser: the page in a real browser (run `playwright install chromium` first)",
     "raw_samples: real RAW files from raw.pixls.us (run scripts/fetch_raw_samples.py first)",
 ]
 

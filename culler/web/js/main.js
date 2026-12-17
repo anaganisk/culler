@@ -1,5 +1,22 @@
-// Starts the app. Text reaches the page only through textContent, never as HTML.
+// Starts the app.
 
-const heading = document.createElement("h1");
-heading.textContent = "Culler";
-document.getElementById("app").append(heading);
+import { el } from "./dom.js";
+import { renderShell, SCREENS, setActive, setScreen } from "./shell.js";
+
+function showScreen() {
+  const asked = location.hash.replace("#/", "");
+  const name = SCREENS.has(asked) ? asked : "home";
+  setActive(name);
+  setScreen(
+    el(
+      "section",
+      { class: "card span-12" },
+      el("h1", {}, SCREENS.get(name)),
+      el("p", {}, "Coming soon"),
+    ),
+  );
+}
+
+renderShell(document.getElementById("app"));
+window.addEventListener("hashchange", showScreen);
+showScreen();
