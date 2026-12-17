@@ -8,25 +8,33 @@ from __future__ import annotations
 import errno
 import os
 import shutil
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
 
+from culler.analyze import runner
 from culler.catalog import browse
+from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
-from culler.safety.checks import Reasons
+from culler.safety.checks import HOLDING_DIR, Reasons
 from culler.safety.holding import NOT_IN_BATCH, empty_batch
 from culler.safety.move import holding_root
-from culler.safety.plan import PLAN_TTL_S, PlanError
+from culler.safety.plan import PLAN_TTL_S, PlanError, make_plan
 from culler.scan.scanner import add_library, scan_library
+from culler.server import routes_jobs, routes_remove
 from culler.server.guard import TOKEN_HEADER
 from culler.server.jobs import JobKind
 from tests import test_safety_plan as tsp
 from tests import test_server_jobs
 from tests.fixtures import assert_in_temp
+from tests.fixtures.images import fake_raw
+from tests.fixtures.xmp import xmp_sidecar
 from tests.server_client import client, make_ctx
 from tests.test_safety_holding import FakeTrash
 from tests.test_safety_move import (
@@ -36,12 +44,13 @@ from tests.test_safety_move import (
     file_snapshot,
     files_of,
     held_in,
+    patch_rename,
     plan_used,
     three,
 )
 from tests.test_safety_plan import Lib, sidecar_photo
 from tests.test_safety_read_only import snapshot
-from tests.test_server_jobs import BUSY, REMOVAL_KINDS, Slow, _ended
+from tests.test_server_jobs import ALL_KINDS, BUSY, REMOVAL_FAILED, Slow, _ended
 
 prepared = tsp.prepared
 lib = tsp.lib
@@ -50,6 +59,9 @@ slow = test_server_jobs.slow
 NOT_FOUND = "Culler can't find that."
 INVALID = "Culler didn't understand that request."
 TYPE_EMPTY = 'Type "empty" to confirm.'
+PLAN_GONE = "This plan is out of date. Make a new one."
+PLAN_USED = "This plan was already used."
+NOTHING_TO_MOVE = "There's nothing to move."
 
 Files = dict[str, tuple[int, int, bytes]]  # path -> size, modified time, hash
 
@@ -61,8 +73,28 @@ class Remover:
         assert_in_temp(lib.root)
         self.lib = lib
         self.trash = FakeTrash(bin)
-        self.ctx = make_ctx(lib.cat, self.trash)
+        self._launch()
+
+    def _launch(self) -> None:
+        self.ctx = make_ctx(self.lib.cat, self.trash)
         self.http = client(self.ctx)
+
+    def quit(self) -> None:
+        self.ctx.jobs.shutdown()
+        self.lib.cat.close()
+
+    def restart(self) -> None:
+        """Quit Culler and start it again on the same catalog."""
+        self.quit()
+        self.lib.cat = Catalog(self.lib.cat.path)
+        self._launch()
+
+    def update(self, library: int | None = None) -> None:
+        assert_in_temp(self.lib.root)
+        response = self.http.post(f"/api/libraries/{library or self.lib.lib}/update")
+        assert response.status_code == 202, response.text
+        ended = _ended(self.ctx.jobs)
+        assert (ended.kind, ended.state, ended.error) == ("update", "done", None)
 
     def plan(self, ids: object) -> Any:
         assert_in_temp(self.lib.root)
@@ -126,8 +158,12 @@ class Remover:
 
 
 @pytest.fixture
-def api(lib: Lib, tmp_path: Path) -> Remover:
-    return Remover(lib, tmp_path / "bin")
+def api(lib: Lib, tmp_path: Path) -> Iterator[Remover]:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(runner, "default_workers", lambda: 0)  # no worker processes
+        remover = Remover(lib, tmp_path / "bin")
+        yield remover
+        remover.quit()
 
 
 def _refused(response: Any, status: int, code: str, message: str) -> None:
@@ -203,9 +239,21 @@ def test_null_plans_every_photo_set_aside_and_an_empty_list_none(api: Remover) -
     before = snapshot(api.lib.root)
     plan = api.planned([])
     assert (plan["photo_count"], plan["photos"], plan["blocked"]) == (0, [], [])
-    result = api.result(api.confirm(plan["id"], 0), "move")
-    assert result == {"batch_id": None, "moved": [], "skipped": []}
+    _refused(api.confirm(plan["id"], 0), 409, "refused", NOTHING_TO_MOVE)
+    assert api.ctx.jobs.current() is None
     assert snapshot(api.lib.root) == before
+
+
+def test_confirming_nothing_leaves_an_interrupted_batch(
+    api: Remover, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finishing an earlier move would move photos that nobody asked for."""
+    batch, *_ = _interrupted(api.lib, monkeypatch)
+    before = snapshot(api.lib.root)
+    _refused(api.confirm(api.planned([])["id"], 0), 409, "refused", NOTHING_TO_MOVE)
+    assert api.ctx.jobs.current() is None
+    assert snapshot(api.lib.root) == before
+    assert batch_state(api.lib, batch) == "moving"
 
 
 # --- Confirm -------------------------------------------------------------------------------
@@ -236,6 +284,33 @@ def test_a_wrong_count_moves_nothing_and_the_plan_still_works(api: Remover) -> N
     assert len(api.result(api.confirm(plan["id"], 3), "move")["moved"]) == 3
 
 
+def test_confirming_twice_keeps_the_first_result(
+    api: Remover, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = three(api.lib)
+    plan = api.planned(ids)["id"]
+    first = api.job(api.confirm(plan, 3), "move")
+    for count in (3, 2):
+        _refused(api.confirm(plan, count), 409, "refused", PLAN_USED)
+    assert api.http.get("/api/job").json()["job"] == first
+
+    # Two clicks so close that the first job runs and ends while the second is on its way.
+    api.result(api.put_back(first["result"]["batch_id"]), "put_back")
+    plan = api.planned(ids)["id"]
+    real, jobs = api.ctx.jobs.start, api.ctx.jobs
+    firsts: list[Any] = []
+
+    def start(*args: Any, **options: Any) -> Any:
+        monkeypatch.setattr(jobs, "start", real)
+        firsts.append(api.job(api.confirm(plan, 3), "move"))
+        return real(*args, **options)
+
+    monkeypatch.setattr(jobs, "start", start)
+    _refused(api.confirm(plan, 3), 409, "refused", PLAN_USED)
+    assert firsts[0]["state"] == "done"
+    assert api.http.get("/api/job").json()["job"] == firsts[0]
+
+
 def test_a_used_plan_and_an_expired_plan_move_nothing(api: Remover) -> None:
     lib = api.lib
     pair, spaces, other = three(lib)
@@ -249,7 +324,7 @@ def test_a_used_plan_and_an_expired_plan_move_nothing(api: Remover) -> None:
             (PLAN_TTL_S + 1, old["id"]),
         )
     before = snapshot(lib.root)
-    assert api.failure(api.confirm(used["id"], 1), "move") == "This plan was already used."
+    _refused(api.confirm(used["id"], 1), 409, "refused", PLAN_USED)
     expired = "This plan has expired. Make a new one."
     assert api.failure(api.confirm(old["id"], 2), "move") == expired
     assert snapshot(lib.root) == before
@@ -273,16 +348,22 @@ def test_a_photo_that_changed_since_the_plan_is_skipped(api: Remover) -> None:
     assert api.files() == {r: f for r, f in before.items() if r not in gone}
 
 
+def _second_library(lib: Lib, root: Path) -> tuple[int, int]:
+    """Another library in the same catalog, with one photo. Returns both ids."""
+    assert_in_temp(root)
+    (root / "a").mkdir(parents=True)
+    shutil.copy2(lib.path(SPACES), root / "a" / "theirs.jpg")
+    other = add_library(lib.cat, root)
+    scan_library(lib.cat, other)
+    rows = lib.cat.conn.execute("SELECT id FROM photos WHERE library_id = ?", (other,))
+    [[photo]] = rows.fetchall()
+    return other, int(photo)
+
+
 def test_a_plan_never_moves_another_librarys_photos(api: Remover, tmp_path: Path) -> None:
     mine = api.lib
     root = tmp_path / "Other"
-    assert_in_temp(root)
-    (root / "a").mkdir(parents=True)
-    shutil.copy2(mine.path(SPACES), root / "a" / "theirs.jpg")
-    other = add_library(mine.cat, root)
-    scan_library(mine.cat, other)
-    theirs = mine.cat.conn.execute("SELECT id FROM photos WHERE library_id = ?", (other,))
-    [[photo]] = theirs.fetchall()
+    _, photo = _second_library(mine, root)
     set_flag(mine.cat, [photo], SET_ASIDE)
     before = snapshot(root)
 
@@ -295,6 +376,169 @@ def test_a_plan_never_moves_another_librarys_photos(api: Remover, tmp_path: Path
     result = api.result(api.confirm(plan["id"], 1), "move")
     assert (result["moved"], result["skipped"]) == ([mine.photo_of(SPACES)], blocked)
     assert snapshot(root) == before
+
+
+def test_a_move_cut_short_can_be_put_back(api: Remover, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second photo fails partway, and so does undoing it. The first is in the Holding
+    area, the second is half there. Put them back makes both whole."""
+    lib = api.lib
+    first, second = sorted(three(lib)[:2])
+    rels = files_of(lib, second)
+    assert len(rels) > 1
+    before = api.files()
+    plan = api.planned([first, second])["id"]
+
+    def broken(src: Path) -> BaseException | None:
+        undoing = HOLDING_DIR in src.parts and src.name == _name(rels[0])
+        stuck = undoing or src == lib.path(rels[1])
+        return OSError(errno.EIO, os.strerror(errno.EIO)) if stuck else None
+
+    patch_rename(monkeypatch, broken)
+    assert api.failure(api.confirm(plan, 2), "move") == REMOVAL_FAILED
+    monkeypatch.undo()
+    assert not lib.path(rels[0]).exists() and lib.path(rels[1]).exists()
+
+    here = f"/api/libraries/{lib.lib}"
+    [row] = api.http.get(f"{here}/holding").json()["batches"]
+    assert (row["state"], row["photo_count"]) == ("moving", 1)
+    batch = row["id"]
+    [photo] = api.http.get(f"/api/batches/{batch}/photos").json()["photos"]
+    assert photo["id"] == first
+    [notice] = api.http.get(f"{here}/notices").json()["notices"]
+    assert (notice["kind"], notice["photo_ids"]) == ("waiting", [second])
+
+    result = api.result(api.put_back(batch), "put_back")
+    assert result == {"restored": [first], "not_restored": []}
+    assert api.files() == before
+    assert api.held_files(batch) == {}
+    assert api.http.get(f"{here}/holding").json() == {"batches": []}
+    assert api.http.get(f"{here}/notices").json()["notices"] == []
+
+
+# --- A plan shows everything it moves ------------------------------------------------------
+
+
+def _raw_and_sidecar_appear(lib: Lib) -> None:
+    """Beside the photo of the plan, as when a card is copied in two goes."""
+    photo = lib.path(SPACES)
+    photo.with_suffix(".CR3").write_bytes(fake_raw("cr3", seed=4321))
+    photo.with_suffix(".xmp").write_text(xmp_sidecar(rating=3), encoding="utf-8")
+
+
+def _edited(lib: Lib) -> None:
+    photo = lib.path(SPACES)
+    photo.write_bytes(photo.read_bytes() + b"edited")
+
+
+@pytest.mark.parametrize("restart", ["never", "before the update", "after the update"])
+@pytest.mark.parametrize("change", [_raw_and_sidecar_appear, _edited])
+def test_an_update_drops_the_plan(
+    api: Remover, change: Callable[[Lib], None], restart: str
+) -> None:
+    """Confirming reads the files from the catalog, where they may not be the ones shown."""
+    photo = api.lib.photo_of(SPACES)
+    plan = api.planned([photo])
+    assert plan["file_count"] == 1
+    change(api.lib)
+    before = snapshot(api.lib.root)
+    if restart == "before the update":
+        api.restart()
+    api.update()
+    if restart == "after the update":
+        api.restart()
+    last = api.ctx.jobs.current()
+    for count in (1, 2):
+        _refused(api.confirm(plan["id"], count), 404, "plan_gone", PLAN_GONE)
+    assert api.ctx.jobs.current() == last  # no job
+    assert snapshot(api.lib.root) == before
+    rows = api.lib.cat.conn.execute("SELECT count(*) FROM removal_plan_photos")
+    assert rows.fetchone()[0] == 0
+
+    again = api.planned([photo])  # a new one shows what is there now, and moves just that
+    shown = {f["rel_path"]: f["size"] for f in again["photos"][0]["files"]}
+    assert shown == {r: api.lib.path(r).stat().st_size for r in files_of(api.lib, photo)}
+    assert again["file_count"] == (3 if change is _raw_and_sidecar_appear else 1)
+    batch = api.result(api.confirm(again["id"], 1), "move")["batch_id"]
+    assert set(api.held_files(batch)) == set(shown)
+
+
+def test_a_plan_outlives_a_restart_without_an_update(api: Remover) -> None:
+    """What turned up since isn't in the plan, so it stays where it is."""
+    photo = api.lib.photo_of(SPACES)
+    plan = api.planned([photo])
+    _raw_and_sidecar_appear(api.lib)
+    before = api.files()
+    api.restart()
+    assert api.result(api.confirm(plan["id"], 1), "move")["moved"] == [photo]
+    assert api.files() == {r: f for r, f in before.items() if r != SPACES}
+
+
+@pytest.mark.parametrize("ends", ["stopped", "failed"])
+def test_an_update_that_doesnt_finish_drops_the_plan_first(
+    api: Remover, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    plan = api.planned([api.lib.photo_of(SPACES)])["id"]
+    entered, leave = threading.Event(), threading.Event()
+    real, left = scan_library, []
+
+    def scan(catalog: Catalog, library_id: int) -> Any:
+        left.append(catalog.conn.execute("SELECT count(*) FROM removal_plans").fetchone()[0])
+        entered.set()
+        assert leave.wait(30)
+        if ends == "failed":
+            raise OSError("the drive is gone")
+        return real(catalog, library_id)
+
+    monkeypatch.setattr(routes_jobs, "scan_library", scan)
+    job = api.http.post(f"/api/libraries/{api.lib.lib}/update").json()
+    assert entered.wait(30)
+    if ends == "stopped":
+        assert api.http.post(f"/api/job/{job['id']}/stop").status_code == 200
+    leave.set()
+    assert _ended(api.ctx.jobs).state == ends
+    assert left == [0]  # gone before the scan read anything
+    _refused(api.confirm(plan, 1), 404, "plan_gone", PLAN_GONE)
+
+
+def test_an_update_waits_for_a_plan_being_made_then_drops_it(
+    api: Remover, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, leave = threading.Event(), threading.Event()
+    real = make_plan
+
+    def slowly(*args: Any) -> Any:
+        entered.set()
+        assert leave.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(routes_remove, "make_plan", slowly)
+    with ThreadPoolExecutor(2) as pool:
+        planning = pool.submit(api.plan, [api.lib.photo_of(SPACES)])
+        assert entered.wait(30)
+        updating = pool.submit(api.update)
+        try:
+            with pytest.raises(FutureTimeout):
+                updating.result(timeout=0.2)
+            assert api.ctx.jobs.current() is None
+        finally:
+            leave.set()
+        plan = planning.result(timeout=30).json()
+        updating.result(timeout=60)
+    assert plan["photo_count"] == 1
+    _refused(api.confirm(plan["id"], 1), 404, "plan_gone", PLAN_GONE)
+
+
+def test_an_update_drops_only_its_own_librarys_unused_plans(api: Remover, tmp_path: Path) -> None:
+    pair, spaces, _ = three(api.lib)
+    other, _ = _second_library(api.lib, tmp_path / "Other")
+    used = api.planned([pair])["id"]
+    api.result(api.confirm(used, 1), "move")
+    plan = api.planned([spaces])["id"]
+    api.update(other)
+    assert api.result(api.confirm(plan, 1), "move")["moved"] == [spaces]
+    api.update()
+    for old in (used, plan):  # kept, so that they can say what they are
+        _refused(api.confirm(old, 1), 409, "refused", PLAN_USED)
 
 
 # --- Put them back -------------------------------------------------------------------------
@@ -520,8 +764,8 @@ def test_unknown_libraries_plans_and_batches(api: Remover) -> None:
     for library in (99, 2**63 - 1):
         response = api.http.post(f"/api/libraries/{library}/plan", json={"photo_ids": None})
         _refused(response, 404, "not_found", NOT_FOUND)
+    _refused(api.confirm("no-such-plan", 0), 404, "plan_gone", PLAN_GONE)
     for response in (
-        api.confirm("no-such-plan", 0),
         api.put_back(99),
         api.put_back(99, []),
         api.empty(99),
@@ -534,8 +778,8 @@ def test_unknown_libraries_plans_and_batches(api: Remover) -> None:
 # --- While something else runs -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", REMOVAL_KINDS)
-def test_nothing_else_during_a_removal(api: Remover, slow: Slow, kind: JobKind) -> None:
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_nothing_else_while_a_job_runs(api: Remover, slow: Slow, kind: JobKind) -> None:
     pair, spaces, _ = three(api.lib)
     batch = api.hold([pair])
     plan = api.planned([spaces])
@@ -553,16 +797,6 @@ def test_nothing_else_during_a_removal(api: Remover, slow: Slow, kind: JobKind) 
     slow.leave.set()
     _ended(api.ctx.jobs)
     assert api.result(api.confirm(plan["id"], 1), "move")["moved"] == [spaces]
-
-
-def test_planning_during_an_update(api: Remover, slow: Slow) -> None:
-    ids = three(api.lib)
-    api.ctx.jobs.start("update", api.lib.lib, slow, stoppable=True)
-    plan = api.planned(ids)
-    _refused(api.confirm(plan["id"], 3), 409, "busy", BUSY)
-    slow.leave.set()
-    _ended(api.ctx.jobs)
-    assert len(api.result(api.confirm(plan["id"], 3), "move")["moved"]) == 3
 
 
 # --- The launch token ----------------------------------------------------------------------

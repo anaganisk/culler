@@ -1,7 +1,7 @@
 """Long work, off the request threads: one job at a time, with progress and stop.
 
 Each job runs on its own non-daemon thread. One lock covers every decision, so checking that
-nothing is in the way and starting a job, or a mark, happen together with no gap between.
+nothing is in the way and starting a job, a mark or a plan happen together with no gap between.
 """
 
 from __future__ import annotations
@@ -64,12 +64,13 @@ class JobControl:
 
 class JobRunner:
     def __init__(self) -> None:
-        self._lock = threading.Condition()  # told when a mark is saved, and on shutdown
+        self._lock = threading.Condition()  # told when a mark or plan is done, and on shutdown
         self._ids = itertools.count(1)
         self._status: JobStatus | None = None  # the running job, else the last one
         self._control: JobControl | None = None
         self._thread: threading.Thread | None = None
         self._marking: list[int] = []  # the threads inside `marking`
+        self._planning: list[int] = []  # the threads inside `planning`
         self._closed = False
 
     def start(
@@ -79,18 +80,26 @@ class JobRunner:
         work: Callable[[JobControl], dict[str, object]],
         *,
         stoppable: bool,
+        check: Callable[[], object] | None = None,
     ) -> JobStatus:
         """Run `work` in the background. Raises JobBusy while another job runs and once Culler
-        is quitting. A removal first waits for the marks being saved, which takes moments."""
+        is quitting. Every job first waits for the plans being made, and a removal also for the
+        marks being saved. So never call this inside `catalog.write()`: they may need it.
+
+        `check` runs last, when nothing is in the way any more. If it raises, there is no job.
+        Everyone waits for it, so it may only read the catalog, and briefly."""
         with self._lock:
             while True:
                 if self._closed or self._running():
                     raise JobBusy
-                if kind not in REMOVALS or not self._marking:
+                in_the_way = self._planning + (self._marking if kind in REMOVALS else [])
+                if not in_the_way:
                     break
-                if threading.get_ident() in self._marking:
-                    raise RuntimeError("A removal can't start inside marking().")
+                if threading.get_ident() in in_the_way:
+                    raise RuntimeError(f"A {kind} job can't start inside marking() or planning().")
                 self._lock.wait()  # then look again: another job may have started
+            if check is not None:
+                check()
             status = JobStatus(
                 id=next(self._ids),
                 kind=kind,
@@ -122,6 +131,23 @@ class JobRunner:
             if self._status is None or self._status.id != job_id or not self._ask_to_stop():
                 return None
             return self._status
+
+    @contextmanager
+    def planning(self) -> Iterator[None]:
+        """Hold this while making a removal plan. Raises JobBusy while any job runs and once
+        Culler is quitting. No job starts inside it: an update would change the files that the
+        plan is reading, and a removal would move them."""
+        thread = threading.get_ident()
+        with self._lock:
+            if self._closed or self._running():
+                raise JobBusy
+            self._planning.append(thread)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._planning.remove(thread)
+                self._lock.notify_all()
 
     def removal_running(self) -> bool:
         with self._lock:

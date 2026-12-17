@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import send2trash
 
 from culler.catalog.db import Catalog
 from tests.fixtures import assert_in_temp
@@ -18,6 +19,19 @@ def isolated_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CULLER_HOME", str(home))
         yield home
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_real_trash() -> Iterator[None]:
+    """No test ever reaches the real Trash, even one that forgets to inject a stand-in.
+    `pytest.fail` isn't an `Exception`, so emptying can't take it for a file that won't go."""
+
+    def refuse(path: object) -> None:
+        pytest.fail(f"a test tried to use the real Trash: {path}")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(send2trash, "send2trash", refuse)
+        yield
 
 
 @pytest.fixture

@@ -21,11 +21,15 @@ from culler.safety.holding import empty_batch, put_back
 from culler.safety.move import confirm_and_move
 from culler.safety.plan import PLAN_TTL_S, PlanError, make_plan
 from culler.server.context import ServerContext
-from culler.server.jobs import JobBusy, JobControl, JobStatus
+from culler.server.errors import ApiError
+from culler.server.jobs import JobControl, JobStatus
 from culler.server.routes_decide import PhotoId
 from culler.server.routes_read import Id, Json
 
 TYPE_EMPTY: Final = 'Type "empty" to confirm.'  # as `empty_batch` says it
+PLAN_GONE: Final = "This plan is out of date. Make a new one."
+PLAN_USED: Final = "This plan was already used."  # as `confirm_and_move` says it
+NOTHING_TO_MOVE: Final = "There's nothing to move."
 
 
 class SomePhotos(BaseModel):
@@ -90,10 +94,23 @@ def router(ctx: ServerContext) -> APIRouter:
     api = APIRouter(prefix="/api")
     catalog = ctx.catalog
 
-    def library_of(table: str, key: str | int) -> int:
-        """The library of a plan or batch. 404 if there is no such plan or batch."""
+    def library_of_plan(plan_id: str) -> int:
+        """The plan's library. Refuses a plan that can't be confirmed (any more): an update
+        drops the plans made before it."""
         row = catalog.conn.execute(
-            f"SELECT library_id FROM {table} WHERE id = ?", (key,)
+            "SELECT library_id, used_at, photo_count FROM removal_plans WHERE id = ?", (plan_id,)
+        ).fetchone()
+        if row is None:
+            raise ApiError(404, "plan_gone", PLAN_GONE)
+        if row[1] is not None:
+            raise PlanError(PLAN_USED)
+        if row[2] == 0:  # `confirm_and_move` would still finish an interrupted move
+            raise PlanError(NOTHING_TO_MOVE)
+        return int(row[0])
+
+    def library_of_batch(batch_id: int) -> int:
+        row = catalog.conn.execute(
+            "SELECT library_id FROM batches WHERE id = ?", (batch_id,)
         ).fetchone()
         if row is None:
             raise HTTPException(404)
@@ -105,10 +122,9 @@ def router(ctx: ServerContext) -> APIRouter:
             browse.check_library(catalog.conn, library_id)
         except browse.NotFound as exc:
             raise HTTPException(404) from exc
-        if ctx.jobs.removal_running():
-            raise JobBusy
-        made = make_plan(catalog, library_id, body.photo_ids)
-        names = _names(catalog.conn, [b.photo_id for b in made.blocked])
+        with ctx.jobs.planning():
+            made = make_plan(catalog, library_id, body.photo_ids)
+            names = _names(catalog.conn, [b.photo_id for b in made.blocked])
         return {
             "id": made.id,
             "photo_count": made.photo_count,
@@ -137,8 +153,11 @@ def router(ctx: ServerContext) -> APIRouter:
                 "skipped": _why(done.skipped, names),
             }
 
-        library_id = library_of("removal_plans", plan_id)
-        return ctx.jobs.start("move", library_id, work, stoppable=False)
+        def check() -> object:
+            return library_of_plan(plan_id)  # again: a job may have run since the first look
+
+        library_id = library_of_plan(plan_id)
+        return ctx.jobs.start("move", library_id, work, stoppable=False, check=check)
 
     @api.post("/batches/{batch_id}/put-back", status_code=202)
     def put_them_back(batch_id: Id, body: SomePhotos) -> JobStatus:
@@ -152,7 +171,7 @@ def router(ctx: ServerContext) -> APIRouter:
             done = put_back(catalog, batch_id, ids)
             return {"restored": done.restored, "not_restored": _why(done.not_restored, names)}
 
-        library_id = library_of("batches", batch_id)
+        library_id = library_of_batch(batch_id)
         return ctx.jobs.start("put_back", library_id, work, stoppable=False)
 
     @api.post("/batches/{batch_id}/empty", status_code=202)
@@ -164,7 +183,7 @@ def router(ctx: ServerContext) -> APIRouter:
             )
             return {"emptied": done.emptied, "refused": _why(done.refused, names)}
 
-        library_id = library_of("batches", batch_id)
+        library_id = library_of_batch(batch_id)
         if body.typed != "empty":  # `empty_batch` checks it again
             raise PlanError(TYPE_EMPTY)
         return ctx.jobs.start("empty", library_id, work, stoppable=False)

@@ -26,12 +26,24 @@ def _counts(report: ScanReport | AnalyzeReport | GroupReport) -> dict[str, objec
     return {k: len(v) if isinstance(v, list) else v for k, v in asdict(report).items()}
 
 
+def _drop_plans(catalog: Catalog, library_id: int) -> None:
+    """Forget this library's unused removal plans. Confirming one moves whatever files the
+    catalog has for its photos by then, and the scan may add or change files that the user
+    was never shown."""
+    with catalog.write() as conn:
+        conn.execute(
+            "DELETE FROM removal_plans WHERE library_id = ? AND used_at IS NULL", (library_id,)
+        )
+
+
 def update_work(catalog: Catalog, library_id: int) -> Callable[[JobControl], dict[str, object]]:
     """Scan, analyse and group a library. A step that stopping left out is None in the
-    result; what was saved before that stays saved, and the next update goes on from there."""
+    result; what was saved before that stays saved, and the next update goes on from there.
+    Removal plans go first, however the update ends."""
 
     def work(control: JobControl) -> dict[str, object]:
         result: dict[str, object] = {"scan": None, "analyse": None, "group": None}
+        _drop_plans(catalog, library_id)
         control.step("scan")
         result["scan"] = _counts(scan_library(catalog, library_id))
         if control.stop.is_set():

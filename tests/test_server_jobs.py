@@ -427,6 +427,93 @@ def test_marking_and_removals_never_overlap_in_a_race(jobs: JobRunner) -> None:
     assert all(done.values())
 
 
+# --- No job while a plan is being made, and no plan while a job runs -------------------------
+
+ALL_KINDS: list[JobKind] = ["update", *REMOVAL_KINDS]
+
+
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_no_planning_while_a_job_runs(jobs: JobRunner, slow: Slow, kind: JobKind) -> None:
+    jobs.start(kind, 1, slow, stoppable=True)
+    for _ in ("running", "stopping"):
+        with pytest.raises(JobBusy), jobs.planning():
+            pytest.fail("planned while a job runs")
+        jobs.stop(1)
+    slow.leave.set()
+    _ended(jobs)
+    with jobs.planning():
+        pass
+
+
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_every_job_waits_for_a_plan_being_made(jobs: JobRunner, kind: JobKind) -> None:
+    with jobs.planning():
+        with pytest.raises(ValueError, match="x"), jobs.planning():  # two pages may plan at once
+            answer = _starting(jobs, kind, _quick)
+            raise ValueError("x")
+        with pytest.raises(FutureTimeout):  # the other plan is still being made
+            answer.result(timeout=0.1)
+        assert jobs.current() is None
+    assert answer.result(timeout=30).kind == kind
+    assert _ended(jobs).state == "done"
+
+
+def test_marking_and_planning_go_together(jobs: JobRunner) -> None:
+    with jobs.marking(), jobs.planning():
+        pass
+    with jobs.planning(), jobs.marking():
+        answer = _starting(jobs, "move", _quick)
+    assert answer.result(timeout=30).kind == "move"
+
+
+def test_shutdown_releases_a_job_waiting_for_a_plan(jobs: JobRunner) -> None:
+    with jobs.planning():
+        answer = _starting(jobs, "update", _quick)
+        jobs.shutdown()
+        with pytest.raises(JobBusy):  # while the plan is still being made
+            answer.result(timeout=30)
+    assert jobs.current() is None
+    with pytest.raises(JobBusy), jobs.planning():
+        pytest.fail("planned while quitting")
+
+
+@pytest.mark.parametrize("kind", ALL_KINDS)
+def test_a_job_started_inside_its_own_plan_is_an_error(jobs: JobRunner, kind: JobKind) -> None:
+    with jobs.planning(), pytest.raises(RuntimeError, match="planning"):  # or it waits for ever
+        jobs.start(kind, 1, _quick, stoppable=False)
+
+
+def test_the_last_check_is_made_when_nothing_is_in_the_way(jobs: JobRunner) -> None:
+    """What it looks at can't change between the check and the start of the job."""
+    planning, refuse = [False], [False]
+    seen: list[bool] = []
+
+    def check() -> None:
+        seen.append(planning[0])
+        if refuse[0]:
+            raise PlanError("No.")
+
+    def start() -> JobStatus:
+        return jobs.start("move", 1, _quick, stoppable=False, check=check)
+
+    with ThreadPoolExecutor(1) as pool:
+        with jobs.planning():
+            planning[0] = True
+            answer = pool.submit(start)
+            with pytest.raises(FutureTimeout):
+                answer.result(timeout=0.1)
+            planning[0] = False
+        first = answer.result(timeout=30)
+    assert seen == [False]
+    ended = _ended(jobs)
+    refuse[0] = True
+    with pytest.raises(PlanError, match="No"):
+        start()
+    assert (jobs.current(), ended.id) == (ended, first.id)  # no new job
+    refuse[0] = False
+    start()
+
+
 # --- Quitting ------------------------------------------------------------------------------
 
 

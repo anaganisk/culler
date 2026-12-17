@@ -59,6 +59,8 @@ from tests.test_safety_plan import Lib, sidecar_photo
 prepared = tsp.prepared
 lib = tsp.lib
 
+REAL_TRASH = send2trash.send2trash  # taken before conftest.py blocks it; never called here
+
 UNSAFE = "It isn't safely inside the holding area, so Culler won't remove it."
 UNSETTLED = "Culler couldn't finish an earlier move for it. Nothing of it was changed."
 PARTLY_BACK = "Part of it is back where it was, so Culler won't remove the rest."
@@ -702,8 +704,20 @@ def test_empty_unknown_batch(lib: Lib) -> None:
         do_put_back(lib, 999)
 
 
-def test_default_trash_is_send2trash() -> None:
-    assert holding._default_trash() is send2trash.send2trash
+def test_default_trash_is_send2trash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(send2trash, "send2trash", REAL_TRASH)
+    assert holding._default_trash() is REAL_TRASH
+    assert REAL_TRASH.__module__.split(".")[0] == "send2trash"  # not a stand-in
+
+
+def test_no_test_reaches_the_real_trash(lib: Lib) -> None:
+    """With no stand-in given, emptying stops the test (conftest.py) and the file stays."""
+    assert_in_temp(lib.root)
+    pid = lib.photo_of(SPACES)
+    result = moved(lib, [pid])
+    with pytest.raises(pytest.fail.Exception, match="real Trash"):
+        empty_batch(lib.cat, result.batch_id, "empty")
+    assert in_holding(lib, result.folder, SPACES).is_file()
 
 
 # --- Listing -------------------------------------------------------------------------
