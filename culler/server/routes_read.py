@@ -1,0 +1,270 @@
+"""Everything the screens show. Only adding a library writes, and only to the catalog."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Annotated, Final, Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi import Path as InPath
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, StrictStr
+
+from culler import __version__
+from culler.analyze.cache import cache_dir
+from culler.analyze.decode import DecodeError
+from culler.analyze.preview import preview_path
+from culler.catalog import browse
+from culler.catalog.browse import PhotoCard, PhotoPage, PileKind
+from culler.catalog.marks import KEEP, NONE, SET_ASIDE
+from culler.safety.holding import batches
+from culler.safety.move import MOVE_LOCK
+from culler.safety.notices import notices
+from culler.server import folders
+from culler.server.context import ServerContext
+from culler.server.errors import ApiError
+from culler.server.folders import FolderList
+
+NO_PICTURE: Final = "Culler has no picture of this photo."
+
+Mark = Literal["keep", "none", "set_aside"]
+MARKS: Final[Mapping[int, Mark]] = {KEEP: "keep", NONE: "none", SET_ASIDE: "set_aside"}
+FLAGS: Final[Mapping[str, int]] = {mark: flag for flag, mark in MARKS.items()}
+
+_MAX_ID: Final = 2**63 - 1  # what SQLite can hold
+Id = Annotated[int, InPath(ge=1, le=_MAX_ID)]
+After = Annotated[int | None, Query(ge=1, le=_MAX_ID)]
+PhotoLimit = Annotated[int, Query(ge=1, le=500)]
+PileLimit = Annotated[int, Query(ge=1, le=100)]
+
+Json = dict[str, object]
+
+
+class NewLibrary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: StrictStr
+
+
+@contextmanager
+def _found() -> Iterator[None]:
+    """404 for an id the catalog doesn't know."""
+    try:
+        yield
+    except browse.NotFound as exc:
+        raise HTTPException(404) from exc
+
+
+def _reachable(root: str) -> bool:
+    try:
+        return Path(root).is_dir()
+    except OSError:
+        return False
+
+
+def photo_json(card: PhotoCard) -> Json:
+    return {
+        "id": card.id,
+        "name": card.name,
+        "folder": card.folder,
+        "mark": MARKS[card.flag],
+        "taken_at": card.taken_at,
+        "camera": card.camera,
+        "width": card.width,
+        "height": card.height,
+        "has_raw": card.has_raw,
+        "has_thumb": card.thumb is not None,
+        "pile_id": card.pile_id,
+        "copy_set_id": card.copy_set_id,
+        "error": card.error,
+    }
+
+
+def _page_json(page: PhotoPage) -> Json:
+    photos = [photo_json(p) for p in page.photos]
+    return {"photos": photos, "next": page.next, "total": page.total}
+
+
+def _picture(path: Path) -> Response:
+    """A JPEG from the cache folder, and from nowhere else whatever the path says."""
+    try:
+        real = path.resolve(strict=True)
+        if real.is_relative_to(cache_dir().resolve()):
+            headers = {"Cache-Control": "private, no-cache"}
+            return Response(real.read_bytes(), media_type="image/jpeg", headers=headers)
+    except (OSError, RuntimeError, ValueError):  # gone, not a file, or no path at all
+        pass
+    raise ApiError(404, "no_picture", NO_PICTURE)
+
+
+def router(ctx: ServerContext) -> APIRouter:
+    api = APIRouter(prefix="/api")
+    catalog = ctx.catalog
+    decoding = threading.Semaphore(2)  # a RAW takes a lot of memory to decode
+
+    @api.get("/status")
+    def status() -> Json:
+        return {"version": __version__, "job": ctx.jobs.current()}
+
+    @api.get("/libraries")
+    def libraries() -> Json:
+        return {
+            "libraries": [
+                {
+                    **asdict(row),
+                    "name": Path(row.root).name or row.root,  # a whole drive has no name
+                    "reachable": _reachable(row.root),
+                }
+                for row in browse.libraries(catalog.conn)
+            ]
+        }
+
+    @api.post("/libraries")
+    def add_library(body: NewLibrary) -> JSONResponse:
+        library_id, new = folders.add(catalog, body.path)
+        return JSONResponse({"id": library_id}, 201 if new else 200)
+
+    @api.get("/folders")
+    def list_folders(path: str | None = None) -> FolderList:
+        return folders.list_folders(path)
+
+    @api.get("/libraries/{library_id}/photos")
+    def photos(
+        library_id: Id,
+        show: Literal["all", "keep", "set_aside", "none"] = "all",
+        after: After = None,
+        limit: PhotoLimit = 200,
+    ) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+            return _page_json(
+                browse.photos_page(
+                    catalog.conn, library_id, flag=FLAGS.get(show), after=after, limit=limit
+                )
+            )
+
+    @api.get("/photos/{photo_id}")
+    def photo(photo_id: Id) -> Json:
+        with _found():
+            found = browse.photo(catalog.conn, photo_id)
+        return {
+            **photo_json(found.photo),
+            "files": [
+                {"rel_path": f.rel_path, "role": f.role, "size": f.size} for f in found.files
+            ],
+            "sharpness": found.sharpness,
+            "highlights": found.highlights,
+            "shadows": found.shadows,
+            "noise": found.noise,
+            "sharp_tiles": found.sharp_tiles,
+        }
+
+    @api.get("/photos/{photo_id}/thumb")
+    def thumb(photo_id: Id) -> Response:
+        with _found():
+            rel = browse.thumb(catalog.conn, photo_id)
+        if rel is None:
+            raise ApiError(404, "no_picture", NO_PICTURE)
+        return _picture(cache_dir().joinpath(*rel.split("/")))
+
+    @api.get("/photos/{photo_id}/preview")
+    def preview(photo_id: Id) -> Response:
+        with _found():
+            held = browse.is_held(catalog.conn, photo_id)
+        if held:  # its file was moved: whatever is at the old place now isn't this photo
+            raise ApiError(404, "no_picture", NO_PICTURE)
+        try:
+            with decoding:
+                path = preview_path(catalog, photo_id)
+        except KeyError as exc:  # its file isn't there
+            raise ApiError(404, "no_picture", NO_PICTURE) from exc
+        except DecodeError as exc:
+            raise ApiError(422, "unreadable", str(exc)) from exc
+        return _picture(path)
+
+    @api.get("/libraries/{library_id}/piles")
+    def piles(
+        library_id: Id, kind: PileKind | None = None, after: After = None, limit: PileLimit = 20
+    ) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+        page = browse.piles_page(catalog.conn, library_id, kind=kind, after=after, limit=limit)
+        return {
+            "piles": [
+                {
+                    "id": pile.id,
+                    "kind": pile.kind,
+                    "pick_photo_id": pile.pick_photo_id,
+                    "left": pile.left,
+                    "photos": [{**photo_json(m.photo), "score": m.score} for m in pile.photos],
+                }
+                for pile in page.piles
+            ],
+            "next": page.next,
+            "total": page.total,
+            "left": page.left,
+        }
+
+    @api.get("/libraries/{library_id}/copies")
+    def copies(library_id: Id, after: After = None, limit: PileLimit = 20) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+        page = browse.copies_page(catalog.conn, library_id, after=after, limit=limit)
+        return {
+            "sets": [
+                {
+                    "id": copy_set.id,
+                    "keeper_photo_id": copy_set.keeper_photo_id,
+                    "photos": [photo_json(p) for p in copy_set.photos],
+                }
+                for copy_set in page.sets
+            ],
+            "next": page.next,
+            "total": page.total,
+            "bytes_back": page.bytes_back,
+        }
+
+    @api.get("/libraries/{library_id}/holding")
+    def holding(library_id: Id) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+        return {
+            "batches": [
+                {
+                    "id": batch.id,
+                    "created_at": batch.created_at,
+                    "state": batch.state,
+                    "photo_count": batch.photo_count,
+                    "total_bytes": batch.total_bytes,
+                }
+                for batch in batches(catalog, library_id)
+            ]
+        }
+
+    @api.get("/batches/{batch_id}/photos")
+    def batch_photos(batch_id: Id, after: After = None, limit: PhotoLimit = 200) -> Json:
+        with _found():
+            return _page_json(
+                browse.batch_photos_page(catalog.conn, batch_id, after=after, limit=limit)
+            )
+
+    @api.get("/libraries/{library_id}/notices")
+    def library_notices(library_id: Id) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+        # `notices` waits for the move lock, which a removal keeps until it is done. So look
+        # for a removal first, and again for as long as someone else has the lock.
+        while not ctx.jobs.removal_running():
+            if MOVE_LOCK.acquire(timeout=0.1):
+                try:
+                    found = notices(catalog, library_id)
+                finally:
+                    MOVE_LOCK.release()
+                return {"busy": False, "notices": [asdict(n) for n in found]}
+        return {"busy": True, "notices": []}
+
+    return api

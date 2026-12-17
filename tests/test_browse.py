@@ -1,0 +1,526 @@
+"""Browsing queries (culler/catalog/browse.py) on small catalogs written by hand."""
+
+from __future__ import annotations
+
+import ast
+import itertools
+import sqlite3
+import struct
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from culler.analyze.runner import source_file
+from culler.catalog import browse
+from culler.catalog.browse import PhotoFile
+from culler.catalog.db import Catalog
+from culler.catalog.marks import KEEP, NONE, SET_ASIDE, set_flag
+from culler.scan.pairing import role_of
+from culler.scan.scanner import scan_library
+from tests.fixtures import assert_in_temp
+from tests.fixtures.library import build_stub_library
+from tests.server_client import client, make_ctx
+
+
+class Rows:
+    """Writes catalog rows. No files exist: browsing never looks at the disk."""
+
+    def __init__(self, catalog: Catalog) -> None:
+        self.catalog = catalog
+        self.conn = catalog.conn
+        self._n = itertools.count(1)
+
+    def library(self, root: str = "/photos/Trips") -> int:
+        return self._insert("INSERT INTO libraries (root, added_at) VALUES (?, 1)", root)
+
+    def photo(
+        self,
+        library: int,
+        *names: str,
+        folder: str = "",
+        taken: str | None = None,
+        flag: int = NONE,
+        size: int = 10,
+        missing: bool = False,
+    ) -> int:
+        """A photo with these files. The measured one gets an analysis row."""
+        names = names or (f"IMG_{next(self._n):04d}.JPG",)
+        photo = self._insert(
+            "INSERT INTO photos (library_id, folder, key, flag, status) VALUES (?, ?, ?, ?, ?)",
+            library,
+            folder,
+            f"key {next(self._n)}",
+            flag,
+            "missing" if missing else "present",
+        )
+        for name in names:
+            self.file(library, photo, f"{folder}/{name}" if folder else name, size, missing)
+        found = source_file(self.catalog, photo)
+        if found is not None:
+            self._insert(
+                "INSERT INTO analysis (file_id, taken_at, thumb, analyzed_at) VALUES (?, ?, ?, 1)",
+                found[0],
+                taken,
+                f"thumbs/{found[0]}.jpg",
+            )
+        return photo
+
+    def file(
+        self, library: int, photo: int, rel: str, size: int = 10, missing: bool = False
+    ) -> int:
+        return self._insert(
+            "INSERT INTO files (library_id, photo_id, rel_path, role, size, mtime_ns, state) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?)",
+            library,
+            photo,
+            rel,
+            role_of(rel),
+            size,
+            "missing" if missing else "present",
+        )
+
+    def pile(self, library: int, scores: dict[int, float], pick: int, kind: str = "burst") -> int:
+        pile = self._insert(
+            "INSERT INTO stacks (library_id, kind, pick_photo_id) VALUES (?, ?, ?)",
+            library,
+            kind,
+            pick,
+        )
+        for photo, score in scores.items():
+            self._insert("INSERT INTO stack_members VALUES (?, ?, ?)", pile, photo, score)
+        return pile
+
+    def copies(self, library: int, photos: list[int], keeper: int) -> int:
+        copy_set = self._insert(
+            "INSERT INTO copy_sets (library_id, keeper_photo_id) VALUES (?, ?)", library, keeper
+        )
+        for photo in photos:
+            self._insert("INSERT INTO copy_members VALUES (?, ?)", copy_set, photo)
+        return copy_set
+
+    def hold(self, library: int, *photos: int) -> int:
+        batch = self._insert(
+            "INSERT INTO batches (library_id, folder, created_at, state) VALUES (?, ?, 1, 'held')",
+            library,
+            f"batch {next(self._n)}",
+        )
+        for photo in photos:
+            self._insert(
+                "INSERT INTO batch_files SELECT ?, photo_id, id, rel_path, size, mtime_ns, 1 "
+                "FROM files WHERE photo_id = ?",
+                batch,
+                photo,
+            )
+            self._insert("UPDATE photos SET held_batch_id = ? WHERE id = ?", batch, photo)
+        return batch
+
+    def _insert(self, sql: str, *args: object) -> int:
+        return int(self.conn.execute(sql, args).lastrowid or 0)
+
+
+@pytest.fixture
+def rows(catalog: Catalog) -> Rows:
+    return Rows(catalog)
+
+
+def _ids(page: browse.PhotoPage) -> list[int]:
+    return [p.id for p in page.photos]
+
+
+# --- The main file's name ------------------------------------------------------------------
+
+
+def _files(*paths: str) -> list[PhotoFile]:
+    return [PhotoFile(i, p, role_of(p) or "", 1) for i, p in enumerate(paths, 1)]
+
+
+@pytest.mark.parametrize(
+    ("paths", "name"),
+    [
+        (["a/IMG.CR3", "a/IMG.HEIC", "a/IMG.png", "a/IMG.JPG"], "IMG.JPG"),
+        (["a/IMG.CR3", "a/IMG.png", "a/IMG.HEIC"], "IMG.HEIC"),
+        (["a/IMG.CR3", "a/IMG.png"], "IMG.png"),
+        (["a/IMG.xmp", "a/IMG.CR3"], "IMG.CR3"),
+        (["a/IMG.jpg", "a/IMG.JPG"], "IMG.JPG"),  # a tie: by path
+        (["été/Jalapeño 1.jpg"], "Jalapeño 1.jpg"),
+    ],
+)
+def test_main_name(paths: list[str], name: str) -> None:
+    assert browse.main_name(_files(*paths)) == name
+
+
+def test_photo_files_of_more_photos_than_one_statement_takes(rows: Rows) -> None:
+    library = rows.library()
+    photo = rows.photo(library, "a.jpg", "a.cr3", "a.xmp")
+    files = browse.photo_files(rows.conn, [*range(1_000, 40_000), photo])
+    assert {k: [f.rel_path for f in v] for k, v in files.items()} == {
+        photo: ["a.jpg", "a.cr3", "a.xmp"]
+    }
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("a.cr3", "a.jpg"),
+        ("a.cr3", "a.png", "a.heic"),
+        ("a.xmp", "a.cr3"),
+        ("a.jpg", "a.JPG", "a.cr3"),  # a tie: the file catalogued first
+        ("a.nef", "a.cr3"),
+    ],
+)
+def test_pictures_come_from_the_file_analysis_measured(rows: Rows, names: tuple[str, ...]) -> None:
+    photo = rows.photo(rows.library(), *names)
+    source = source_file(rows.catalog, photo)
+    assert source is not None
+    assert browse.thumb(rows.conn, photo) == f"thumbs/{source[0]}.jpg"
+
+
+# --- Photos --------------------------------------------------------------------------------
+
+
+def test_photos_in_capture_order_then_id_without_a_time_last(rows: Rows) -> None:
+    library = rows.library()
+    late = rows.photo(library, taken="2024-06-01 10:00:01")
+    unknown = rows.photo(library)
+    subsecond = rows.photo(library, taken="2024-06-01 10:00:00.500")
+    tie_a = rows.photo(library, taken="2024-06-01 10:00:00")
+    tie_b = rows.photo(library, taken="2024-06-01 10:00:00")
+    other = rows.photo(rows.library("/photos/Other"), taken="2024-06-01 10:00:00")
+    order = [tie_a, tie_b, subsecond, late, unknown]
+    assert _ids(browse.photos_page(rows.conn, library, limit=10)) == order
+    for limit in (1, 2, 3, 5):
+        seen: list[int] = []
+        after: int | None = None
+        while True:
+            page = browse.photos_page(rows.conn, library, after=after, limit=limit)
+            assert page.total == 5
+            assert len(page.photos) <= limit
+            seen += _ids(page)
+            after = page.next
+            if after is None:
+                break
+        assert seen == order
+    with pytest.raises(browse.NotFound):
+        browse.photos_page(rows.conn, library, after=other, limit=1)
+    with pytest.raises(browse.NotFound):
+        browse.photos_page(rows.conn, library, after=999, limit=1)
+
+
+def test_photos_leave_out_held_and_missing_and_filter_by_mark(rows: Rows) -> None:
+    library = rows.library()
+    keep = rows.photo(library, flag=KEEP)
+    none = rows.photo(library)
+    aside = rows.photo(library, flag=SET_ASIDE)
+    rows.photo(library, missing=True)
+    rows.hold(library, rows.photo(library, flag=SET_ASIDE))
+    assert _ids(browse.photos_page(rows.conn, library, limit=9)) == [keep, none, aside]
+    for flag, photo in ((KEEP, keep), (NONE, none), (SET_ASIDE, aside)):
+        page = browse.photos_page(rows.conn, library, flag=flag, limit=9)
+        assert (_ids(page), page.total, page.next) == ([photo], 1, None)
+
+
+def test_paging_goes_on_after_a_photo_that_left_the_list(rows: Rows) -> None:
+    """Marked, held or gone since the last page: the next page starts where it was."""
+    library = rows.library()
+    photos = [rows.photo(library, taken=f"2024-06-01 10:00:0{i}") for i in range(4)]
+    set_flag(rows.catalog, [photos[0]], KEEP)
+    page = browse.photos_page(rows.conn, library, flag=NONE, after=photos[0], limit=1)
+    assert _ids(page) == [photos[1]]
+    rows.hold(library, photos[1])
+    assert _ids(browse.photos_page(rows.conn, library, after=photos[1], limit=9)) == photos[2:]
+    rows.conn.execute("UPDATE photos SET status = 'missing' WHERE id = ?", (photos[2],))
+    rows.conn.execute("UPDATE files SET state = 'missing' WHERE photo_id = ?", (photos[2],))
+    assert _ids(browse.photos_page(rows.conn, library, after=photos[2], limit=9)) == photos[3:]
+
+
+def test_a_held_photo_shows_what_was_moved(rows: Rows) -> None:
+    """A new file at its old place can be linked to it by a scan. It isn't in the batch."""
+    library = rows.library()
+    photo = rows.photo(library, "IMG.CR3", folder="a")
+    rows.photo(library)
+    batch = rows.hold(library, photo)
+    rows.file(library, photo, "a/IMG.JPG")
+    page = browse.batch_photos_page(rows.conn, batch, limit=9)
+    assert [(p.id, p.name) for p in page.photos] == [(photo, "IMG.CR3")]
+    assert page.photos[0].thumb is not None
+    detail = browse.photo(rows.conn, photo)
+    assert [f.rel_path for f in detail.files] == ["a/IMG.CR3"]
+    assert browse.thumb(rows.conn, photo) == page.photos[0].thumb
+
+
+def test_a_missing_photo_is_not_found(rows: Rows) -> None:
+    photo = rows.photo(rows.library(), missing=True)
+    for unknown in (photo, 999):
+        for read in (browse.photo, browse.thumb, browse.is_held):
+            with pytest.raises(browse.NotFound):
+                read(rows.conn, unknown)
+
+
+def test_sharp_tiles(rows: Rows) -> None:
+    photo = rows.photo(rows.library())
+    tiles = [i / 4 for i in range(24)]
+    for blob, expected in (
+        (struct.pack("24f", *tiles), tuple(tiles)),
+        (None, None),
+        (b"short", None),
+        (struct.pack("24f", *tiles[:-1], float("nan")), None),
+    ):
+        rows.conn.execute("UPDATE analysis SET sharp_tiles = ?", (blob,))
+        detail = browse.photo(rows.conn, photo)
+        assert detail.sharp_tiles == expected
+
+
+# --- Piles ---------------------------------------------------------------------------------
+
+
+def test_piles_hold_current_photos_best_first(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c, held, gone = (rows.photo(library) for _ in range(5))
+    pile = rows.pile(library, {a: 0.2, b: 0.9, c: 0.2, held: 1.0, gone: 0.95}, pick=b)
+    rows.hold(library, held)
+    rows.conn.execute("UPDATE photos SET status = 'missing' WHERE id = ?", (gone,))
+    page = browse.piles_page(rows.conn, library, limit=9)
+    assert (page.total, page.left, page.next) == (1, 1, None)
+    [only] = page.piles
+    assert (only.id, only.kind, only.pick_photo_id, only.left) == (pile, "burst", b, True)
+    assert [(m.photo.id, m.score) for m in only.photos] == [(b, 0.9), (a, 0.2), (c, 0.2)]
+    assert {m.photo.pile_id for m in only.photos} == {pile}
+    assert browse.current_pile(rows.conn, pile) == browse.CurrentPile(library, b, (b, a, c))
+    assert browse.current_pile(rows.conn, 999) is None
+
+
+def test_our_pick_is_always_a_photo_of_the_pile(rows: Rows) -> None:
+    """The pick was moved away: the best photo left takes its place, lowest id on a tie."""
+    library = rows.library()
+    a, b, pick = (rows.photo(library) for _ in range(3))
+    pile = rows.pile(library, {a: 0.5, b: 0.5, pick: 0.9}, pick=pick)
+    rows.hold(library, pick)
+    assert browse.piles_page(rows.conn, library, limit=9).piles[0].pick_photo_id == a
+    assert browse.current_pile(rows.conn, pile) == browse.CurrentPile(library, a, (a, b))
+
+
+def test_a_pile_of_one_is_no_pile(rows: Rows) -> None:
+    library = rows.library()
+    a, b = rows.photo(library), rows.photo(library)
+    pile = rows.pile(library, {a: 1, b: 0.5}, pick=a)
+    copies = rows.copies(library, [a, b], keeper=a)
+    card = browse.photos_page(rows.conn, library, limit=1).photos[0]
+    assert (card.pile_id, card.copy_set_id) == (pile, copies)
+    rows.hold(library, b)
+    page = browse.piles_page(rows.conn, library, limit=9)
+    assert (page.piles, page.total, page.left) == ((), 0, 0)
+    assert browse.current_pile(rows.conn, pile) is None
+    sets = browse.copies_page(rows.conn, library, limit=9)
+    assert (sets.sets, sets.total, sets.bytes_back) == ((), 0, 0)
+    for photo in (a, b):
+        detail = browse.photo(rows.conn, photo)
+        assert (detail.photo.pile_id, detail.photo.copy_set_id) == (None, None)
+    [summary] = browse.libraries(rows.conn)
+    assert (summary.bursts, summary.copy_sets) == (0, 0)
+
+
+def test_piles_left_kinds_and_pages(rows: Rows) -> None:
+    library, other = rows.library(), rows.library("/photos/Other")
+    piles = []
+    for i in range(6):
+        photos = [rows.photo(library) for _ in range(2)]
+        kind = "burst" if i % 2 else "lookalikes"
+        piles.append(rows.pile(library, dict.fromkeys(photos, 1.0), photos[0], kind))
+        if i < 2:  # both marked: decided
+            set_flag(rows.catalog, photos, KEEP)
+        elif i == 2:  # one marked: still left
+            set_flag(rows.catalog, photos[:1], SET_ASIDE)
+    strangers = [rows.photo(other) for _ in range(2)]
+    rows.pile(other, dict.fromkeys(strangers, 1.0), strangers[0])
+    page = browse.piles_page(rows.conn, library, limit=4)
+    assert [p.id for p in page.piles] == piles[:4]
+    assert [p.left for p in page.piles] == [False, False, True, True]
+    assert (page.total, page.left, page.next) == (6, 4, piles[3])
+    last = browse.piles_page(rows.conn, library, after=page.next, limit=4)
+    assert ([p.id for p in last.piles], last.total, last.next) == (piles[4:], 6, None)
+    bursts = browse.piles_page(rows.conn, library, kind="burst", limit=9)
+    assert ([p.id for p in bursts.piles], bursts.total, bursts.left) == (piles[1::2], 3, 2)
+
+
+# --- Copies --------------------------------------------------------------------------------
+
+
+def test_copies_count_every_file_except_the_keepers(rows: Rows) -> None:
+    library = rows.library()
+    keeper = rows.photo(library, "a.jpg", "a.cr3", size=1_000)
+    pair = rows.photo(library, "b.jpg", "b.cr3", "b.xmp", size=100)
+    single = rows.photo(library, "c.jpg", size=7)
+    held = rows.photo(library, "d.jpg", size=50_000)
+    first = rows.copies(library, [keeper, pair, single, held], keeper=keeper)
+    rows.hold(library, held)
+    more = [rows.photo(library, size=3) for _ in range(2)]
+    second = rows.copies(library, more, keeper=more[1])
+    page = browse.copies_page(rows.conn, library, limit=1)
+    assert (page.total, page.next, page.bytes_back) == (2, first, 307 + 3)
+    [only] = page.sets
+    assert (only.id, only.keeper_photo_id) == (first, keeper)
+    assert [p.id for p in only.photos] == [keeper, pair, single]
+    page = browse.copies_page(rows.conn, library, after=page.next, limit=1)
+    assert (page.total, page.next, page.bytes_back) == (2, None, 310)
+    assert (page.sets[0].id, page.sets[0].keeper_photo_id) == (second, more[1])
+
+
+def test_a_set_whose_keeper_was_moved_away_keeps_another(rows: Rows) -> None:
+    """One copy always stays out of `bytes_back`: the next best by the grouping's own rule."""
+    library = rows.library()
+    keeper = rows.photo(library, "k/a.jpg")
+    plain = rows.photo(library, "a.jpg", size=5)
+    raw = rows.photo(library, "much longer name.jpg", "much longer name.cr3", size=40)
+    rows.copies(library, [keeper, plain, raw], keeper=keeper)
+    rows.hold(library, keeper)
+    page = browse.copies_page(rows.conn, library, limit=9)
+    assert (page.sets[0].keeper_photo_id, page.bytes_back) == (raw, 5)
+    assert [p.id for p in page.sets[0].photos] == [plain, raw]
+
+
+# --- Libraries -----------------------------------------------------------------------------
+
+
+def test_library_counts(rows: Rows) -> None:
+    assert browse.libraries(rows.conn) == []
+    one, two = rows.library(), rows.library("/photos/Empty")
+    keep = [rows.photo(one, flag=KEEP) for _ in range(3)]
+    aside = [rows.photo(one, flag=SET_ASIDE) for _ in range(2)]
+    rows.photo(one)
+    rows.photo(one, flag=KEEP, missing=True)
+    rows.hold(one, rows.photo(one, flag=SET_ASIDE))
+    rows.pile(one, dict.fromkeys(keep, 1.0), keep[0], "lookalikes")
+    rows.copies(one, aside, aside[0])
+    rows.conn.execute("INSERT INTO scans (library_id, started_at, finished_at) VALUES (1, 1, 5.5)")
+    rows.conn.execute("INSERT INTO scans (library_id, started_at, finished_at) VALUES (1, 6, 7.5)")
+    assert browse.libraries(rows.conn) == [
+        browse.LibrarySummary(
+            id=one,
+            root="/photos/Trips",
+            photos=6,
+            keep=3,
+            set_aside=2,
+            held=1,
+            bursts=0,
+            lookalikes=1,
+            copy_sets=1,
+            last_scan=7.5,
+        ),
+        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, None),
+    ]
+    browse.check_library(rows.conn, one)
+    with pytest.raises(browse.NotFound):
+        browse.check_library(rows.conn, 99)
+
+
+def test_a_page_is_read_from_one_moment(rows: Rows, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Grouping deletes and rebuilds every pile. A page never mixes before and after."""
+    library = rows.library()
+    photos = [rows.photo(library) for _ in range(2)]
+    pile = rows.pile(library, dict.fromkeys(photos, 1.0), photos[0])
+    real = browse.photo_files
+    writer = sqlite3.connect(rows.catalog.path, isolation_level=None)
+
+    def regrouped(*args: object) -> object:
+        writer.execute("DELETE FROM stack_members")
+        writer.execute("DELETE FROM stacks")
+        return real(*args)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(browse, "photo_files", regrouped)
+        page = browse.piles_page(rows.conn, library, limit=9)
+    writer.close()
+    assert [m.photo.pile_id for m in page.piles[0].photos] == [pile, pile]
+    assert not rows.conn.in_transaction
+    assert browse.piles_page(rows.conn, library, limit=9).total == 0
+
+
+def test_the_engine_has_no_web_code() -> None:
+    web = {"fastapi", "starlette", "uvicorn"}
+    tree = ast.parse(Path(browse.__file__).read_text(encoding="utf-8"))
+    names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+    names += [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    assert not [n for n in names if n.split(".")[0] in web or n.startswith("culler.server")]
+
+
+# --- Speed ---------------------------------------------------------------------------------
+
+
+def _big_library(tmp_path: Path, catalog: Catalog, photos: int) -> int:
+    """Stub photos with marks, piles of 4 and sets of 2 copies written straight in."""
+    assert_in_temp(tmp_path)
+    files = photos * 3 // 2  # 10 photos of the stub library are 15 files
+    stub = build_stub_library(tmp_path / "lib", files)
+    rows = Rows(catalog)
+    library = rows.library(stub.root)
+    scan_library(catalog, library)
+    with catalog.write() as conn:
+        conn.execute(
+            "INSERT INTO analysis (file_id, width, height, taken_at, camera, sharpness, "
+            "sharp_tiles, thumb, analyzed_at) "
+            "SELECT id, 6000, 4000, strftime('%Y-%m-%d %H:%M:%S', 1700000000 + id * 7919 % 900000, "
+            "'unixepoch'), 'Canon EOS R5', 100.0, zeroblob(96), 'thumbs/00/' || id || '.jpg', 1 "
+            "FROM files WHERE role = 'jpeg'"
+        )
+        conn.execute("UPDATE photos SET flag = id % 3 - 1")
+        conn.execute(
+            "INSERT INTO stacks (id, library_id, kind, pick_photo_id) "
+            "SELECT id / 4 + 1, library_id, iif(id % 8, 'burst', 'lookalikes'), id "
+            "FROM photos WHERE id % 4 = 0"
+        )
+        conn.execute(
+            "INSERT INTO stack_members (stack_id, photo_id, score) SELECT id / 4 + 1, id, "
+            "(id % 4) / 4.0 FROM photos WHERE id / 4 + 1 IN (SELECT id FROM stacks)"
+        )
+        conn.execute(
+            "INSERT INTO copy_sets (id, library_id, keeper_photo_id) "
+            "SELECT id / 2 + 1, library_id, id FROM photos WHERE id % 2 = 0"
+        )
+        conn.execute(
+            "INSERT INTO copy_members (copy_set_id, photo_id) SELECT id / 2 + 1, id FROM photos "
+            "WHERE id / 2 + 1 IN (SELECT id FROM copy_sets)"
+        )
+    [summary] = browse.libraries(catalog.conn)
+    assert summary.photos >= photos
+    assert min(summary.bursts, summary.lookalikes, summary.copy_sets) > photos // 10
+    return library
+
+
+def _seconds(read: Callable[[], object]) -> float:
+    start = time.perf_counter()
+    assert read()
+    return time.perf_counter() - start
+
+
+def _get(http: TestClient, path: str) -> object:
+    response = http.get(path)
+    assert response.status_code == 200
+    return response.json()
+
+
+@pytest.mark.slow
+def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> None:
+    library = _big_library(tmp_path, catalog, 20_000)
+    conn = catalog.conn
+    http = client(make_ctx(catalog))
+    here = f"/api/libraries/{library}"
+    middle = browse.photos_page(conn, library, limit=500).next
+    times = {
+        "GET photos": _seconds(lambda: _get(http, f"{here}/photos")),
+        "GET piles": _seconds(lambda: _get(http, f"{here}/piles")),
+        "GET copies": _seconds(lambda: _get(http, f"{here}/copies")),
+        "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
+        "photos": _seconds(lambda: browse.photos_page(conn, library, limit=200)),
+        "photos, 500 from the middle": _seconds(
+            lambda: browse.photos_page(conn, library, after=middle, limit=500)
+        ),
+        "piles": _seconds(lambda: browse.piles_page(conn, library, limit=20)),
+        "piles, 100": _seconds(lambda: browse.piles_page(conn, library, limit=100)),
+        "copies": _seconds(lambda: browse.copies_page(conn, library, limit=20)),
+        "libraries": _seconds(lambda: browse.libraries(conn)),
+    }
+    print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
+    assert max(times.values()) < 0.5

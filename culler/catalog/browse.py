@@ -1,0 +1,581 @@
+"""What a screen shows: libraries, photos, piles, copies and held photos, a page at a time.
+
+Nothing here writes, looks at the disk or loads a whole library. Each page takes a handful of
+statements however long it is, all reading the catalog as it was at one moment.
+
+A pile's *current* photos are the ones present and not held. A pile or copy set with fewer
+than two of them is not shown, counted or pointed to: there is nothing left to choose.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import struct
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Final, Literal, Protocol
+
+from culler.analyze.runner import IS_SOURCE_SQL
+from culler.catalog.marks import KEEP, SET_ASIDE
+
+PileKind = Literal["burst", "lookalikes"]
+
+# SQL condition, true when photo `p` is here to look at and decide on.
+CURRENT_SQL: Final = "p.status = 'present' AND p.held_batch_id IS NULL"
+
+_IDS: Final = "(SELECT value FROM json_each(?))"  # one parameter, however many ids
+_RANK: Final = {"jpeg": 0, "heic": 1, "image": 2, "raw": 3}  # as analysis ranks them
+_TILES: Final = struct.Struct("24f")
+
+# When photo `p` was taken, as text that sorts; '~' (after every digit) if unknown. Read from
+# its measured file, or for a photo that went missing from any file that has a time, so a page
+# can still go on after it.
+_TAKEN: Final = f"""coalesce((
+    SELECT a.taken_at FROM files f LEFT JOIN analysis a ON a.file_id = f.id
+    WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
+    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), '~')"""
+
+
+@dataclass(frozen=True)
+class LibrarySummary:
+    id: int
+    root: str
+    photos: int  # current photos, as are `keep` and `set_aside`
+    keep: int
+    set_aside: int
+    held: int
+    bursts: int
+    lookalikes: int
+    copy_sets: int
+    last_scan: float | None  # when the last scan finished
+
+
+@dataclass(frozen=True)
+class PhotoFile:
+    id: int
+    rel_path: str
+    role: str
+    size: int
+
+
+@dataclass(frozen=True)
+class PhotoCard:
+    id: int
+    library_id: int
+    name: str
+    folder: str
+    flag: int
+    taken_at: str | None
+    camera: str | None
+    width: int | None
+    height: int | None
+    has_raw: bool
+    thumb: str | None  # relative to the cache folder; the file itself may be gone
+    pile_id: int | None
+    copy_set_id: int | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class PhotoDetail:
+    photo: PhotoCard
+    files: tuple[PhotoFile, ...]
+    sharpness: float | None
+    highlights: float | None
+    shadows: float | None
+    noise: float | None
+    sharp_tiles: tuple[float, ...] | None  # 6 across, 4 down, row by row
+
+
+@dataclass(frozen=True)
+class PhotoPage:
+    photos: tuple[PhotoCard, ...]
+    next: int | None  # pass it as `after` for the next page; None at the end
+    total: int
+
+
+@dataclass(frozen=True)
+class PileMember:
+    photo: PhotoCard
+    score: float
+
+
+@dataclass(frozen=True)
+class Pile:
+    id: int
+    kind: PileKind
+    pick_photo_id: int
+    left: bool  # some photo has no mark yet
+    photos: tuple[PileMember, ...]  # best first
+
+
+@dataclass(frozen=True)
+class PilePage:
+    piles: tuple[Pile, ...]
+    next: int | None
+    total: int
+    left: int
+
+
+@dataclass(frozen=True)
+class CurrentPile:
+    library_id: int
+    pick_photo_id: int
+    photo_ids: tuple[int, ...]  # best first
+
+
+@dataclass(frozen=True)
+class CopySet:
+    id: int
+    keeper_photo_id: int
+    photos: tuple[PhotoCard, ...]  # in id order
+
+
+@dataclass(frozen=True)
+class CopyPage:
+    sets: tuple[CopySet, ...]
+    next: int | None
+    total: int
+    bytes_back: int  # the size of every copy except the keepers
+
+
+class NotFound(KeyError):
+    """No such library, batch or photo, or the photo is gone for good."""
+
+
+class _HasPath(Protocol):
+    @property
+    def rel_path(self) -> str: ...
+    @property
+    def role(self) -> str: ...
+
+
+@contextmanager
+def _one_moment(conn: sqlite3.Connection) -> Iterator[None]:
+    """Every read in here sees the catalog as it was at the first one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        conn.execute("ROLLBACK")  # nothing was written
+
+
+# --- Names and files -----------------------------------------------------------------------
+
+
+def main_name(files: Iterable[_HasPath]) -> str:
+    """The name a photo goes by, from its files (at least one): the JPEG's, then HEIC, other
+    image, RAW, ties by path."""
+    main = min(files, key=lambda f: (_RANK.get(f.role, len(_RANK)), f.rel_path))
+    return main.rel_path.rsplit("/", 1)[-1]
+
+
+def photo_files(conn: sqlite3.Connection, photo_ids: Iterable[int]) -> dict[int, list[PhotoFile]]:
+    """The present files of each photo, in id order. For a held photo, the files its batch
+    holds: a new file at its old place may be linked to it too, but isn't in the batch."""
+    ids = json.dumps(list(photo_ids))
+    out: dict[int, list[PhotoFile]] = {}
+    for r in conn.execute(
+        f"""
+        SELECT f.photo_id, f.id, f.rel_path, f.role, f.size
+        FROM photos p JOIN files f ON f.photo_id = p.id
+        WHERE p.id IN {_IDS} AND p.held_batch_id IS NULL AND f.state = 'present'
+        UNION ALL
+        SELECT b.photo_id, b.file_id, b.rel_path, f.role, b.size
+        FROM photos p
+        JOIN batch_files b ON b.batch_id = p.held_batch_id AND b.photo_id = p.id
+        JOIN files f ON f.id = b.file_id
+        WHERE p.id IN {_IDS}
+        ORDER BY 1, 2
+        """,
+        (ids, ids),
+    ):
+        out.setdefault(int(r[0]), []).append(PhotoFile(int(r[1]), str(r[2]), str(r[3]), int(r[4])))
+    return out
+
+
+def _measured(files: Iterable[PhotoFile]) -> int | None:
+    """The file analysis measured. IS_SOURCE_SQL's rule, for files already read."""
+    images = [f for f in files if f.role != "xmp"]
+    return min(images, key=lambda f: (_RANK.get(f.role, 3), f.id)).id if images else None
+
+
+# --- Photos --------------------------------------------------------------------------------
+
+
+def _groups_of(conn: sqlite3.Connection, ids: str, table: str, group: str) -> dict[int, int]:
+    """Photo id -> its pile or copy set, if that is shown."""
+    return {
+        int(r[0]): int(r[1])
+        for r in conn.execute(
+            f"""
+            WITH mine AS MATERIALIZED (
+                SELECT m.photo_id, m.{group} AS gid
+                FROM {table} m JOIN photos p ON p.id = m.photo_id
+                WHERE m.photo_id IN {_IDS} AND {CURRENT_SQL}
+            )
+            SELECT photo_id, gid FROM mine WHERE gid IN (
+                SELECT m.{group} FROM {table} m JOIN photos p ON p.id = m.photo_id
+                WHERE m.{group} IN (SELECT gid FROM mine) AND {CURRENT_SQL}
+                GROUP BY m.{group} HAVING count(*) > 1)
+            """,
+            (ids,),
+        )
+    }
+
+
+def _cards(conn: sqlite3.Connection, photo_ids: Sequence[int]) -> dict[int, PhotoCard]:
+    ids = json.dumps(photo_ids)
+    files = photo_files(conn, photo_ids)
+    measured = {pid: _measured(fs) for pid, fs in files.items()}
+    analysis = {
+        int(r["file_id"]): r
+        for r in conn.execute(
+            "SELECT file_id, taken_at, camera, width, height, thumb, error FROM analysis "
+            f"WHERE file_id IN {_IDS}",
+            (json.dumps([f for f in measured.values() if f is not None]),),
+        )
+    }
+    piles = _groups_of(conn, ids, "stack_members", "stack_id")
+    copies = _groups_of(conn, ids, "copy_members", "copy_set_id")
+    out: dict[int, PhotoCard] = {}
+    for r in conn.execute(
+        f"SELECT id, library_id, folder, key, flag FROM photos WHERE id IN {_IDS}", (ids,)
+    ):
+        pid = int(r["id"])
+        mine = files.get(pid, [])
+        a = analysis.get(measured.get(pid) or 0)
+        out[pid] = PhotoCard(
+            id=pid,
+            library_id=int(r["library_id"]),
+            name=main_name(mine) if mine else str(r["key"]),
+            folder=str(r["folder"]),
+            flag=int(r["flag"]),
+            taken_at=a["taken_at"] if a else None,
+            camera=a["camera"] if a else None,
+            width=a["width"] if a else None,
+            height=a["height"] if a else None,
+            has_raw=any(f.role == "raw" for f in mine),
+            thumb=a["thumb"] if a else None,
+            pile_id=piles.get(pid),
+            copy_set_id=copies.get(pid),
+            error=a["error"] if a else None,
+        )
+    return out
+
+
+def _cut(ids: list[int], limit: int) -> tuple[list[int], int | None]:
+    """The page, read with one row to spare, and where the next one starts."""
+    page = ids[:limit]
+    return page, page[-1] if len(ids) > limit else None
+
+
+def _photo_page(
+    conn: sqlite3.Connection,
+    library_id: int,
+    where: str,
+    args: tuple[int, ...],
+    after: int | None,
+    limit: int,
+) -> PhotoPage:
+    start = ("", 0)
+    if after is not None:
+        row = conn.execute(
+            f"SELECT {_TAKEN} FROM photos p WHERE p.id = ? AND p.library_id = ?",
+            (after, library_id),
+        ).fetchone()
+        if row is None:
+            raise NotFound(f"No photo {after} in library {library_id}")
+        start = (str(row[0]), after)
+    total = conn.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
+    rows = conn.execute(
+        f"""
+        WITH taken AS MATERIALIZED (SELECT p.id, {_TAKEN} AS at FROM photos p WHERE {where})
+        SELECT id FROM taken WHERE (at, id) > (?, ?) ORDER BY at, id LIMIT ?
+        """,
+        (*args, *start, limit + 1),
+    )
+    ids, next_id = _cut([int(r[0]) for r in rows], limit)
+    cards = _cards(conn, ids)
+    return PhotoPage(tuple(cards[i] for i in ids), next_id, int(total))
+
+
+def photos_page(
+    conn: sqlite3.Connection,
+    library_id: int,
+    *,
+    flag: int | None = None,
+    after: int | None = None,
+    limit: int,
+) -> PhotoPage:
+    """Current photos by capture time, then id; photos without a time come last. `after` may
+    have left the list since. Raises NotFound if it isn't a photo of this library."""
+    where, args = f"p.library_id = ? AND {CURRENT_SQL}", (library_id,)
+    with _one_moment(conn):
+        if flag is None:
+            return _photo_page(conn, library_id, where, args, after, limit)
+        return _photo_page(conn, library_id, f"{where} AND p.flag = ?", (*args, flag), after, limit)
+
+
+def batch_photos_page(
+    conn: sqlite3.Connection, batch_id: int, *, after: int | None = None, limit: int
+) -> PhotoPage:
+    """The photos a batch of the holding area still holds, in the same order. Raises NotFound
+    for an unknown batch, or an `after` that isn't a photo of its library."""
+    with _one_moment(conn):
+        row = conn.execute("SELECT library_id FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        if row is None:
+            raise NotFound(f"No batch {batch_id}")
+        return _photo_page(conn, int(row[0]), "p.held_batch_id = ?", (batch_id,), after, limit)
+
+
+def is_held(conn: sqlite3.Connection, photo_id: int) -> bool:
+    """Whether the photo is in the holding area. Raises NotFound if it is unknown or gone."""
+    row = conn.execute(
+        "SELECT held_batch_id IS NOT NULL FROM photos "
+        "WHERE id = ? AND (status = 'present' OR held_batch_id IS NOT NULL)",
+        (photo_id,),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"No photo {photo_id}")
+    return bool(row[0])
+
+
+def photo(conn: sqlite3.Connection, photo_id: int) -> PhotoDetail:
+    """Everything about one photo, held or not. Raises NotFound as `is_held` does."""
+    with _one_moment(conn):
+        is_held(conn, photo_id)
+        files = photo_files(conn, [photo_id]).get(photo_id, [])
+        a = conn.execute(
+            "SELECT sharpness, highlights, shadows, noise, sharp_tiles FROM analysis "
+            "WHERE file_id = ?",
+            (_measured(files),),
+        ).fetchone()
+        return PhotoDetail(
+            photo=_cards(conn, [photo_id])[photo_id],
+            files=tuple(files),
+            sharpness=a["sharpness"] if a else None,
+            highlights=a["highlights"] if a else None,
+            shadows=a["shadows"] if a else None,
+            noise=a["noise"] if a else None,
+            sharp_tiles=_tiles(a["sharp_tiles"]) if a else None,
+        )
+
+
+def _tiles(blob: bytes | None) -> tuple[float, ...] | None:
+    if blob is None or len(blob) != _TILES.size:
+        return None
+    tiles: tuple[float, ...] = _TILES.unpack(blob)
+    return tiles if all(math.isfinite(t) for t in tiles) else None
+
+
+def thumb(conn: sqlite3.Connection, photo_id: int) -> str | None:
+    """Where the photo's thumbnail is, relative to the cache folder. None if it has none.
+    Raises NotFound as `is_held` does."""
+    with _one_moment(conn):
+        is_held(conn, photo_id)
+        file_id = _measured(photo_files(conn, [photo_id]).get(photo_id, []))
+        row = conn.execute("SELECT thumb FROM analysis WHERE file_id = ?", (file_id,)).fetchone()
+        return None if row is None or row[0] is None else str(row[0])
+
+
+# --- Piles ---------------------------------------------------------------------------------
+
+
+def _members(
+    conn: sqlite3.Connection, pile_ids: Sequence[int]
+) -> dict[int, list[tuple[int, float]]]:
+    """(photo id, score) of each pile's current photos, best first, then lowest id."""
+    out: dict[int, list[tuple[int, float]]] = {}
+    for r in conn.execute(
+        "SELECT m.stack_id, m.photo_id, m.score FROM stack_members m "
+        f"JOIN photos p ON p.id = m.photo_id WHERE m.stack_id IN {_IDS} AND {CURRENT_SQL} "
+        "ORDER BY m.stack_id, m.score DESC, m.photo_id",
+        (json.dumps(pile_ids),),
+    ):
+        out.setdefault(int(r[0]), []).append((int(r[1]), float(r[2])))
+    return out
+
+
+def _pick(stored: int, members: list[tuple[int, float]]) -> int:
+    """Our pick, or the best photo left once the pick itself is gone from the pile."""
+    return stored if any(pid == stored for pid, _ in members) else members[0][0]
+
+
+def current_pile(conn: sqlite3.Connection, pile_id: int) -> CurrentPile | None:
+    """The pile as `piles_page` shows it: Our pick and the current photos. None if the pile
+    is unknown or not shown."""
+    with _one_moment(conn):
+        row = conn.execute(
+            "SELECT library_id, pick_photo_id FROM stacks WHERE id = ?", (pile_id,)
+        ).fetchone()
+        members = _members(conn, [pile_id]).get(pile_id, [])
+        if row is None or len(members) < 2:
+            return None
+        return CurrentPile(int(row[0]), _pick(int(row[1]), members), tuple(p for p, _ in members))
+
+
+def piles_page(
+    conn: sqlite3.Connection,
+    library_id: int,
+    *,
+    kind: PileKind | None = None,
+    after: int | None = None,
+    limit: int,
+) -> PilePage:
+    """Piles in id order. `total` and `left` count every pile of this kind (or of both)."""
+    shown = f"""
+        FROM stacks s JOIN stack_members m ON m.stack_id = s.id JOIN photos p ON p.id = m.photo_id
+        WHERE s.library_id = ? AND (? IS NULL OR s.kind = ?) AND s.id > ? AND {CURRENT_SQL}
+        GROUP BY s.id HAVING count(*) > 1"""
+    with _one_moment(conn):
+        total, left = conn.execute(
+            f"SELECT count(*), total(unmarked) FROM (SELECT max(p.flag = 0) AS unmarked {shown})",
+            (library_id, kind, kind, 0),
+        ).fetchone()
+        rows = conn.execute(
+            f"SELECT s.id, s.kind, s.pick_photo_id {shown} ORDER BY s.id LIMIT ?",
+            (library_id, kind, kind, after or 0, limit + 1),
+        ).fetchall()
+        ids, next_id = _cut([int(r[0]) for r in rows], limit)
+        members = _members(conn, ids)
+        cards = _cards(conn, [pid for pile in members.values() for pid, _ in pile])
+        piles = tuple(
+            Pile(
+                id=int(r[0]),
+                kind=r[1],
+                pick_photo_id=_pick(int(r[2]), members[int(r[0])]),
+                left=any(cards[pid].flag == 0 for pid, _ in members[int(r[0])]),
+                photos=tuple(PileMember(cards[pid], score) for pid, score in members[int(r[0])]),
+            )
+            for r in rows[:limit]
+        )
+        return PilePage(piles, next_id, int(total), int(left))
+
+
+# --- Copies --------------------------------------------------------------------------------
+
+# Each current photo of the library's copy sets: its size, its place in the set (1 is the one
+# to keep) and how many are in the set. If the keeper itself is gone from the set, the next
+# best is kept, by the rule that chose it (culler/group/copies.py).
+_RANKED: Final = f"""
+    WITH copies AS (
+        SELECT m.copy_set_id AS set_id, p.id AS photo_id, p.id = s.keeper_photo_id AS chosen,
+               sum(f.size) AS bytes, max(f.role = 'raw') AS raw, max(f.role = 'xmp') AS xmp,
+               min(f.mtime_ns) FILTER (WHERE f.role != 'xmp') AS mtime,
+               min(f.rel_path) FILTER (WHERE f.role != 'xmp') AS path
+        FROM copy_sets s
+        JOIN copy_members m ON m.copy_set_id = s.id
+        JOIN photos p ON p.id = m.photo_id
+        JOIN files f ON f.photo_id = p.id AND f.state = 'present'
+        WHERE s.library_id = ? AND s.id > ? AND {CURRENT_SQL}
+        GROUP BY m.copy_set_id, p.id
+    ), ranked AS (
+        SELECT set_id, photo_id, bytes, count(*) OVER (PARTITION BY set_id) AS n,
+               row_number() OVER (PARTITION BY set_id ORDER BY
+                   chosen DESC, raw DESC, xmp DESC, mtime, length(path), path) AS place
+        FROM copies
+    )"""
+
+
+def copies_page(
+    conn: sqlite3.Connection, library_id: int, *, after: int | None = None, limit: int
+) -> CopyPage:
+    """Copy sets in id order. `total` and `bytes_back` cover the whole library."""
+    with _one_moment(conn):
+        total, bytes_back = conn.execute(
+            f"{_RANKED} SELECT count(*) FILTER (WHERE place = 1), "
+            "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) FROM ranked WHERE n > 1",
+            (library_id, 0),
+        ).fetchone()
+        keepers = {
+            int(r[0]): int(r[1])
+            for r in conn.execute(
+                f"{_RANKED} SELECT set_id, photo_id FROM ranked WHERE n > 1 AND place = 1 "
+                "ORDER BY set_id LIMIT ?",
+                (library_id, after or 0, limit + 1),
+            )
+        }
+        ids, next_id = _cut(list(keepers), limit)
+        members: dict[int, list[int]] = {i: [] for i in ids}
+        for r in conn.execute(
+            "SELECT m.copy_set_id, p.id FROM copy_members m JOIN photos p ON p.id = m.photo_id "
+            f"WHERE m.copy_set_id IN {_IDS} AND {CURRENT_SQL} ORDER BY p.id",
+            (json.dumps(ids),),
+        ):
+            members[int(r[0])].append(int(r[1]))
+        cards = _cards(conn, [pid for photos in members.values() for pid in photos])
+        sets = tuple(CopySet(i, keepers[i], tuple(cards[p] for p in members[i])) for i in ids)
+        return CopyPage(sets, next_id, int(total), int(bytes_back))
+
+
+# --- Libraries -----------------------------------------------------------------------------
+
+
+def check_library(conn: sqlite3.Connection, library_id: int) -> None:
+    """Raises NotFound for an unknown library. The pages don't: theirs is just empty."""
+    if conn.execute("SELECT 1 FROM libraries WHERE id = ?", (library_id,)).fetchone() is None:
+        raise NotFound(f"No library {library_id}")
+
+
+def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
+    """Every library with its counts, in the order they were added."""
+    with _one_moment(conn):
+        photos = {
+            int(r[0]): r
+            for r in conn.execute(
+                f"""
+                SELECT p.library_id,
+                       count(*) FILTER (WHERE {CURRENT_SQL}) AS photos,
+                       count(*) FILTER (WHERE {CURRENT_SQL} AND p.flag = ?) AS keep,
+                       count(*) FILTER (WHERE {CURRENT_SQL} AND p.flag = ?) AS set_aside,
+                       count(p.held_batch_id) AS held
+                FROM photos p GROUP BY p.library_id
+                """,
+                (KEEP, SET_ASIDE),
+            )
+        }
+        groups = {
+            (int(r[0]), str(r[1])): int(r[2])
+            for r in conn.execute(
+                f"""
+                SELECT library_id, kind, count(*) FROM (
+                    SELECT s.library_id, s.kind FROM stacks s
+                    JOIN stack_members m ON m.stack_id = s.id JOIN photos p ON p.id = m.photo_id
+                    WHERE {CURRENT_SQL} GROUP BY s.id HAVING count(*) > 1
+                    UNION ALL
+                    SELECT c.library_id, 'copies' FROM copy_sets c
+                    JOIN copy_members m ON m.copy_set_id = c.id JOIN photos p ON p.id = m.photo_id
+                    WHERE {CURRENT_SQL} GROUP BY c.id HAVING count(*) > 1
+                ) GROUP BY library_id, kind
+                """
+            )
+        }
+        out: list[LibrarySummary] = []
+        for r in conn.execute(
+            "SELECT l.id, l.root, max(s.finished_at) AS last_scan FROM libraries l "
+            "LEFT JOIN scans s ON s.library_id = l.id GROUP BY l.id ORDER BY l.id"
+        ):
+            library_id = int(r["id"])
+            counts = photos.get(library_id)
+            out.append(
+                LibrarySummary(
+                    id=library_id,
+                    root=str(r["root"]),
+                    photos=int(counts["photos"]) if counts else 0,
+                    keep=int(counts["keep"]) if counts else 0,
+                    set_aside=int(counts["set_aside"]) if counts else 0,
+                    held=int(counts["held"]) if counts else 0,
+                    bursts=groups.get((library_id, "burst"), 0),
+                    lookalikes=groups.get((library_id, "lookalikes"), 0),
+                    copy_sets=groups.get((library_id, "copies"), 0),
+                    last_scan=r["last_scan"],
+                )
+            )
+        return out
