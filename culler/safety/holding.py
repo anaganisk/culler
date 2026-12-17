@@ -12,7 +12,6 @@ happens outside write transactions.
 
 from __future__ import annotations
 
-import stat
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -24,10 +23,15 @@ from culler.catalog.db import Catalog
 from culler.paths import extended
 from culler.safety.checks import (
     Blocked,
+    Reasons,
+    gone_from_holding,
+    held_no_access,
     held_path,
     holding_reachable,
     is_real_dir,
     lexists,
+    partly_back,
+    regular_in_holding,
     safe_path,
 )
 from culler.safety.move import (
@@ -163,33 +167,6 @@ def _rows(catalog: Catalog, batch_id: int, photo_id: int) -> list[_Row]:
     ]
 
 
-def _regular_in_holding(root: Path, folder: str, rel_path: str) -> Path | None:
-    """The held file, if it's safely inside this batch's folder and a regular file (S10).
-
-    Inside `<root>/.culler-holding/<folder>/`, no link or junction from the root down to
-    the file itself, resolving under the resolved batch folder, and a regular file.
-    """
-    path = held_path(root, folder, rel_path)
-    if path is None or not holding_reachable(root, folder):
-        return None
-    try:
-        real_batch = (holding_root(root) / folder).resolve()
-        resolved = path.resolve()
-        if resolved == real_batch or not resolved.is_relative_to(real_batch):
-            return None
-        if not stat.S_ISREG(extended(path).lstat().st_mode):  # never follows a link
-            return None
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return path
-
-
-def _gone_from_holding(root: Path, folder: str, rel_path: str) -> bool:
-    """Nothing at all where this file sits in the holding area, which is reachable."""
-    path = held_path(root, folder, rel_path)
-    return path is not None and holding_reachable(root, folder) and not lexists(extended(path))
-
-
 # --- Put them back -------------------------------------------------------------------
 
 
@@ -293,10 +270,12 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
         if lexists(extended(dst)):
             name = r.rel_path.rsplit("/", 1)[-1]
             return f"Something named {name} is already where it was."
-    if any(_gone_from_holding(root, folder, r.rel_path) for r in rows):
+    if any(gone_from_holding(root, folder, r.rel_path) for r in rows):
         return f"Couldn't put it back ({_HELD_GONE})."  # it can still be emptied
     for r in rows:
-        if _regular_in_holding(root, folder, r.rel_path) is None:
+        if regular_in_holding(root, folder, r.rel_path) is None:
+            if held_no_access(root, folder, r.rel_path):
+                return Reasons.NO_ACCESS
             return f"Couldn't put it back ({_HELD_UNSAFE})."
 
     done: list[tuple[str, Path, Path]] = []
@@ -304,7 +283,7 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
     try:
         for r in rows:
             # Checked again right before each rename: time passes between files.
-            src = _regular_in_holding(root, folder, r.rel_path)
+            src = regular_in_holding(root, folder, r.rel_path)
             if src is None:
                 reason = f"Couldn't put it back ({_HELD_UNSAFE})."
                 break
@@ -417,25 +396,21 @@ def _empty_photo(
     root, folder = info.root, info.folder
     if not rows or not all(r.moved for r in rows):
         return UNSAFE, set()
-    already = {r.file_id for r in rows if _gone_from_holding(root, folder, r.rel_path)}
+    already = {r.file_id for r in rows if gone_from_holding(root, folder, r.rel_path)}
+    # Gone from holding: emptied earlier, deleted, or moved back by hand. If an old place
+    # is taken (or unsafe to look at), the photo lives on there: keep the rest.
+    if partly_back(root, [r.rel_path for r in rows if r.file_id in already]):
+        return PARTLY_BACK, set()
     for r in rows:
-        if r.file_id not in already:
-            continue
-        # Gone from holding: emptied earlier, deleted, or moved back by hand. If its old
-        # place is taken (or unsafe to look at), the photo lives on there: keep the rest.
-        orig = safe_path(root, r.rel_path)
-        if orig is None or lexists(extended(orig)):
-            return PARTLY_BACK, set()
-    if any(
-        r.file_id not in already and _regular_in_holding(root, folder, r.rel_path) is None
-        for r in rows
-    ):
-        return UNSAFE, set()
+        if r.file_id not in already and regular_in_holding(root, folder, r.rel_path) is None:
+            return (
+                Reasons.NO_ACCESS if held_no_access(root, folder, r.rel_path) else UNSAFE
+            ), set()
     gone = set(already)
     for r in rows:
         if r.file_id in already:
             continue
-        path = _regular_in_holding(root, folder, r.rel_path)  # again, right before
+        path = regular_in_holding(root, folder, r.rel_path)  # again, right before
         if path is None:
             return UNSAFE, gone
         try:

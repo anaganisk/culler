@@ -30,6 +30,7 @@ class Reasons:
     COPY_MISMATCH: Final = "Its copy no longer matches it byte for byte."
     NO_COPY_STAYS: Final = "None of its copies would stay."
     NOT_ALL_COPIED: Final = "Not every file of it has a copy that stays."
+    NO_ACCESS: Final = "Culler isn't allowed to read a file."
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ class Blocked:
     reason: str
 
 
-def _is_link(p: Path) -> bool:
+def is_link(p: Path) -> bool:
     """A symlink, or a Windows junction (which `is_symlink` doesn't always report)."""
     return p.is_symlink() or p.is_junction()
 
@@ -71,13 +72,13 @@ def _under_root(root: Path, parts: Sequence[str]) -> Path | None:
     """`root/parts` if the root is still itself and nothing on the way is a link (S7)."""
     try:
         real_root = root.resolve()
-        if real_root != root or _is_link(root):
+        if real_root != root or is_link(root):
             return None
         path = root.joinpath(*parts)
         current = root
         for part in parts:
             current = current / part
-            if _is_link(current):
+            if is_link(current):
                 return None
         if not path.resolve().is_relative_to(real_root):
             return None
@@ -135,6 +136,50 @@ def held_path(root: Path, folder: str, rel_path: str) -> Path | None:
     return _under_root(root, [HOLDING_DIR, folder, *parts])
 
 
+def regular_in_holding(root: Path, folder: str, rel_path: str) -> Path | None:
+    """The held file, if it's safely inside this batch's folder and a regular file (S10).
+
+    Inside `<root>/.culler-holding/<folder>/`, no link or junction from the root down to
+    the file itself, resolving under the resolved batch folder, and a regular file.
+    """
+    path = held_path(root, folder, rel_path)
+    if path is None or not holding_reachable(root, folder):
+        return None
+    try:
+        real_batch = (root / HOLDING_DIR / folder).resolve()
+        resolved = path.resolve()
+        if resolved == real_batch or not resolved.is_relative_to(real_batch):
+            return None
+        if not stat.S_ISREG(extended(path).lstat().st_mode):  # never follows a link
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return path
+
+
+def gone_from_holding(root: Path, folder: str, rel_path: str) -> bool:
+    """Nothing at all where this file sits in the holding area, which is reachable."""
+    path = held_path(root, folder, rel_path)
+    return path is not None and holding_reachable(root, folder) and not lexists(extended(path))
+
+
+def partly_back(root: Path, gone_rel_paths: Sequence[str]) -> bool:
+    """Of a held photo's files gone from the holding area, one's original place is taken
+    (or unsafe to look at): part of the photo lives on there (Empty refuses it)."""
+    for rel in gone_rel_paths:
+        orig = safe_path(root, rel)
+        if orig is None or lexists(extended(orig)):
+            return True
+    return False
+
+
+def held_no_access(root: Path, folder: str, rel_path: str) -> bool:
+    """Culler isn't allowed to look at this file of batch `folder` in the holding area."""
+    if _plain_parts(folder) != [folder]:
+        return False
+    return no_access(root, f"{HOLDING_DIR}/{folder}/{rel_path}")
+
+
 def photo_files(conn: sqlite3.Connection, photo_id: int) -> list[PhotoFile]:
     """Every catalog file of a photo (any role), ordered by path."""
     return [
@@ -147,15 +192,42 @@ def photo_files(conn: sqlite3.Connection, photo_id: int) -> list[PhotoFile]:
     ]
 
 
+def no_access(root: Path, rel_path: str) -> bool:
+    """Culler isn't allowed to look at `root/rel_path`: a permission error stops the way.
+
+    Walks from the root down, one `lstat` per part, and stops (False) at a link or
+    junction, a missing part or any other error. Only explains a check that failed.
+    """
+    parts = _plain_parts(rel_path)
+    if parts is None:
+        return False
+    current = root
+    try:
+        extended(root).lstat()
+        for part in parts:
+            current = current / part
+            st = extended(current).lstat()
+            if stat.S_ISLNK(st.st_mode) or current.is_junction():
+                return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def check_file(root: Path, f: PhotoFile, state: str) -> str | None:
-    """Why this one file may not move now (missing, a link or outside, changed), or None."""
+    """Why this one file may not move now (missing, not readable, a link or outside,
+    changed), or None. A permission error is NO_ACCESS, never MISSING or LINK."""
     if state != "present":
         return Reasons.MISSING
     path = safe_path(root, f.rel_path)
     if path is None:
-        return Reasons.LINK
+        return Reasons.NO_ACCESS if no_access(root, f.rel_path) else Reasons.LINK
     try:
         st = extended(path).lstat()  # never follows a link
+    except PermissionError:
+        return Reasons.NO_ACCESS
     except OSError:
         return Reasons.MISSING
     if stat.S_ISLNK(st.st_mode):

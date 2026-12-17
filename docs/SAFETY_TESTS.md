@@ -1,6 +1,6 @@
 # Safety rules and the tests that pin them
 
-One row per rule in `docs/SAFETY.md`, in its order. Files: `H` = `tests/test_safety_holding.py`, `M` = `tests/test_safety_move.py`, `P` = `tests/test_safety_plan.py`, `R` = `tests/test_safety_read_only.py`, `S` = `tests/test_scan.py`, `F` = `tests/test_fixture_library.py`, `K` = `tests/test_marks.py`.
+One row per rule in `docs/SAFETY.md`, in its order. Files: `H` = `tests/test_safety_holding.py`, `M` = `tests/test_safety_move.py`, `P` = `tests/test_safety_plan.py`, `R` = `tests/test_safety_read_only.py`, `S` = `tests/test_scan.py`, `F` = `tests/test_fixture_library.py`, `K` = `tests/test_marks.py`, `N` = `tests/test_safety_notices.py`, `I` = `tests/test_instance.py`.
 
 | Rule | Tests |
 |---|---|
@@ -35,6 +35,9 @@ One row per rule in `docs/SAFETY.md`, in its order. Files: `H` = `tests/test_saf
 | Undo: Put them back restores exact paths | H `test_put_back_restores_exact_paths_and_bytes`, `test_put_back_recreates_missing_folder`, `test_put_back_only_the_photos_asked_for`, `test_round_trip_rescan_and_regroup`, `test_batches_lists_held_newest_first` |
 | Undo: name reappeared, photo not restored, reason given | H `test_put_back_skips_photo_whose_name_reappeared`, `test_put_back_checks_the_place_again_right_before_the_rename` |
 | Undo: all or nothing per photo, safe on failure | H `test_put_back_is_all_or_nothing_per_photo`, `test_put_back_undo_that_fails_needs_recovery`, `test_put_back_checks_every_holding_file_before_moving_any`, `test_put_back_refuses_a_folder_turned_link`, `test_put_back_never_follows_a_folder_turned_link_mid_photo`, `test_put_back_refuses_a_link_in_holding`, `test_put_back_leaves_unsettled_photo_untouched`, `test_put_back_reports_a_held_photo_recovery_couldnt_settle`, `test_put_back_reports_a_photo_with_files_gone_from_holding`, `test_history_rows_of_a_restored_photo_dont_lock_the_batch`; M `test_put_back_never_follows_a_folder_turned_link` |
+| Stuck states have a plain message (notices), and finding them changes nothing | N `test_waiting_batch_unreachable`, `test_waiting_batch_holding_is_a_link`, `test_waiting_batch_other`, `test_name_taken_notice`, `test_partly_back_notice`, `test_files_gone_notice`, `test_no_notices_for_a_healthy_library`, `test_notices_never_change_anything`, `test_notices_order_is_stable` |
+| A file Culler isn't allowed to read is blocked with its own reason | P `test_permission_error_has_its_own_reason`; M `test_unreadable_copy_has_its_own_reason`; H `test_put_back_and_empty_say_when_a_held_file_cant_be_read` |
+| One Culler per data folder (so one mover per catalog) | I `test_second_process_is_refused`, `test_lock_is_freed_when_the_holder_dies`, `test_reentrant_in_one_process`, `test_two_catalogs_same_folder_one_process`, `test_catalog_refused_when_another_process_holds_it`, `test_catalog_close_releases`, `test_unwritable_data_folder_gives_a_clear_error`, `test_cli_refuses_a_second_instance` |
 | Never: delete or move a file not in the catalog | P `test_orphan_sidecar_never_planned`, `test_photo_from_another_library_is_blocked`; M `test_untouched_files_untouched`; H `test_put_back_never_moves_a_file_paired_to_a_held_photo`, `test_empty_refuses_an_odd_file` |
 | Never: act on a plan the user didn't confirm | M `test_wrong_count_expired_reused_unknown_plan_refused`, `test_two_plans_confirmed_at_once_dont_disturb_each_other`; P `test_a_plan_with_nothing_movable_is_still_stored`. The "in the UI" half is Phase 5 |
 | Never: remove from a cloud source | Phase 10, no code yet |

@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -402,6 +403,31 @@ def test_copy_rehash_mismatch_skips_photo(lib: Lib) -> None:
     assert held_in(lib, keeper) is None
     assert result.batch_id is None  # nothing moved: no batch
     assert Reasons.COPY_MISMATCH == "Its copy no longer matches it byte for byte."
+
+
+NO_PERMISSIONS = pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+
+
+@NO_PERMISSIONS
+def test_unreadable_copy_has_its_own_reason(lib: Lib) -> None:
+    """The copy that stays can't be read again: not readable, not "no longer matches"."""
+    assert_in_temp(lib.root)
+    keeper_rel, backup_rel, _ = lib.m.copy_sets[0].files
+    backup = lib.photo_of(backup_rel)
+    plan_id = planned(lib, [backup])
+    path = lib.path(keeper_rel)
+    path.chmod(0)
+    try:
+        result = confirm(lib, plan_id)
+    finally:
+        path.chmod(0o644)
+
+    assert result.skipped == [Blocked(backup, Reasons.NO_ACCESS)]
+    assert result.moved == [] and result.batch_id is None
+    assert lib.path(backup_rel).is_file() and held_in(lib, backup) is None
 
 
 def test_copy_that_matches_moves(lib: Lib) -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,7 @@ from culler.analyze.runner import analyze_library
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
 from culler.group.stacks import group_library
 from culler.safety import holding
-from culler.safety.checks import Blocked
+from culler.safety.checks import Blocked, Reasons
 from culler.safety.holding import (
     BatchInfo,
     EmptyResult,
@@ -1006,6 +1007,31 @@ def test_empty_refuses_a_photo_partly_moved_back_by_hand(
     assert photo_status(lib, side) == "present"
     assert held_in(lib, side) == result.batch_id
     assert {journal(lib, result.batch_id)[r] for r in rels} == {(side, 1)}
+    assert batch_state(lib, result.batch_id) == "held"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_put_back_and_empty_say_when_a_held_file_cant_be_read(lib: Lib) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    locked = batch_dir(lib, result.folder) / "sidecars"
+    assert_in_temp(locked)
+    locked.chmod(0)
+    try:
+        back = do_put_back(lib, result.batch_id)
+        out = do_empty(lib, result.batch_id, never_trash, permanent=True)
+    finally:
+        locked.chmod(0o755)
+
+    assert back.restored == [] and back.not_restored == [Blocked(side, Reasons.NO_ACCESS)]
+    assert out.emptied == [] and out.refused == [Blocked(side, Reasons.NO_ACCESS)]
+    assert all(in_holding(lib, result.folder, r).is_file() for r in rels)
+    assert all(not lib.path(r).exists() for r in rels)
+    assert held_in(lib, side) == result.batch_id
     assert batch_state(lib, result.batch_id) == "held"
 
 
