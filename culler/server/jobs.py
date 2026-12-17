@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
-from culler.analyze.runner import LibraryUnreachable
+from culler.paths import LibraryUnreachable
 from culler.safety.plan import PlanError
 
 log = logging.getLogger(__name__)

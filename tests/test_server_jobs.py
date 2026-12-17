@@ -30,6 +30,7 @@ from culler.catalog.db import Catalog
 from culler.group.stacks import group_library
 from culler.paths import catalog_path
 from culler.safety.plan import PlanError
+from culler.scan import pairing, walk
 from culler.scan.scanner import add_library, scan_library
 from culler.server import routes_jobs, run
 from culler.server.jobs import REMOVALS, JobBusy, JobControl, JobKind, JobRunner, JobStatus
@@ -814,6 +815,29 @@ def test_an_update_of_an_unplugged_drive_marks_nothing_unreadable(
     drive.whole(synthetic_library)
 
 
+def test_a_drive_pulled_while_it_is_scanned(
+    drive: Drive, synthetic_library: Manifest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folders were listed, but their files can't be looked at any more."""
+    drive.whole(synthetic_library)
+    before, names = list(drive.catalog.conn.iterdump()), 0
+
+    def role_of(name: str) -> Any:
+        nonlocal names
+        names += 1
+        if names == 4:
+            drive.unplug()
+        return pairing.role_of(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(walk, "role_of", role_of)
+        drive.refused()
+    assert names >= 4
+    assert list(drive.catalog.conn.iterdump()) == before
+    drive.plug_in()
+    drive.whole(synthetic_library)
+
+
 @pytest.mark.parametrize("when", ["scan", "analyse", "copies"])
 def test_a_drive_unplugged_during_an_update(
     drive: Drive, synthetic_library: Manifest, monkeypatch: pytest.MonkeyPatch, when: str
@@ -995,8 +1019,10 @@ raise SystemExit(code)
 
 @pytest.mark.skipif(sys.platform == "win32", reason="signals to a child are POSIX only")
 @pytest.mark.parametrize("when", ["workers are starting", "some are saved"])
-def test_ctrl_c_in_a_terminal_stops_an_update(home: Path, tmp_path: Path, when: str) -> None:
-    """Ctrl+C reaches every process of the terminal's foreground group, workers too."""
+@pytest.mark.parametrize("name", ["SIGINT", "SIGHUP"])
+def test_a_terminal_stops_an_update(home: Path, tmp_path: Path, when: str, name: str) -> None:
+    """Ctrl+C and closing the terminal reach every process of its foreground group, workers
+    too."""
     photos = tmp_path / "photos"
     photos.mkdir()
     assert_in_temp(photos)
@@ -1019,7 +1045,7 @@ def test_ctrl_c_in_a_terminal_stops_an_update(home: Path, tmp_path: Path, when: 
 
         _until(far_enough, "the update to get going")
         if sys.platform != "win32":  # for mypy: this test never runs there
-            os.killpg(proc.pid, signal.SIGINT)
+            os.killpg(proc.pid, signal.Signals[name])
         assert proc.wait(timeout=60) == 0
         assert proc.stdout is not None
         shown = proc.stdout.read()

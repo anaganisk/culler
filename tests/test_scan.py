@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from culler.catalog.db import Catalog
-from culler.paths import extended
+from culler.paths import LibraryUnreachable, extended
 from culler.scan.scanner import ScanReport, add_library, scan_library
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest, build_stub_library
@@ -331,3 +331,18 @@ def test_held_photo_files_are_not_marked_missing(
     owners = {owner_of[rel] for rel in held_files}
     assert owners == {held}
     cat.close()
+
+
+def test_a_library_that_is_not_there_is_not_scanned(catalog: Catalog, tmp_path: Path) -> None:
+    root = tmp_path / "Photos"
+    assert_in_temp(root)
+    root.mkdir()
+    (root / "a.jpg").write_bytes(b"x")
+    library = add_library(catalog, root)
+    scan_library(catalog, library)
+    before = list(catalog.conn.iterdump())
+    root.rename(tmp_path / "unplugged")
+    with pytest.raises(LibraryUnreachable) as info:
+        scan_library(catalog, library)
+    assert str(info.value) == f"Culler can't reach {root}. Connect the drive and try again."
+    assert list(catalog.conn.iterdump()) == before

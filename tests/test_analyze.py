@@ -17,19 +17,19 @@ from PIL import Image
 
 from culler.analyze import runner
 from culler.analyze.cache import cache_dir, write_jpeg
-from culler.analyze.decode import DecodeError, decode
+from culler.analyze.decode import DecodeError, DecoderMissing, decode
 from culler.analyze.hashing import CHUNK, HashStopped, full_hash, quick_hash
 from culler.analyze.metrics import hamming
 from culler.analyze.rawmeta import read_raw_metadata
 from culler.analyze.runner import (
     AnalyzeReport,
-    LibraryUnreachable,
     analyze_library,
     confirm_copies,
     unsigned64,
 )
 from culler.analyze.worker import Task, run
 from culler.catalog.db import Catalog
+from culler.paths import LibraryUnreachable
 from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
 from tests.fixtures.dng import make_dng
@@ -351,7 +351,7 @@ if sys.platform != "win32":  # it has no signal masks
 
         monkeypatch.setattr(signal, "pthread_sigmask", interrupted)
         try:
-            with pytest.raises(KeyboardInterrupt), runner._ctrl_c_blocked():
+            with pytest.raises(KeyboardInterrupt), runner._terminal_signals_blocked():
                 pytest.fail("not reached")
             assert real(signal.SIG_BLOCK, ()) == before
         finally:
@@ -765,3 +765,81 @@ def test_a_drive_unplugged_while_copies_are_confirmed(
                 analyze_library(cat, lib, workers=0)
         away.rename(root)
         assert analyze_library(cat, lib, workers=0).full_hashed == 3
+
+
+def test_an_old_read_error_goes_when_only_the_decoder_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.worker as worker_mod
+
+    root, cat, lib = _small(tmp_path, {"a.heic": b"heic" * 100})
+    (root / "a.heic").rename(root / "away")
+
+    def missing(path: Path, role: str) -> Any:
+        raise DecoderMissing("needs the extra")
+
+    monkeypatch.setattr(worker_mod, "decode", missing)
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        assert str(analysis(cat)["a.heic"]["error"]).startswith("Couldn't read the file: ")
+        (root / "away").rename(root / "a.heic")
+        assert analyze_library(cat, lib, workers=0).decoder_missing == 1
+        assert (analysis(cat), _queued(cat)) == ({}, {"a.heic"})
+
+
+def test_a_thumbnail_that_cannot_be_saved_leaves_the_photo_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is wrong with the photo: Culler's own disk is full."""
+    import culler.analyze.worker as worker_mod
+
+    _, cat, lib = _small(tmp_path, {"a.jpg": encode_jpeg(scene(1))})
+
+    def full(*args: Any) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with closing(cat):
+        with monkeypatch.context() as patch:
+            patch.setattr(worker_mod, "write_jpeg", full)
+            report = analyze_library(cat, lib, workers=0)
+        assert (report.analysed, report.errors, _queued(cat)) == (0, 1, {"a.jpg"})
+        error = analysis(cat)["a.jpg"]["error"]
+        assert (
+            error == f"Couldn't analyse the photo: [Errno {errno.ENOSPC}] No space left on device"
+        )
+        analyze_library(cat, lib, workers=0)
+        row = analysis(cat)["a.jpg"]
+        assert (row["error"], bool(row["thumb"]), _queued(cat)) == (None, True, set())
+
+
+if sys.platform != "win32":
+
+    def test_a_thumbnail_the_disk_really_refuses(tmp_path: Path) -> None:
+        """Writing straight to the file, Pillow cut the picture short here without an error."""
+        import resource
+
+        path = tmp_path / "a.jpg"
+        path.write_bytes(encode_jpeg(scene(1)))
+        before = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (2000, before[1]))  # bytes in one file
+        try:
+            result = run(Task(1, str(path), "jpeg", True, str(tmp_path / "cache")))
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, before)
+        assert (result.unread, result.analysed) == (True, False)
+        assert result.error and result.error.startswith("Couldn't analyse the photo: [Errno ")
+
+
+def test_a_photo_that_cannot_be_measured_is_not_queued_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.worker as worker_mod
+
+    def broken(*args: Any) -> Any:
+        raise OSError("encoder error -2 when writing image file")  # no error number
+
+    monkeypatch.setattr(worker_mod, "write_jpeg", broken)
+    _, cat, lib = _small(tmp_path, {"a.jpg": encode_jpeg(scene(1))})
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        assert (bool(analysis(cat)["a.jpg"]["error"]), _queued(cat)) == (True, set())

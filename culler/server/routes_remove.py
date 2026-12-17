@@ -16,9 +16,9 @@ from typing import Annotated, Final
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
-from culler.analyze.runner import check_reachable
 from culler.catalog import browse
 from culler.catalog.db import Catalog
+from culler.paths import check_reachable
 from culler.safety.checks import Blocked
 from culler.safety.holding import empty_batch, put_back
 from culler.safety.move import confirm_and_move, recover_interrupted
@@ -54,7 +54,8 @@ class EmptyConfirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     typed: StrictStr
-    photo_count: StrictInt  # how many photos the user saw in the batch
+    photo_count: StrictInt  # how many photos the user saw in the batch...
+    contents: StrictStr  # ...and which, as the Holding area or the batch's photos gave it
     permanent: StrictBool = False
 
 
@@ -95,19 +96,21 @@ def _batch_photos(conn: sqlite3.Connection, batch_id: int) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
-def _held(conn: sqlite3.Connection, batch_id: int) -> set[int]:
-    """The photos the Holding area shows for this batch, which are those Empty deletes."""
-    rows = conn.execute("SELECT id FROM photos WHERE held_batch_id = ?", (batch_id,))
-    return {int(r[0]) for r in rows}
+def _as_shown(conn: sqlite3.Connection, batch_id: int, body: EmptyConfirmation) -> bool:
+    """Whether the batch holds exactly the photos the user saw."""
+    held = browse.held_photos(conn, [batch_id])[batch_id]
+    contents = browse.contents_of(batch_id, held)
+    return (len(held), contents) == (body.photo_count, body.contents)
 
 
-def _settle_as_shown(catalog: Catalog, library_id: int, batch_id: int, seen: int) -> None:
+def _settle_as_shown(
+    catalog: Catalog, library_id: int, batch_id: int, body: EmptyConfirmation
+) -> None:
     """Finish a move that was cut short, and refuse if the batch isn't what the user saw then.
     `empty_batch` recovers too, but would go on to delete a photo that this adds."""
     conn = catalog.conn
-    before = _held(conn, batch_id)
     recover_interrupted(catalog, library_id)
-    if _held(conn, batch_id) != before or len(before) != seen:
+    if not _as_shown(conn, batch_id, body):
         raise PlanError(BATCH_CHANGED)
     # A photo that still waits might be settled a moment later, by `empty_batch`.
     waiting = conn.execute(
@@ -213,15 +216,15 @@ def router(ctx: ServerContext) -> APIRouter:
     @api.post("/batches/{batch_id}/empty", status_code=202)
     def empty(batch_id: Id, body: EmptyConfirmation) -> JobStatus:
         def work(control: JobControl) -> Json:
-            _settle_as_shown(catalog, library_id, batch_id, body.photo_count)
             names = _names(catalog.conn, _batch_photos(catalog.conn, batch_id))
+            _settle_as_shown(catalog, library_id, batch_id, body)
             done = empty_batch(
                 catalog, batch_id, body.typed, permanent=body.permanent, trash=ctx.trash
             )
             return {"emptied": done.emptied, "refused": _why(done.refused, names)}
 
         def check() -> None:
-            if len(_held(catalog.conn, batch_id)) != body.photo_count:
+            if not _as_shown(catalog.conn, batch_id, body):
                 raise ApiError(409, "batch_changed", BATCH_CHANGED)
 
         library_id = library_of_batch(batch_id)

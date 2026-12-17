@@ -9,6 +9,7 @@ than two of them is not shown, counted or pointed to: there is nothing left to c
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -113,6 +114,11 @@ class PhotoPage:
 
 
 @dataclass(frozen=True)
+class HeldPage(PhotoPage):
+    contents: str  # see `contents_of`
+
+
+@dataclass(frozen=True)
 class PileMember:
     photo: PhotoCard
     score: float
@@ -169,7 +175,7 @@ class _HasPath(Protocol):
 
 
 @contextmanager
-def _one_moment(conn: sqlite3.Connection) -> Iterator[None]:
+def one_moment(conn: sqlite3.Connection) -> Iterator[None]:
     """Every read in here sees the catalog as it was at the first one."""
     if conn.in_transaction:
         yield
@@ -345,7 +351,7 @@ def photos_page(
     args: tuple[int, ...] = (library_id,)
     if flag is not None:
         where, args = f"{where} AND p.flag = ?", (*args, flag)
-    with _one_moment(conn):
+    with one_moment(conn):
         start = ("", 0)
         if after is not None:
             row = conn.execute(
@@ -362,12 +368,31 @@ def photos_page(
         return _photo_page(conn, listed, args, start, int(total), limit)
 
 
+def contents_of(batch_id: int, photo_ids: Iterable[int]) -> str:
+    """A short hash that stands for exactly these photos in this batch. Empty sends back the
+    one it was shown: a number alone could hide that one photo took the place of another."""
+    text = f"{batch_id}:{','.join(str(i) for i in sorted(photo_ids))}"
+    return hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
+
+
+def held_photos(conn: sqlite3.Connection, batch_ids: Iterable[int]) -> dict[int, list[int]]:
+    """The photos each of these batches holds."""
+    held: dict[int, list[int]] = {i: [] for i in batch_ids}
+    for batch_id, photo_id in conn.execute(
+        "SELECT held_batch_id, id FROM photos "
+        "WHERE held_batch_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(held)),),
+    ):
+        held[int(batch_id)].append(int(photo_id))
+    return held
+
+
 def batch_photos_page(
     conn: sqlite3.Connection, batch_id: int, *, after: int | None = None, limit: int
-) -> PhotoPage:
+) -> HeldPage:
     """The photos a batch of the holding area still holds, in the same order. `after` may have
     been put back since. Raises NotFound for an unknown batch, or if `after` was never in it."""
-    with _one_moment(conn):
+    with one_moment(conn):
         if conn.execute("SELECT 1 FROM batches WHERE id = ?", (batch_id,)).fetchone() is None:
             raise NotFound(f"No batch {batch_id}")
         start = ("", 0)
@@ -376,14 +401,13 @@ def batch_photos_page(
             if at is None and not _in_batch(conn, batch_id, after):
                 raise NotFound(f"No photo {after} in batch {batch_id}")
             start = (at or _LAST, after)
-        total = conn.execute(
-            "SELECT count(*) FROM photos WHERE held_batch_id = ?", (batch_id,)
-        ).fetchone()[0]
+        held = held_photos(conn, [batch_id])[batch_id]
         listed = f"""
             SELECT p.id, coalesce(t.at, {_UNKNOWN}) AS at
             FROM photos p LEFT JOIN ({_BATCH_TAKEN}) t ON t.id = p.id
             WHERE p.held_batch_id = ?"""
-        return _photo_page(conn, listed, (batch_id, batch_id), start, int(total), limit)
+        page = _photo_page(conn, listed, (batch_id, batch_id), start, len(held), limit)
+    return HeldPage(page.photos, page.next, page.total, contents_of(batch_id, held))
 
 
 def is_held(conn: sqlite3.Connection, photo_id: int) -> bool:
@@ -400,7 +424,7 @@ def is_held(conn: sqlite3.Connection, photo_id: int) -> bool:
 
 def photo(conn: sqlite3.Connection, photo_id: int) -> PhotoDetail:
     """Everything about one photo, held or not. Raises NotFound as `is_held` does."""
-    with _one_moment(conn):
+    with one_moment(conn):
         is_held(conn, photo_id)
         files = photo_files(conn, [photo_id]).get(photo_id, [])
         a = conn.execute(
@@ -429,7 +453,7 @@ def _tiles(blob: bytes | None) -> tuple[float, ...] | None:
 def thumb(conn: sqlite3.Connection, photo_id: int) -> str | None:
     """Where the photo's thumbnail is, relative to the cache folder. None if it has none.
     Raises NotFound as `is_held` does."""
-    with _one_moment(conn):
+    with one_moment(conn):
         is_held(conn, photo_id)
         file_id = _measured(photo_files(conn, [photo_id]).get(photo_id, []))
         row = conn.execute("SELECT thumb FROM analysis WHERE file_id = ?", (file_id,)).fetchone()
@@ -462,7 +486,7 @@ def _pick(stored: int, members: list[tuple[int, float]]) -> int:
 def current_pile(conn: sqlite3.Connection, pile_id: int) -> CurrentPile | None:
     """The pile as `piles_page` shows it: Our pick and the current photos. None if the pile
     is unknown or not shown."""
-    with _one_moment(conn):
+    with one_moment(conn):
         row = conn.execute(
             "SELECT library_id, pick_photo_id FROM stacks WHERE id = ?", (pile_id,)
         ).fetchone()
@@ -485,7 +509,7 @@ def piles_page(
         FROM stacks s JOIN stack_members m ON m.stack_id = s.id JOIN photos p ON p.id = m.photo_id
         WHERE s.library_id = ? AND (? IS NULL OR s.kind = ?) AND s.id > ? AND {CURRENT_SQL}
         GROUP BY s.id HAVING count(*) > 1"""
-    with _one_moment(conn):
+    with one_moment(conn):
         total, left = conn.execute(
             f"SELECT count(*), total(unmarked) FROM (SELECT max(p.flag = 0) AS unmarked {shown})",
             (library_id, kind, kind, 0),
@@ -539,7 +563,7 @@ def copies_page(
     conn: sqlite3.Connection, library_id: int, *, after: int | None = None, limit: int
 ) -> CopyPage:
     """Copy sets in id order. `total` and `bytes_back` cover the whole library."""
-    with _one_moment(conn):
+    with one_moment(conn):
         total, bytes_back = conn.execute(
             f"{_RANKED} SELECT count(*) FILTER (WHERE place = 1), "
             "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) FROM ranked WHERE n > 1",
@@ -577,7 +601,7 @@ def check_library(conn: sqlite3.Connection, library_id: int) -> None:
 
 def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
     """Every library with its counts, in the order they were added."""
-    with _one_moment(conn):
+    with one_moment(conn):
         photos = {
             int(r[0]): r
             for r in conn.execute(

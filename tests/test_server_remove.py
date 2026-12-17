@@ -110,15 +110,21 @@ class Remover:
         assert_in_temp(self.lib.root)
         return self.http.post(f"/api/batches/{batch}/put-back", json={"photo_ids": ids})
 
-    def shown(self, batch: int) -> int:
-        """How many photos the Holding area shows for this batch."""
+    def seen(self, batch: int) -> dict[str, object]:
+        """What the Holding area shows of this batch, as Empty must send it back."""
         rows = self.http.get(f"/api/libraries/{self.lib.lib}/holding").json()["batches"]
-        return sum(int(b["photo_count"]) for b in rows if b["id"] == batch)
+        for row in rows:
+            if row["id"] == batch:
+                return {"photo_count": row["photo_count"], "contents": row["contents"]}
+        return {"photo_count": 0, "contents": ""}
+
+    def shown(self, batch: int) -> object:
+        return self.seen(batch)["photo_count"]
 
     def empty(self, batch: int, typed: object = "empty", **more: object) -> Any:
-        """Empty a batch as shown now, unless `photo_count` says something else."""
+        """Empty a batch as shown now, unless `more` says something else."""
         assert_in_temp(self.lib.root)
-        body = {"typed": typed, "photo_count": self.shown(batch), **more}
+        body = {"typed": typed, **self.seen(batch), **more}
         return self.http.post(f"/api/batches/{batch}/empty", json=body)
 
     def planned(self, ids: list[int] | None) -> Any:
@@ -691,12 +697,12 @@ def test_empty_never_deletes_a_photo_that_recovery_adds(
     [batch] = _moving(api)
     assert api.shown(batch) == 2
     held = api.held_files(batch)
-    answer = api.empty(batch, photo_count=2, permanent=permanent)
+    answer = api.empty(batch, permanent=permanent)
     assert api.failure(answer, "empty") == BATCH_CHANGED
     assert (api.held_files(batch), api.trash.paths) == (held, [])
     assert (batch_state(api.lib, batch), api.shown(batch)) == ("held", 3)
     # Looked at again, it can go.
-    result = api.result(api.empty(batch, photo_count=3, permanent=permanent), "empty")
+    result = api.result(api.empty(batch, permanent=permanent), "empty")
     assert result == {"emptied": sorted(ids), "refused": []}
 
 
@@ -717,7 +723,7 @@ def test_empty_never_deletes_a_photo_that_only_the_second_recovery_adds(
 
     monkeypatch.setattr(routes_remove, "recover_interrupted", locked_at_first)
     held = api.held_files(batch)
-    answer = api.empty(batch, photo_count=2, permanent=permanent)
+    answer = api.empty(batch, permanent=permanent)
     assert api.failure(answer, "empty") == REMOVAL_FAILED
     assert calls == [api.lib.lib]
     assert (api.held_files(batch), api.trash.paths) == (held, [])
@@ -731,6 +737,67 @@ def test_empty_with_a_wrong_count_does_nothing(api: Remover, count: int) -> None
     _refused(api.empty(batch, photo_count=count), 409, "batch_changed", BATCH_CHANGED)
     assert (snapshot(api.lib.root), api.ctx.jobs.current()) == (before, last)
     assert api.trash.paths == []
+
+
+@pytest.mark.parametrize("contents", ["", "0", "é", "0" * 10_000])
+def test_empty_with_the_wrong_contents_does_nothing(api: Remover, contents: str) -> None:
+    batch, other = (api.hold([i]) for i in three(api.lib)[:2])
+    assert api.seen(batch)["contents"] != api.seen(other)["contents"]
+    before, last = snapshot(api.lib.root), api.ctx.jobs.current()
+    for wrong in (contents, api.seen(other)["contents"]):
+        _refused(api.empty(batch, contents=wrong), 409, "batch_changed", BATCH_CHANGED)
+    assert (snapshot(api.lib.root), api.ctx.jobs.current()) == (before, last)
+    assert api.trash.paths == []
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["", "restarted"])
+@pytest.mark.parametrize("permanent", [False, True])
+def test_empty_never_deletes_a_photo_that_took_the_place_of_another(
+    api: Remover, monkeypatch: pytest.MonkeyPatch, permanent: bool, restart: bool
+) -> None:
+    """Two tabs. The first shows two photos. The second puts one back, and recovery adds a
+    third. Again there are two, but not the same two."""
+    ids = three(api.lib)
+    _cut_short(api, monkeypatch, ids, renames=sum(len(files_of(api.lib, i)) for i in ids))
+    [batch] = _moving(api)
+    seen = api.seen(batch)
+    assert seen["photo_count"] == 2
+    [first, *_] = api.http.get(f"/api/batches/{batch}/photos").json()["photos"]
+    if restart:
+        api.restart()
+        routes_jobs.start_recovery(api.ctx)
+        _ended(api.ctx.jobs)
+    assert api.result(api.put_back(batch, [first["id"]]), "put_back")["not_restored"] == []
+    assert (api.shown(batch), batch_state(api.lib, batch)) == (2, "held")
+    before, last = snapshot(api.lib.root), api.ctx.jobs.current()
+    answer = api.empty(batch, permanent=permanent, **seen)
+    _refused(answer, 409, "batch_changed", BATCH_CHANGED)
+    assert (snapshot(api.lib.root), api.ctx.jobs.current()) == (before, last)
+    assert api.trash.paths == []
+    # Looked at again, those two can go.
+    result = api.result(api.empty(batch, permanent=permanent), "empty")
+    assert result == {"emptied": sorted(set(ids) - {first["id"]}), "refused": []}
+
+
+def test_empty_looks_again_inside_its_job(api: Remover, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever recovery does there, only the photos shown may go."""
+    ids = three(api.lib)
+    batch = api.hold(ids)
+    seen = api.seen(batch)
+
+    def swaps(catalog: Catalog, library_id: int) -> list[int]:
+        with catalog.write() as conn:
+            conn.execute("UPDATE photos SET held_batch_id = NULL WHERE id = ?", (ids[0],))
+            conn.execute(
+                "UPDATE photos SET held_batch_id = ? WHERE id = ?",
+                (batch, api.lib.photo_of(api.lib.m.no_exif[0])),
+            )
+        return []
+
+    monkeypatch.setattr(routes_remove, "recover_interrupted", swaps)
+    held = api.held_files(batch)
+    assert api.failure(api.empty(batch, **seen), "empty") == BATCH_CHANGED
+    assert (api.held_files(batch), api.trash.paths) == (held, [])
 
 
 # --- A move cut short ----------------------------------------------------------------------
@@ -838,7 +905,7 @@ def test_removing_from_an_unplugged_drive_says_so(api: Remover) -> None:
     pair, spaces, _ = three(api.lib)
     batch = api.hold([pair])
     plan = api.planned([spaces])["id"]
-    count = api.shown(batch)
+    seen = api.seen(batch)
     last, away = api.ctx.jobs.current(), api.lib.root.with_name("unplugged")
     api.lib.root.rename(away)
     before = snapshot(away)
@@ -849,8 +916,8 @@ def test_removing_from_an_unplugged_drive_says_so(api: Remover) -> None:
         api.confirm(plan, 1),
         api.put_back(batch),
         api.put_back(batch, [pair]),
-        api.empty(batch, photo_count=count),
-        api.empty(batch, photo_count=count, permanent=True),
+        api.empty(batch, **seen),
+        api.empty(batch, permanent=True, **seen),
     ):
         _refused(answer, 409, "unreachable", message)
     assert api.ctx.jobs.current() == last  # no job
@@ -936,18 +1003,22 @@ def test_the_count_is_strict(api: Remover, body: object) -> None:
     "body",
     [
         {},
-        {"photo_count": 1},
-        {"photo_count": 1, "typed": None},
-        {"photo_count": 1, "typed": ["empty"]},
-        {"photo_count": 1, "typed": "empty", "permanent": "true"},
-        {"photo_count": 1, "typed": "empty", "permanent": 1},
-        {"photo_count": 1, "typed": "empty", "permanent": None},
-        {"photo_count": 1, "typed": "empty", "permanently": True},
-        {"typed": "empty"},
-        {"photo_count": None, "typed": "empty"},
-        {"photo_count": "1", "typed": "empty"},
-        {"photo_count": 1.0, "typed": "empty"},
-        {"photo_count": True, "typed": "empty"},
+        {"contents": "x", "photo_count": 1},
+        {"contents": "x", "photo_count": 1, "typed": None},
+        {"contents": "x", "photo_count": 1, "typed": ["empty"]},
+        {"contents": "x", "photo_count": 1, "typed": "empty", "permanent": "true"},
+        {"contents": "x", "photo_count": 1, "typed": "empty", "permanent": 1},
+        {"contents": "x", "photo_count": 1, "typed": "empty", "permanent": None},
+        {"contents": "x", "photo_count": 1, "typed": "empty", "permanently": True},
+        {"contents": "x", "typed": "empty"},
+        {"contents": "x", "photo_count": None, "typed": "empty"},
+        {"contents": "x", "photo_count": "1", "typed": "empty"},
+        {"contents": "x", "photo_count": 1.0, "typed": "empty"},
+        {"contents": "x", "photo_count": True, "typed": "empty"},
+        {"photo_count": 1, "typed": "empty"},
+        {"contents": None, "photo_count": 1, "typed": "empty"},
+        {"contents": 1, "photo_count": 1, "typed": "empty"},
+        {"contents": ["x"], "photo_count": 1, "typed": "empty"},
     ],
 )
 def test_empty_is_strict(api: Remover, body: object) -> None:

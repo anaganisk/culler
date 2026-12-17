@@ -18,10 +18,10 @@ from culler import __version__
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import DecodeError
 from culler.analyze.preview import CacheError, cached_preview, preview_path
-from culler.analyze.runner import reachable
 from culler.catalog import browse
 from culler.catalog.browse import PhotoCard, PhotoPage, PileKind
 from culler.catalog.marks import KEEP, NONE, SET_ASIDE
+from culler.paths import reachable
 from culler.safety.holding import batches
 from culler.safety.move import MOVE_LOCK
 from culler.safety.notices import notices
@@ -234,6 +234,9 @@ def router(ctx: ServerContext) -> APIRouter:
     def holding(library_id: Id) -> Json:
         with _found():
             browse.check_library(catalog.conn, library_id)
+        with browse.one_moment(catalog.conn):
+            rows = batches(catalog, library_id)
+            held = browse.held_photos(catalog.conn, [batch.id for batch in rows])
         return {
             "batches": [
                 {
@@ -242,17 +245,17 @@ def router(ctx: ServerContext) -> APIRouter:
                     "state": batch.state,
                     "photo_count": batch.photo_count,
                     "total_bytes": batch.total_bytes,
+                    "contents": browse.contents_of(batch.id, held[batch.id]),
                 }
-                for batch in batches(catalog, library_id)
+                for batch in rows
             ]
         }
 
     @api.get("/batches/{batch_id}/photos")
     def batch_photos(batch_id: Id, after: After = None, limit: PhotoLimit = 200) -> Json:
         with _found():
-            return _page_json(
-                browse.batch_photos_page(catalog.conn, batch_id, after=after, limit=limit)
-            )
+            page = browse.batch_photos_page(catalog.conn, batch_id, after=after, limit=limit)
+        return {**_page_json(page), "contents": page.contents}
 
     @api.get("/libraries/{library_id}/notices")
     def library_notices(library_id: Id) -> Json:

@@ -48,7 +48,7 @@ class Result:
     thumb: str | None = None
     error: str | None = None
     decoder_missing: bool = False
-    unread: bool = False  # the disk refused: nothing is known about the picture itself
+    unread: bool = False  # a disk refused: this says nothing about the picture itself
 
 
 _CHUNK = 1024 * 1024
@@ -121,7 +121,12 @@ def run(task: Task) -> Result:
         rel = cache_rel("thumbs", task.file_id, qh)
         write_jpeg(Path(task.cache_root), rel, thumb)
     except Exception as exc:  # one bad photo must never stop the run
-        return Result(task.file_id, qh, analysed=True, error=f"Couldn't analyse the photo: {exc}")
+        error = f"Couldn't analyse the photo: {exc}"
+        # An error number: the thumbnail couldn't be saved, because Culler's disk is full, say.
+        refused_write = isinstance(exc, OSError) and exc.errno is not None
+        return Result(
+            task.file_id, qh, analysed=not refused_write, error=error, unread=refused_write
+        )
     return Result(
         task.file_id,
         qh,

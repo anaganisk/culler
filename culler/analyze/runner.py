@@ -4,8 +4,9 @@
   so memory stays flat however big the library is.
 - Results are committed in batches; a stopped or crashed run resumes where it left off.
 - A picture that can't be opened gets an error recorded and the run carries on.
-- A file that the disk won't give gets one too, but stays queued: the next run tries again. If
-  that is because the library itself is gone (an unplugged drive), the run ends there.
+- A file that the disk won't give gets one too, but stays queued: the next run tries again. The
+  same if its thumbnail can't be saved. If the library itself is gone (an unplugged drive), the
+  run ends there.
 - Afterwards, files whose quick hashes collide get a full hash (copy candidates only).
 """
 
@@ -33,6 +34,7 @@ from culler.analyze.cache import cache_dir
 from culler.analyze.hashing import HashStopped, full_hash
 from culler.analyze.worker import Result, Task, run
 from culler.catalog.db import Catalog
+from culler.paths import LibraryUnreachable, check_reachable, reachable
 
 PAGE = 500
 BATCH = 200
@@ -70,26 +72,6 @@ def source_file(catalog: Catalog, photo_id: int) -> tuple[int, Path, str] | None
         (row["id"],),
     ).fetchone()
     return row["id"], Path(root["root"]).joinpath(*row["rel_path"].split("/")), row["role"]
-
-
-class LibraryUnreachable(Exception):
-    """The library's folder isn't there: an unplugged drive, say. Plain words for the user."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__(f"Culler can't reach {root}. Connect the drive and try again.")
-
-
-def reachable(root: Path) -> bool:
-    try:
-        return root.is_dir()
-    except OSError:
-        return False
-
-
-def check_reachable(root: Path) -> None:
-    """Raises LibraryUnreachable if the library's folder isn't there now."""
-    if not reachable(root):
-        raise LibraryUnreachable(root)
 
 
 @dataclass
@@ -130,6 +112,11 @@ def _save(catalog: Catalog, results: list[Result], report: AnalyzeReport) -> Non
     with catalog.write() as conn:
         for res in results:
             report.hashed += res.quick_hash is not None
+            if res.decoder_missing or not (res.analysed or res.error):
+                # The file could be read: an error from when it couldn't is out of date.
+                conn.execute(
+                    "DELETE FROM analysis WHERE file_id = ? AND error IS NOT NULL", (res.file_id,)
+                )
             if res.decoder_missing:
                 report.decoder_missing += 1
                 conn.execute(
@@ -166,10 +153,6 @@ def _save(catalog: Catalog, results: list[Result], report: AnalyzeReport) -> Non
                         res.error,
                     ),
                 )
-            else:  # only hashed: an error from when it couldn't be read is out of date
-                conn.execute(
-                    "DELETE FROM analysis WHERE file_id = ? AND error IS NOT NULL", (res.file_id,)
-                )
 
 
 def _signed64(value: int) -> int:
@@ -180,24 +163,28 @@ def unsigned64(value: int) -> int:
     return value + (1 << 64) if value < 0 else value
 
 
-# Ctrl+C in a terminal reaches the worker processes too. It would kill them and fail the run,
-# but whoever called us decides what it means (`stop`), so the workers never see it.
+# Ctrl+C in a terminal, and closing it (SIGHUP), reach the worker processes too. That would kill
+# them and fail the run, but whoever called us decides what it means (`stop`), so the workers
+# never see it.
 
 
-def _ignore_ctrl_c() -> None:
+def _ignore_the_terminal() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if sys.platform != "win32":
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
 
 @contextmanager
-def _ctrl_c_blocked() -> Iterator[None]:
-    """A process started in here begins with Ctrl+C blocked, which covers the moments before
-    `_ignore_ctrl_c` runs in it. Only this thread is affected. Windows has no such thing."""
+def _terminal_signals_blocked() -> Iterator[None]:
+    """A process started in here begins with those signals blocked, which covers the moments
+    before `_ignore_the_terminal` runs in it, and Python's own helper process, where nothing of
+    ours runs. Only this thread is affected. Windows has no such thing."""
     if sys.platform == "win32":
         yield
         return
     before = signal.pthread_sigmask(signal.SIG_BLOCK, ())  # only reads it
     try:  # blocking can itself end in KeyboardInterrupt, once the block is in place
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGHUP})
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
@@ -210,7 +197,7 @@ def _executor(workers: int) -> Executor:
     return ProcessPoolExecutor(
         max_workers=workers,
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_ignore_ctrl_c,
+        initializer=_ignore_the_terminal,
     )
 
 
@@ -239,7 +226,9 @@ def analyze_library(
     limit = max(1, workers) * 4
     lost = False  # the library's folder is gone
 
-    with _executor(workers) as pool:
+    with _terminal_signals_blocked():  # this starts Python's helper process
+        executor = _executor(workers)
+    with executor as pool:
         tasks = _tasks(catalog, library_id, root, cache)
         exhausted = False
         while True:
@@ -250,7 +239,7 @@ def analyze_library(
                 if task is None:
                     exhausted = True
                 else:
-                    with _ctrl_c_blocked():  # submitting is what starts the workers
+                    with _terminal_signals_blocked():  # submitting is what starts the workers
                         in_flight.add(pool.submit(run, task))
             if not in_flight:
                 break

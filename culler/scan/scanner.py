@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from culler.catalog.db import Catalog
+from culler.paths import check_reachable
 from culler.scan.pairing import group_folder, role_of
 from culler.scan.walk import Found, walk
 
@@ -58,11 +59,15 @@ def _under(folder: str, parents: list[str]) -> bool:
 
 
 def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
+    """Raises LibraryUnreachable, and writes nothing, if the library's folder isn't there."""
     row = catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,)).fetchone()
     if row is None:
         raise KeyError(f"No library {library_id}")
     started = time.time()
-    walked = walk(Path(row["root"]))
+    root = Path(row["root"])
+    walked = walk(root)
+    # If the drive went away meanwhile, files that were listed but not looked at seem missing.
+    check_reachable(root)
     report = ScanReport(
         library_id,
         seen=len(walked.files),

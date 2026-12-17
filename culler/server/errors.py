@@ -12,7 +12,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from culler.analyze.runner import LibraryUnreachable
+from culler.paths import LibraryUnreachable
 from culler.safety.plan import PlanError
 from culler.server.jobs import JobBusy
 

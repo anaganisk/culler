@@ -7,6 +7,7 @@ import functools
 import inspect
 import io
 import os
+import re
 import shutil
 import sys
 import threading
@@ -32,6 +33,7 @@ from culler.analyze.preview import preview_path
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
 from culler.paths import data_dir
+from culler.safety.holding import put_back
 from culler.safety.move import MOVE_LOCK, confirm_and_move
 from culler.safety.notices import notices
 from culler.safety.plan import make_plan
@@ -850,19 +852,44 @@ def test_holding(api: Api) -> None:
     batch = _move(api.lib, rels)
     [row] = api.get(path)["batches"]
     assert abs(row.pop("created_at") - time.time()) < 3600
+    contents = row.pop("contents")
     assert row == {"id": batch, "state": "held", "photo_count": 3, "total_bytes": size}
-    held = api.get(f"/api/batches/{batch}/photos")["photos"]
+    page = api.get(f"/api/batches/{batch}/photos")
+    held = page["photos"]
+    assert page["contents"] == contents
     expected = [{**p, "pile_id": None} for p in before.values() if p["id"] in ids]
     assert held == expected
     assert not {p["id"] for p in api.all("photos", "photos", limit=500)} & set(ids)
     # A page at a time, for a batch of thousands.
     page = api.get(f"/api/batches/{batch}/photos", limit=2)
     assert (page["photos"], page["next"], page["total"]) == (held[:2], held[1]["id"], 3)
+    assert page["contents"] == contents
     page = api.get(f"/api/batches/{batch}/photos", limit=2, after=page["next"])
-    assert (page["photos"], page["next"]) == (held[2:], None)
+    assert (page["photos"], page["next"], page["contents"]) == (held[2:], None, contents)
     for photo in ids:
         _picture(api.http.get(f"/api/photos/{photo}/thumb"))
         assert len(api.get(f"/api/photos/{photo}")["files"]) >= 1
+
+
+def test_contents_tells_which_photos_a_batch_holds(api: Api) -> None:
+    def contents() -> dict[int, str]:
+        rows = api.get(f"/api/libraries/{api.lib.lib}/holding")["batches"]
+        out = {int(b["id"]): str(b["contents"]) for b in rows}
+        for batch, value in out.items():
+            assert api.get(f"/api/batches/{batch}/photos", limit=1)["contents"] == value
+        return out
+
+    first = _move(api.lib, [api.lib.m.no_exif[0], "sidecars/IMG_0010.JPG"])
+    second = _move(api.lib, [api.lib.m.raw_only[0]])
+    before = contents()
+    assert before == contents()
+    assert len(set(before.values())) == 2
+    assert all(re.fullmatch("[0-9a-f]{32}", c) for c in before.values())
+    photo = api.lib.photo_of("sidecars/IMG_0010.JPG")
+    put_back(api.lib.cat, first, [photo])
+    after = contents()
+    assert (after[first] != before[first], after[second]) == (True, before[second])
+    assert "contents" not in api.get(f"/api/libraries/{api.lib.lib}/photos")
 
 
 def test_a_held_photo_never_shows_a_newer_file(api: Api) -> None:

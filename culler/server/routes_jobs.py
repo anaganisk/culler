@@ -11,9 +11,10 @@ from typing import Final
 
 from fastapi import APIRouter, HTTPException
 
-from culler.analyze.runner import AnalyzeReport, analyze_library, check_reachable
+from culler.analyze.runner import AnalyzeReport, analyze_library
 from culler.catalog.db import Catalog
 from culler.group.stacks import GroupReport, group_library
+from culler.paths import check_reachable
 from culler.safety.move import recover_interrupted
 from culler.scan.scanner import ScanReport, scan_library
 from culler.server.context import ServerContext
