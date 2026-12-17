@@ -66,7 +66,14 @@ Newest at the bottom. Format: date, decision, why.
 - **2026-12-17** If sending to Trash fails partway through a photo, the files already removed stay removed and are marked missing; the photo stays held with the rest. Empty can resume after a crash: files already gone from the Holding area count as done.
 - **2026-12-17** Put them back keeps the batch's journal as history and never changes Keep or Set aside marks.
 - **2026-12-17** Names with backslashes or drive-like names (legal on macOS and Linux) can't be removed by Culler. This errs on the safe side.
+- **2026-12-17** A photo with copies leaves only if one copy that stays has a byte-identical file for every file of it (RAW and JPEG alike, not just the main one). Otherwise it's blocked: "Not every file of it has a copy that stays."
+- **2026-12-17** Empty refuses a photo that is partly back where it was (a file moved back by hand), and touches none of its files.
+- **2026-12-17** Analysis skips photos in the Holding area; they are analysed again after Put them back if needed.
+- **2026-12-17** The copy check trusts the catalog hash of the leaving photo once its size and modified time are confirmed, and re-reads the copy that stays (once per confirm, however many photos it covers).
+- **2026-12-17** A confirm where no photo passes the checks makes no batch and no folder.
+- **2026-12-17** If recovery of one batch fails partway, that batch waits for next time and the other batches are still recovered.
 - **2026-12-17** Known gap: no-overwrite is check-then-rename, so a file appearing in that instant on macOS or Linux could be replaced. An atomic no-replace rename is a later improvement.
 - **2026-12-17** Known gap: the move lock is per process. Two Culler processes on one catalog aren't supported.
 - **2026-12-17** Known gap: a batch left waiting for recovery (unreachable drive, Holding area folder replaced by a link) needs a message in the UI (Phase 5/6).
 - **2026-12-17** Known gap: a permission error reading a file is reported as "A file is missing."
+- **2026-12-17** Known gap: re-hashing copies at confirm has no progress or cancel yet.

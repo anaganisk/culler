@@ -44,9 +44,12 @@ IS_SOURCE_SQL = f"""NOT EXISTS (
 _SOURCE_FILE = f"""
     SELECT f.id, f.rel_path, f.role FROM files f
     WHERE f.photo_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {IS_SOURCE_SQL}"""
+# Files of a photo in the holding area aren't at their paths: they wait until put back.
+_NOT_HELD = """NOT EXISTS (
+    SELECT 1 FROM photos hp WHERE hp.id = f.photo_id AND hp.held_batch_id IS NOT NULL)"""
 _TODO = f"""
     FROM files f
-    WHERE f.library_id = ? AND f.state = 'present' AND f.role != 'xmp'
+    WHERE f.library_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {_NOT_HELD}
       AND (f.needs_analysis = 1
            OR ({IS_SOURCE_SQL} AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.file_id = f.id)))
 """
@@ -225,10 +228,10 @@ def confirm_copies(catalog: Catalog, library_id: int) -> int:
     with ThreadPoolExecutor(max_workers=4) as pool:  # hashing releases the GIL; I/O bound
         while True:
             rows = catalog.conn.execute(
-                """
+                f"""
                 SELECT f.id, f.rel_path FROM files f
                 WHERE f.library_id = ? AND f.state = 'present' AND f.full_hash IS NULL
-                  AND f.id > ?
+                  AND f.id > ? AND {_NOT_HELD}
                   AND f.quick_hash IN (
                       SELECT quick_hash FROM files
                       WHERE library_id = ? AND state = 'present' AND quick_hash IS NOT NULL

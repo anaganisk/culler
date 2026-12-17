@@ -29,6 +29,7 @@ class Reasons:
     NOT_IN_LIBRARY: Final = "It isn't in this library."
     COPY_MISMATCH: Final = "Its copy no longer matches it byte for byte."
     NO_COPY_STAYS: Final = "None of its copies would stay."
+    NOT_ALL_COPIED: Final = "Not every file of it has a copy that stays."
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,30 @@ def safe_path(root: Path, rel_path: str) -> Path | None:
     if parts is None or parts[0].casefold() == HOLDING_DIR:
         return None
     return _under_root(root, parts)
+
+
+def lexists(p: Path) -> bool:
+    """Anything at `p`, even a dangling link."""
+    return p.exists() or p.is_symlink()
+
+
+def is_real_dir(p: Path) -> bool:
+    """A folder, not a link or junction to one."""
+    try:
+        return p.is_dir() and not p.is_symlink() and not p.is_junction()
+    except OSError:
+        return False
+
+
+def holding_reachable(root: Path, folder: str) -> bool:
+    """The library root and `.culler-holding/<folder>` are there, real folders, unmoved."""
+    try:
+        if not is_real_dir(root) or root.resolve() != root:
+            return False
+    except (OSError, RuntimeError):
+        return False
+    hold = root / HOLDING_DIR
+    return is_real_dir(hold) and is_real_dir(hold / folder)
 
 
 def held_path(root: Path, folder: str, rel_path: str) -> Path | None:

@@ -12,6 +12,7 @@ import errno
 import os
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -19,7 +20,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from culler.analyze.hashing import full_hash
-from culler.analyze.runner import IS_SOURCE_SQL
 from culler.catalog.db import Catalog
 from culler.paths import extended
 from culler.safety.checks import (
@@ -30,7 +30,9 @@ from culler.safety.checks import (
     check_file,
     check_photo,
     held_path,
+    holding_reachable,
     last_in_stack,
+    lexists,
     photo_files,
     safe_path,
 )
@@ -45,8 +47,8 @@ _SETUP_FAILED = "Culler couldn't set up the holding area safely. Nothing was mov
 
 @dataclass(frozen=True)
 class MoveResult:
-    batch_id: int
-    folder: str
+    batch_id: int | None  # None (and no folder) when nothing moved
+    folder: str | None
     moved: list[int]
     skipped: list[Blocked]
 
@@ -61,10 +63,6 @@ def new_batch_folder(now: float) -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + "-" + secrets.token_hex(3)
 
 
-def _lexists(p: Path) -> bool:
-    return p.exists() or p.is_symlink()
-
-
 def move_no_clobber(src: Path, dst: Path) -> None:
     """Rename `src` to `dst`, never replacing anything. Never a copy-then-delete.
 
@@ -72,7 +70,7 @@ def move_no_clobber(src: Path, dst: Path) -> None:
     fails, including across disks (EXDEV), raises its OSError.
     """
     s, d = extended(src), extended(dst)
-    if _lexists(d):
+    if lexists(d):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
     d.parent.mkdir(parents=True, exist_ok=True)
     s.rename(d)
@@ -99,7 +97,9 @@ def recover_interrupted(catalog: Catalog, library_id: int) -> list[int]:
       one exception is a photo the batch holds with nothing back at its old place: files
       gone from holding were emptied or deleted by hand, so it stays held for empty.
     Rows of photos already put back or emptied are history and are skipped.
-    The batch ends `held` if any photo is held, else `restored`.
+    The batch ends `held` if any photo is held, else `restored`. If a rename fails during
+    recovery and undoing it fails too, that batch stays `moving` with its photos counted
+    unsettled, and the other batches are still recovered.
     """
     with MOVE_LOCK:
         conn = catalog.conn
@@ -112,26 +112,22 @@ def recover_interrupted(catalog: Catalog, library_id: int) -> list[int]:
         ).fetchall()
         unresolved: list[int] = []
         for batch in batches:
-            unresolved += _recover_batch(catalog, root, int(batch[0]), str(batch[1]))
+            batch_id = int(batch[0])
+            try:
+                unresolved += _recover_batch(catalog, root, batch_id, str(batch[1]))
+            except OSError:
+                # A rename failed and so did undoing it: leave this batch `moving`, its
+                # photos unsettled, and go on with the others rather than wedge the library.
+                unresolved += [
+                    int(r[0])
+                    for r in conn.execute(
+                        "SELECT DISTINCT photo_id FROM batch_files WHERE batch_id = ? "
+                        "AND (moved = 0 OR photo_id IN "
+                        "(SELECT id FROM photos WHERE held_batch_id = ?)) ORDER BY photo_id",
+                        (batch_id, batch_id),
+                    )
+                ]
         return unresolved
-
-
-def _is_real_dir(p: Path) -> bool:
-    try:
-        return p.is_dir() and not p.is_symlink() and not p.is_junction()
-    except OSError:
-        return False
-
-
-def _holding_reachable(root: Path, folder: str) -> bool:
-    """The library root and `.culler-holding/<folder>` are there, real folders, unmoved."""
-    try:
-        if not _is_real_dir(root) or root.resolve() != root:
-            return False
-    except (OSError, RuntimeError):
-        return False
-    hold = holding_root(root)
-    return _is_real_dir(hold) and _is_real_dir(hold / folder)
 
 
 class NeedsRecovery(Exception):
@@ -176,7 +172,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
         by_photo.setdefault(int(r[0]), []).append(
             PhotoFile(int(r[1]), str(r[2]), int(r[3]), int(r[4]), "")
         )
-    if not _holding_reachable(root, folder):
+    if not holding_reachable(root, folder):
         # A drive unplugged, a folder renamed: don't conclude anything from absent files.
         return list(by_photo)
 
@@ -188,9 +184,9 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
         for f in files:
             held = held_path(root, folder, f.rel_path)
             orig = safe_path(root, f.rel_path)
-            if held is not None and _lexists(extended(held)):
+            if held is not None and lexists(extended(held)):
                 in_hold.append((f, held, orig))
-            elif orig is not None and held is not None and _lexists(extended(orig)):
+            elif orig is not None and held is not None and lexists(extended(orig)):
                 at_orig.append((f, orig, held))
             elif held is not None and orig is not None and pid in held_here:
                 # A held file safely absent from both places: emptied, or deleted by hand.
@@ -207,7 +203,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
         if not in_hold:
             held_now = False
         elif at_orig:
-            back = [(h, o) for _, h, o in in_hold if o is not None and not _lexists(extended(o))]
+            back = [(h, o) for _, h, o in in_hold if o is not None and not lexists(extended(o))]
             if len(back) == len(in_hold) and _move_all(back):
                 held_now = False
             else:
@@ -279,26 +275,66 @@ def _claim_plan(catalog: Catalog, plan_id: str, at: float) -> None:
             raise PlanError("This plan was already used.")
 
 
-def _source_path(conn: sqlite3.Connection, root: Path, photo_id: int) -> Path | None:
-    row = conn.execute(
-        f"SELECT f.rel_path FROM files f WHERE f.photo_id = ? AND f.state = 'present' "
-        f"AND f.role != 'xmp' AND {IS_SOURCE_SQL}",
-        (photo_id,),
-    ).fetchone()
-    return None if row is None else safe_path(root, str(row[0]))
+@dataclass(frozen=True)
+class _CopyFile:
+    path: Path | None  # None if the catalog path isn't safe
+    size: int
+    stored_hash: bytes | None
 
 
-def _hash(path: Path) -> bytes | None:
+# Fresh full hashes of one confirm call, keyed by (absolute path, size, mtime_ns): a copy
+# that stays for many leaving photos is read once.
+_HashCache = dict[tuple[str, int, int], bytes | None]
+
+
+def _copy_files(conn: sqlite3.Connection, root: Path, photo_id: int) -> list[_CopyFile]:
+    """The photo's present image files (no sidecars), as the catalog knows them."""
+    return [
+        _CopyFile(safe_path(root, str(r[0])), int(r[1]), None if r[2] is None else bytes(r[2]))
+        for r in conn.execute(
+            "SELECT rel_path, size, full_hash FROM files "
+            "WHERE photo_id = ? AND state = 'present' AND role != 'xmp' ORDER BY rel_path",
+            (photo_id,),
+        )
+    ]
+
+
+def _fresh_hash(path: Path | None, cache: _HashCache) -> bytes | None:
+    """The file's full hash read now, or None if it isn't a regular file or can't be read."""
+    if path is None:
+        return None
     try:
-        return full_hash(extended(path))
+        st = extended(path).lstat()  # never follows a link
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        key = (str(path), st.st_size, st.st_mtime_ns)
+        if key not in cache:
+            digest: bytes | None = full_hash(extended(path))
+            after = extended(path).lstat()
+            if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                digest = None  # it changed while being read
+            cache[key] = digest
+        return cache[key]
     except OSError:
         return None
 
 
 def _copy_reason(
-    conn: sqlite3.Connection, root: Path, library_id: int, photo_id: int, batch: set[int]
+    conn: sqlite3.Connection,
+    root: Path,
+    library_id: int,
+    photo_id: int,
+    batch: set[int],
+    cache: _HashCache | None = None,
 ) -> str | None:
-    """S6: a photo with byte-identical copies needs one that stays, re-hashed equal now."""
+    """S6: a photo with byte-identical copies needs one copy that stays and holds every
+    file of it (not just the main one), and that copy is re-hashed now and must match.
+
+    The leaving photo's own hashes come from the catalog when stored: `check_photo` has
+    just confirmed each file's size and modified time. Only a file with no stored hash is
+    read. The copy that stays is always read again.
+    """
+    cache = {} if cache is None else cache
     sets = conn.execute(
         "SELECT s.id, s.keeper_photo_id FROM copy_members m "
         "JOIN copy_sets s ON s.id = m.copy_set_id "
@@ -321,12 +357,32 @@ def _copy_reason(
         )
         if not stayers:
             return Reasons.NO_COPY_STAYS
-        mine, theirs = _source_path(conn, root, photo_id), _source_path(conn, root, stayers[0])
-        if mine is None or theirs is None:
+        mine = _copy_files(conn, root, photo_id)
+        if not mine:
             return Reasons.COPY_MISMATCH
-        a, b = _hash(mine), _hash(theirs)
-        if a is None or b is None or a != b:
-            return Reasons.COPY_MISMATCH
+        wanted: list[tuple[int, bytes]] = []
+        for f in mine:
+            digest = f.stored_hash if f.stored_hash is not None else _fresh_hash(f.path, cache)
+            if digest is None:
+                return Reasons.COPY_MISMATCH
+            wanted.append((f.size, digest))
+        # The first stayer (keeper first, then lowest id) that, by the catalog, has a file
+        # of the same size and hash for every file of this photo.
+        for stayer in stayers:
+            theirs = _copy_files(conn, root, stayer)
+            matches: list[list[_CopyFile]] = [
+                [t for t in theirs if t.size == size and t.stored_hash == digest]
+                for size, digest in wanted
+            ]
+            if not all(matches):
+                continue
+            # Re-read the stayer's files now: one of them must still match each file.
+            for (_, digest), candidates in zip(wanted, matches, strict=True):
+                if not any(_fresh_hash(t.path, cache) == digest for t in candidates):
+                    return Reasons.COPY_MISMATCH
+            break
+        else:
+            return Reasons.NOT_ALL_COPIED
     return None
 
 
@@ -389,12 +445,16 @@ def confirm_and_move(
                 reasons[pid] = reason
         reasons.update(last_in_stack(conn, survivors))
         batch = {pid for pid in survivors if pid not in reasons}
+        cache: _HashCache = {}
         for pid in sorted(batch):
-            reason = _copy_reason(conn, root, library_id, pid, batch)
+            reason = _copy_reason(conn, root, library_id, pid, batch, cache)
             if reason is not None:
                 reasons[pid] = reason
         to_move = [pid for pid in ids if pid not in reasons]
         files = {pid: photo_files(conn, pid) for pid in to_move}
+        if not to_move:
+            # Nothing passed the checks: no batch, no folder.
+            return MoveResult(None, None, [], [Blocked(pid, reasons[pid]) for pid in ids])
 
         started = now()
         folder = new_batch_folder(started)

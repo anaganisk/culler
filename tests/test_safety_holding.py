@@ -9,11 +9,13 @@ from __future__ import annotations
 import errno
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 import send2trash
 
+from culler.analyze.runner import analyze_library
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
 from culler.group.stacks import group_library
 from culler.safety import holding
@@ -27,7 +29,6 @@ from culler.safety.holding import (
     put_back,
 )
 from culler.safety.move import (
-    MoveResult,
     NeedsRecovery,
     confirm_and_move,
     holding_root,
@@ -59,6 +60,7 @@ lib = tsp.lib
 
 UNSAFE = "It isn't safely inside the holding area, so Culler won't remove it."
 UNSETTLED = "Culler couldn't finish an earlier move for it. Nothing of it was changed."
+PARTLY_BACK = "Part of it is back where it was, so Culler won't remove the rest."
 
 
 class FakeTrash:
@@ -86,10 +88,21 @@ def never_trash(path: str) -> None:
     raise AssertionError(f"trash called for {path}")
 
 
-def moved(lib: Lib, ids: list[int]) -> MoveResult:
+@dataclass(frozen=True)
+class Held:
+    """A MoveResult whose batch exists (something moved)."""
+
+    batch_id: int
+    folder: str
+    moved: list[int]
+    skipped: list[Blocked]
+
+
+def moved(lib: Lib, ids: list[int]) -> Held:
     result = confirm(lib, planned(lib, ids))
     assert sorted(result.moved) == sorted(ids)
-    return result
+    assert result.batch_id is not None and result.folder is not None
+    return Held(result.batch_id, result.folder, result.moved, result.skipped)
 
 
 def batch_dir(lib: Lib, folder: str) -> Path:
@@ -700,6 +713,8 @@ def test_batches_lists_held_newest_first(lib: Lib) -> None:
     assert_in_temp(lib.root)
     first = confirm_and_move(lib.cat, planned(lib, ids[:2]), 2, now=lambda: 100.0)
     second = confirm_and_move(lib.cat, planned(lib, ids[2:]), 1, now=lambda: 200.0)
+    assert first.batch_id is not None and first.folder is not None
+    assert second.batch_id is not None and second.folder is not None
 
     def size(pid: int) -> int:
         return sum(
@@ -964,3 +979,64 @@ def test_empty_checks_the_file_is_really_gone(lib: Lib) -> None:
     assert {journal(lib, result.batch_id)[r] for r in rels} == {(side, 1)}
     assert held_in(lib, side) == result.batch_id
     assert batch_state(lib, result.batch_id) == "held"
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_empty_refuses_a_photo_partly_moved_back_by_hand(
+    lib: Lib, tmp_path: Path, permanent: bool
+) -> None:
+    """The user moved the JPEG of a held RAW+JPEG back to its place by hand: emptying the
+    rest would destroy the RAW while the JPEG lives on. Touch none of it."""
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)  # CR3, JPG, xmp
+    jpeg = rels[1]
+    in_holding(lib, result.folder, jpeg).rename(lib.path(jpeg))
+    jpeg_bytes = lib.path(jpeg).read_bytes()
+    raw_bytes = in_holding(lib, result.folder, rels[0]).read_bytes()
+
+    out = do_empty(lib, result.batch_id, never_trash, permanent=permanent)
+
+    assert out.emptied == []
+    assert out.refused == [Blocked(side, PARTLY_BACK)]
+    assert in_holding(lib, result.folder, rels[0]).read_bytes() == raw_bytes
+    assert in_holding(lib, result.folder, rels[2]).is_file()
+    assert lib.path(jpeg).read_bytes() == jpeg_bytes
+    assert set(file_states(lib, rels).values()) == {"present"}
+    assert photo_status(lib, side) == "present"
+    assert held_in(lib, side) == result.batch_id
+    assert {journal(lib, result.batch_id)[r] for r in rels} == {(side, 1)}
+    assert batch_state(lib, result.batch_id) == "held"
+
+
+def test_analysis_skips_photos_in_the_holding_area(lib: Lib) -> None:
+    """A held photo's files aren't at their paths: analysing them would record a read error
+    over good results. They wait until the photo is put back."""
+    _, backup_rel, _ = lib.m.copy_sets[0].files
+    backup = lib.photo_of(backup_rel)
+    result = moved(lib, [backup])
+    fid = int(
+        lib.cat.conn.execute("SELECT id FROM files WHERE rel_path = ?", (backup_rel,)).fetchone()[0]
+    )
+    with lib.cat.write() as conn:
+        conn.execute("UPDATE files SET needs_analysis = 1, full_hash = NULL WHERE id = ?", (fid,))
+
+    def state() -> tuple[object, ...]:
+        f = lib.cat.conn.execute(
+            "SELECT needs_analysis, full_hash FROM files WHERE id = ?", (fid,)
+        ).fetchone()
+        a = lib.cat.conn.execute(
+            "SELECT sharpness, phash, error, analyzed_at FROM analysis WHERE file_id = ?", (fid,)
+        ).fetchone()
+        return (*tuple(f), *tuple(a))
+
+    before = state()
+    assert before[0] == 1 and before[1] is None and before[4] is None
+    analyze_library(lib.cat, lib.lib, workers=0)
+    assert state() == before
+
+    assert do_put_back(lib, result.batch_id).restored == [backup]
+    analyze_library(lib.cat, lib.lib, workers=0)
+    after = state()
+    assert after[0] == 0 and after[1] is not None  # analysed and full-hashed again
+    assert after[4] is None and after[2] is not None  # no error, metrics recorded

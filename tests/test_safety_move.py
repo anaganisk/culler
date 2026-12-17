@@ -14,8 +14,11 @@ from pathlib import Path
 
 import pytest
 
+from culler.analyze.hashing import full_hash
+from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, set_flag
+from culler.group.stacks import group_library
 from culler.safety import move
 from culler.safety.checks import HOLDING_DIR, Blocked, Reasons
 from culler.safety.move import (
@@ -26,6 +29,7 @@ from culler.safety.move import (
     recover_interrupted,
 )
 from culler.safety.plan import PLAN_TTL_S, PlanError, make_plan
+from culler.scan.scanner import scan_library
 from tests import test_safety_plan as tsp
 from tests.fixtures import assert_in_temp
 from tests.test_safety_plan import Lib, sidecar_photo
@@ -47,7 +51,8 @@ def files_of(lib: Lib, pid: int) -> list[str]:
     ]
 
 
-def in_holding(lib: Lib, folder: str, rel: str) -> Path:
+def in_holding(lib: Lib, folder: str | None, rel: str) -> Path:
+    assert folder is not None
     return holding_root(lib.root).joinpath(folder, *rel.split("/"))
 
 
@@ -87,7 +92,8 @@ def file_snapshot(root: Path, skip: set[str]) -> dict[str, tuple[int, int, bytes
     return out
 
 
-def batch_state(lib: Lib, batch_id: int) -> str:
+def batch_state(lib: Lib, batch_id: int | None) -> str:
+    assert batch_id is not None
     return str(
         lib.cat.conn.execute("SELECT state FROM batches WHERE id = ?", (batch_id,)).fetchone()[0]
     )
@@ -98,8 +104,9 @@ def held_in(lib: Lib, pid: int) -> int | None:
     return None if row[0] is None else int(row[0])
 
 
-def journal(lib: Lib, batch_id: int) -> dict[str, tuple[int, int]]:
+def journal(lib: Lib, batch_id: int | None) -> dict[str, tuple[int, int]]:
     """batch_files of a batch: rel_path -> (photo_id, moved)."""
+    assert batch_id is not None
     return {
         str(r[0]): (int(r[1]), int(r[2]))
         for r in lib.cat.conn.execute(
@@ -148,6 +155,7 @@ def test_moves_into_holding_keeping_relative_paths(lib: Lib) -> None:
 
     assert sorted(result.moved) == sorted(ids)
     assert result.skipped == []
+    assert result.folder is not None
     assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{6}", result.folder)
     assert len(rels[ids[0]]) == 3  # RAW, JPEG and sidecar all go
     for rel, content in data.items():
@@ -392,7 +400,7 @@ def test_copy_rehash_mismatch_skips_photo(lib: Lib) -> None:
     assert result.moved == []
     assert lib.path(backup_rel).is_file() and held_in(lib, backup) is None
     assert held_in(lib, keeper) is None
-    assert batch_state(lib, result.batch_id) == "held" and journal(lib, result.batch_id) == {}
+    assert result.batch_id is None  # nothing moved: no batch
     assert Reasons.COPY_MISMATCH == "Its copy no longer matches it byte for byte."
 
 
@@ -718,6 +726,7 @@ def test_untouched_files_untouched(lib: Lib) -> None:
     result = confirm(lib, planned(lib, ids))
     assert sorted(result.moved) == sorted(ids)
     assert file_snapshot(lib.root, moving) == before
+    assert result.folder is not None
     holding = holding_root(lib.root) / result.folder
     in_hold = {p.relative_to(holding).as_posix() for p in holding.rglob("*") if p.is_file()}
     assert in_hold == moving  # nothing else (no orphan sidecar) went in
@@ -742,15 +751,15 @@ def test_stayer_is_the_keeper_first(lib: Lib) -> None:
     """The copy-set keeper is re-hashed even when another copy has a lower id."""
     assert_in_temp(lib.root)
     first_rel, backup_rel, old_rel = lib.m.copy_sets[0].files
-    first, old = lib.photo_of(first_rel), lib.photo_of(old_rel)
-    assert first < lib.photo_of(backup_rel) < old
+    first, backup, old = (lib.photo_of(r) for r in (first_rel, backup_rel, old_rel))
+    assert first < backup < old
     with lib.cat.write() as conn:
         conn.execute(
             "UPDATE copy_sets SET keeper_photo_id = ? WHERE id = "
             "(SELECT copy_set_id FROM copy_members WHERE photo_id = ?)",
             (old, old),
         )
-    plan_id = planned(lib, [first])
+    plan_id = planned(lib, [backup])
     path = lib.path(old_rel)
     st = path.stat()
     data = bytearray(path.read_bytes())
@@ -758,7 +767,7 @@ def test_stayer_is_the_keeper_first(lib: Lib) -> None:
     path.write_bytes(bytes(data))
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
     result = confirm(lib, plan_id)
-    assert result.skipped == [Blocked(first, Reasons.COPY_MISMATCH)]
+    assert result.skipped == [Blocked(backup, Reasons.COPY_MISMATCH)]
 
 
 def test_recover_leaves_a_batch_alone_when_holding_is_a_link(
@@ -1099,3 +1108,146 @@ def test_marked_keep_or_held_after_plan_is_skipped(lib: Lib) -> None:
     )
     assert result.moved == [ids[2]]
     assert all(lib.path(r).is_file() for p in ids[:2] for r in files_of(lib, p))
+
+
+def _jpeg_alone_copy(lib: Lib) -> tuple[int, int, list[str]]:
+    """Photo A is the RAW+JPEG+XMP of sidecars/IMG_0010; photo B is the same JPEG alone,
+    copied elsewhere. They share one file's bytes, so they form a copy set."""
+    assert_in_temp(lib.root)
+    a_rel = sidecar_photo(lib)
+    b_rel = "elsewhere/IMG_0010 copy.JPG"
+    lib.path(b_rel).parent.mkdir(parents=True)
+    shutil.copy2(lib.path(a_rel), lib.path(b_rel))
+    scan_library(lib.cat, lib.lib)
+    analyze_library(lib.cat, lib.lib, workers=0)
+    group_library(lib.cat, lib.lib)
+    a, b = lib.photo_of(a_rel), lib.photo_of(b_rel)
+    assert a != b
+    sets = {
+        int(r[0])
+        for r in lib.cat.conn.execute(
+            "SELECT copy_set_id FROM copy_members WHERE photo_id IN (?, ?)", (a, b)
+        )
+    }
+    assert len(sets) == 1  # one copy set holds both
+    return a, b, files_of(lib, a)
+
+
+def test_a_copy_must_cover_every_file_of_the_photo(lib: Lib) -> None:
+    """B has A's JPEG but not its RAW: removing A would lose the RAW."""
+    a, b, a_rels = _jpeg_alone_copy(lib)
+    before = file_snapshot(lib.root, set())
+    plan = make_plan(lib.cat, lib.lib, [a])
+    assert [p.photo_id for p in plan.photos] == [a]
+
+    result = confirm(lib, plan.id)
+
+    assert result.skipped == [Blocked(a, Reasons.NOT_ALL_COPIED)]
+    assert result.moved == []
+    assert Reasons.NOT_ALL_COPIED == "Not every file of it has a copy that stays."
+    assert file_snapshot(lib.root, set()) == before
+    assert all(lib.path(r).is_file() for r in a_rels)
+    assert held_in(lib, a) is None and held_in(lib, b) is None
+
+
+def test_a_copy_that_covers_the_photo_still_moves(lib: Lib) -> None:
+    """B (the JPEG alone) is covered by A, which stays: B moves."""
+    a, b, _ = _jpeg_alone_copy(lib)
+    plan = make_plan(lib.cat, lib.lib, [b])
+    assert [p.photo_id for p in plan.photos] == [b]
+    result = confirm(lib, plan.id)
+    assert result.moved == [b] and result.skipped == []
+    assert held_in(lib, a) is None
+
+
+def test_copy_check_hashes_the_stayer_once_and_trusts_the_leaving_hash(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A keeper shared by many leaving copies is read once per confirm; leaving photos
+    whose catalog hash is stored (and whose size and time were just confirmed) aren't read."""
+    assert_in_temp(lib.root)
+    keeper_rel, backup_rel, old_rel = lib.m.copy_sets[0].files
+    backup, old = lib.photo_of(backup_rel), lib.photo_of(old_rel)
+    stored = lib.cat.conn.execute(
+        "SELECT COUNT(*) FROM files WHERE rel_path IN (?, ?) AND full_hash IS NOT NULL",
+        (backup_rel, old_rel),
+    ).fetchone()[0]
+    assert stored == 2
+    plan_id = planned(lib, [backup, old])
+    calls: list[str] = []
+    real = full_hash
+
+    def counting(path: Path) -> bytes:
+        calls.append(Path(path).name)
+        return real(path)
+
+    monkeypatch.setattr(move, "full_hash", counting)
+    result = confirm(lib, plan_id)
+
+    assert sorted(result.moved) == sorted([backup, old])
+    keeper_name = keeper_rel.rsplit("/", 1)[-1]
+    assert calls == [keeper_name]
+
+
+def test_nothing_to_move_makes_no_batch(lib: Lib) -> None:
+    assert_in_temp(lib.root)
+    pid = lib.photo_of(SPACES)
+    plan_id = planned(lib, [pid])
+    lib.path(SPACES).write_bytes(b"edited since the plan")
+    hold = holding_root(lib.root)
+    before = sorted(hold.rglob("*")) if hold.exists() else None
+
+    result = confirm(lib, plan_id)
+
+    assert result.batch_id is None and result.folder is None
+    assert result.moved == [] and result.skipped == [Blocked(pid, Reasons.CHANGED)]
+    assert lib.cat.conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == 0
+    assert (sorted(hold.rglob("*")) if hold.exists() else None) == before
+
+
+def test_recovery_failure_in_one_batch_doesnt_wedge_the_library(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery can't settle a half-moved photo and undoing its own attempt fails too: that
+    batch stays `moving` with the photo unresolved, but recovery returns, other batches are
+    still settled, and the library isn't stuck."""
+    assert_in_temp(lib.root)
+    batch, first, second, rels = _interrupted(lib, monkeypatch)
+    folder = str(
+        lib.cat.conn.execute("SELECT folder FROM batches WHERE id = ?", (batch,)).fetchone()[0]
+    )
+    # A second interrupted batch: one photo journalled, nothing of it moved yet.
+    (holding_root(lib.root) / FIXED).mkdir()
+    other = lib.photo_of(lib.m.unicode_nfc[0])
+    with lib.cat.write() as conn:
+        cur = conn.execute(
+            "INSERT INTO batches (library_id, folder, created_at, state) "
+            "VALUES (?, ?, 2.0, 'moving')",
+            (lib.lib, FIXED),
+        )
+        later = int(cur.lastrowid or 0)
+        for fid, rel, size, mtime in conn.execute(
+            "SELECT id, rel_path, size, mtime_ns FROM files WHERE photo_id = ?", (other,)
+        ).fetchall():
+            conn.execute(
+                "INSERT INTO batch_files (batch_id, photo_id, file_id, rel_path, size, mtime_ns) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (later, other, fid, rel, size, mtime),
+            )
+    # Putting the held file back fails; so moving the rest forward: the second file goes,
+    # the third fails, and undoing the second (out of the holding area) fails as well.
+    hold = holding_root(lib.root)
+    third = lib.path(rels[2])
+    eio = OSError(errno.EIO, os.strerror(errno.EIO))
+    patch_rename(monkeypatch, lambda src: eio if src.is_relative_to(hold) or src == third else None)
+
+    unresolved = recover_interrupted(lib.cat, lib.lib)
+
+    assert unresolved == [first, second]  # every photo of the stuck batch waits
+    assert batch_state(lib, batch) == "moving"
+    assert in_holding(lib, folder, rels[0]).is_file()
+    assert batch_state(lib, later) == "restored"
+    monkeypatch.undo()
+    assert recover_interrupted(lib.cat, lib.lib) == []  # next time it settles
+    assert batch_state(lib, batch) == "held" and held_in(lib, first) == batch
+    assert held_in(lib, second) is None and all(lib.path(r).is_file() for r in rels)

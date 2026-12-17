@@ -22,13 +22,17 @@ import send2trash
 
 from culler.catalog.db import Catalog
 from culler.paths import extended
-from culler.safety.checks import Blocked, held_path, safe_path
+from culler.safety.checks import (
+    Blocked,
+    held_path,
+    holding_reachable,
+    is_real_dir,
+    lexists,
+    safe_path,
+)
 from culler.safety.move import (
     MOVE_LOCK,
     NeedsRecovery,
-    _holding_reachable,
-    _is_real_dir,
-    _lexists,
     holding_root,
     move_no_clobber,
     recover_interrupted,
@@ -42,6 +46,7 @@ _PLACE_UNSAFE = "its old folder is now a link or outside the library"
 _HELD_UNSAFE = "a file in the holding area is missing or isn't a plain file"
 _HELD_GONE = "some of its files are no longer in the holding area"
 _STILL_THERE = "Couldn't remove it (it's still in the holding area)."
+PARTLY_BACK = "Part of it is back where it was, so Culler won't remove the rest."
 
 
 @dataclass(frozen=True)
@@ -165,7 +170,7 @@ def _regular_in_holding(root: Path, folder: str, rel_path: str) -> Path | None:
     the file itself, resolving under the resolved batch folder, and a regular file.
     """
     path = held_path(root, folder, rel_path)
-    if path is None or not _holding_reachable(root, folder):
+    if path is None or not holding_reachable(root, folder):
         return None
     try:
         real_batch = (holding_root(root) / folder).resolve()
@@ -182,7 +187,7 @@ def _regular_in_holding(root: Path, folder: str, rel_path: str) -> Path | None:
 def _gone_from_holding(root: Path, folder: str, rel_path: str) -> bool:
     """Nothing at all where this file sits in the holding area, which is reachable."""
     path = held_path(root, folder, rel_path)
-    return path is not None and _holding_reachable(root, folder) and not _lexists(extended(path))
+    return path is not None and holding_reachable(root, folder) and not lexists(extended(path))
 
 
 # --- Put them back -------------------------------------------------------------------
@@ -264,9 +269,9 @@ def _make_parents(root: Path, rel_path: str) -> bool:
     for part in rel_path.split("/")[:-1]:
         current = current / part
         p = extended(current)
-        if not _lexists(p):
+        if not lexists(p):
             p.mkdir()
-        if not _is_real_dir(current):
+        if not is_real_dir(current):
             return False
     return True
 
@@ -285,7 +290,7 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
         dst = safe_path(root, r.rel_path)
         if dst is None:
             return f"Couldn't put it back ({_PLACE_UNSAFE})."
-        if _lexists(extended(dst)):
+        if lexists(extended(dst)):
             name = r.rel_path.rsplit("/", 1)[-1]
             return f"Something named {name} is already where it was."
     if any(_gone_from_holding(root, folder, r.rel_path) for r in rows):
@@ -405,12 +410,22 @@ def _empty_photo(
     """Remove one held photo's files. Returns (why not, or None; file ids now gone).
 
     A file already gone from the batch folder (an empty cut short, or deleted by hand)
-    counts as gone without removing anything, so an interrupted empty can finish.
+    counts as gone without removing anything, so an interrupted empty can finish. But if
+    anything sits at such a file's original place (part of the photo was moved back by
+    hand), the photo is refused and none of its files are touched.
     """
     root, folder = info.root, info.folder
     if not rows or not all(r.moved for r in rows):
         return UNSAFE, set()
     already = {r.file_id for r in rows if _gone_from_holding(root, folder, r.rel_path)}
+    for r in rows:
+        if r.file_id not in already:
+            continue
+        # Gone from holding: emptied earlier, deleted, or moved back by hand. If its old
+        # place is taken (or unsafe to look at), the photo lives on there: keep the rest.
+        orig = safe_path(root, r.rel_path)
+        if orig is None or lexists(extended(orig)):
+            return PARTLY_BACK, set()
     if any(
         r.file_id not in already and _regular_in_holding(root, folder, r.rel_path) is None
         for r in rows
@@ -426,11 +441,11 @@ def _empty_photo(
         try:
             remove(str(path))
         except Exception as exc:  # send2trash raises its own errors too
-            if not _lexists(extended(path)):
+            if not lexists(extended(path)):
                 gone.add(r.file_id)
             words = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
             return f"Couldn't remove it ({words or type(exc).__name__}).", gone
-        if _lexists(extended(path)):  # P10: only a file that is really gone counts
+        if lexists(extended(path)):  # P10: only a file that is really gone counts
             return _STILL_THERE, gone
         gone.add(r.file_id)
     return None, gone
@@ -439,7 +454,7 @@ def _empty_photo(
 def _remove_empty_folders(root: Path, folder: str) -> None:
     """Remove the now-empty folders of an emptied batch, deepest first, then the batch
     folder itself. Only `rmdir`, only real folders inside the holding area."""
-    if not _holding_reachable(root, folder):
+    if not holding_reachable(root, folder):
         return
     batch_dir = holding_root(root) / folder
     try:
@@ -449,10 +464,10 @@ def _remove_empty_folders(root: Path, folder: str) -> None:
     dirs: list[Path] = []
     for current, subdirs, _ in batch_dir.walk(top_down=True, follow_symlinks=False):
         dirs.append(current)
-        subdirs[:] = [d for d in subdirs if _is_real_dir(current / d)]
+        subdirs[:] = [d for d in subdirs if is_real_dir(current / d)]
     for d in reversed(dirs):
         try:
-            if not _is_real_dir(d) or not d.resolve().is_relative_to(real_batch):
+            if not is_real_dir(d) or not d.resolve().is_relative_to(real_batch):
                 continue
             extended(d).rmdir()
         except OSError:
