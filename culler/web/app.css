@@ -198,6 +198,7 @@ p {
 /* Buttons */
 
 .btn {
+  min-width: fit-content; /* a long name beside it gives way, not the button */
   max-width: 100%;
   padding: var(--pad-button);
   background: var(--card);

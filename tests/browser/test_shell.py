@@ -417,6 +417,38 @@ def test_long_names_stay_in_their_place(page: Page, width: int, name: str) -> No
     assert page.evaluate(STICKS_OUT) == []
 
 
+@pytest.mark.parametrize(
+    "layout", ["display: flex", "display: grid; grid-template-columns: 1fr auto"]
+)
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("name", LONG_NAMES.values(), ids=LONG_NAMES)
+def test_a_button_beside_a_long_name(page: Page, width: int, name: str, layout: str) -> None:
+    """It is as large as beside a short name, and everything stays in the card."""
+    _open(page, width=width)
+    sizes: list[Any] = page.evaluate(
+        """async ([name, layout]) => {
+          const { el } = await import("/app/js/dom.js");
+          const { setScreen } = await import("/app/js/shell.js");
+          const row = (text) => {
+            const button = el("button", { class: "btn", type: "button" }, "Look again");
+            const line = el("div", {}, el("p", {}, text), button);
+            line.style = layout;
+            return line;
+          };
+          const rows = [row("A"), row(name)];
+          setScreen(el("section", { class: "card span-4" }, ...rows));
+          return rows.map((line) => {
+            const { width, height } = line.lastChild.getBoundingClientRect();
+            return [width, height];
+          });
+        }""",
+        [name, f"{layout}; align-items: start"],
+    )
+    short, long = sizes
+    assert long == pytest.approx(short, abs=0.1)
+    assert page.evaluate(STICKS_OUT) == []
+
+
 # --- Keyboard ----------------------------------------------------------------------------
 
 
@@ -655,6 +687,30 @@ def test_a_toast_with_a_dialog_open(page: Page) -> None:
     assert _heard(page, "Kept 2043") == 1
 
 
+@pytest.mark.parametrize("close", ["closeDialog()", "closeDialog(); openDialog(next)"])
+def test_a_toast_just_before_the_dialog_closes(page: Page, close: str) -> None:
+    """It is read out, once: in a place that is still there, and nowhere else."""
+    _stop_the_clock(page)
+    page.get_by_role("button", name="Set this one aside").click()
+    said = page.evaluate(f"""async () => {{
+      const {{ closeDialog, openDialog, toast }} = await import("/app/js/ui.js");
+      const next = {{ title: "Next", body: "Next.", actions: [] }};
+      let said = 0;
+      new MutationObserver((changes) => {{
+        for (const {{ target, addedNodes }} of changes) {{
+          if (target.matches(".live")) said += addedNodes.length;
+        }}
+      }}).observe(document.body, {{ childList: true, subtree: true }});
+      toast("Kept 2042");
+      {close};
+      await (await fetch("/api/status")).text();  // the clock stands still, so no timer
+      return said;
+    }}""")
+    assert said == 1
+    assert _heard(page, "Kept 2042") == 1
+    expect(page.locator(".toast")).to_be_visible()
+
+
 def test_announcing_with_a_dialog_open(page: Page) -> None:
     _sample(page)
     announce = "async (text) => (await import('/app/js/live.js')).announce(text)"
@@ -697,6 +753,8 @@ def test_a_new_count_is_not_a_new_screen(page: Page) -> None:
         ("[card, other()]", "Look again"),
         ("[other(), button('Looking', 'look')]", "Looking"),  # a new one with the same id
         ("[el('h1', {}, 'Home'), other()]", "Home"),  # gone: the heading
+        ("[el('h1', {}, 'Home'), off(button('Looking', 'look'))]", "Home"),  # can't take it
+        ("[el('h1', {}, 'Home'), off(card)]", "Home"),
     ],
 )
 def test_drawing_again_keeps_the_focus(page: Page, again: str, focused: str) -> None:
@@ -706,6 +764,10 @@ def test_drawing_again_keeps_the_focus(page: Page, again: str, focused: str) -> 
       const {{ setScreen }} = await import("/app/js/shell.js");
       const button = (text, id) => el("button", {{ id, type: "button" }}, text);
       const other = () => button("Other", "other");
+      const off = (part) => {{
+        (part.querySelector("button") ?? part).disabled = true;
+        return part;
+      }};
       const card = el("section", {{ class: "card" }}, button("Look again", "look"));
       setScreen(card);
       document.getElementById("look").focus();
@@ -771,6 +833,7 @@ def test_the_same_words_are_announced_again(page: Page) -> None:
         announce("Kept 1 photo");
         await Promise.resolve();
       }
+      await (await fetch("/api/status")).text();  // both are through by now
       return changes;
     }""")
     assert changes == 2

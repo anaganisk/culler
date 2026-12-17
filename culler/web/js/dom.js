@@ -33,14 +33,16 @@ export function svg(tag, attributes, ...children) {
 
 /**
  * Gives the focus back to an element that had it. If the page was drawn again since, that is
- * the new element with the same id, and if there is none, the main heading.
+ * the new element with the same id. If there is none, or it can't take the focus because it is
+ * disabled, the main heading gets it.
  */
 export function focusAgain(element) {
   let target = element;
   if (!target.isConnected) target = element.id ? document.getElementById(element.id) : null;
-  if (!target) {
-    target = document.querySelector("main h1");
-    if (target) target.tabIndex = -1; // scripts may focus it, Tab doesn't stop there
-  }
   target?.focus({ preventScroll: true });
+  if (target && document.activeElement === target) return;
+  const heading = document.querySelector("main h1");
+  if (!heading) return;
+  heading.tabIndex = -1; // scripts may focus it, Tab doesn't stop there
+  heading.focus({ preventScroll: true });
 }
