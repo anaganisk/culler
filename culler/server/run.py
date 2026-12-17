@@ -154,7 +154,8 @@ def serve(port: int | None, *, open_browser: bool) -> int:
                 # it closes, however we got here.
                 signals.ignored = True
                 say_once = functools.cache(_say_finishing)  # whichever we wait for
-                jobs.shutdown(say_once)
+                work.refuse()
+                jobs.shutdown(say_once)  # refuses new jobs before it waits
                 work.finish(say_once)
     except KeyboardInterrupt:  # Ctrl+C while starting
         pass

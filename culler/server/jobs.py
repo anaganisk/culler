@@ -64,12 +64,12 @@ class JobControl:
 
 class JobRunner:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()  # told when a mark is saved, and on shutdown
         self._ids = itertools.count(1)
         self._status: JobStatus | None = None  # the running job, else the last one
         self._control: JobControl | None = None
         self._thread: threading.Thread | None = None
-        self._marking = 0
+        self._marking: list[int] = []  # the threads inside `marking`
         self._closed = False
 
     def start(
@@ -80,11 +80,17 @@ class JobRunner:
         *,
         stoppable: bool,
     ) -> JobStatus:
-        """Run `work` in the background. Raises JobBusy while another job runs, for a removal
-        while something is being marked, and once Culler is quitting."""
+        """Run `work` in the background. Raises JobBusy while another job runs and once Culler
+        is quitting. A removal first waits for the marks being saved, which takes moments."""
         with self._lock:
-            if self._closed or self._running() or (kind in REMOVALS and self._marking):
-                raise JobBusy
+            while True:
+                if self._closed or self._running():
+                    raise JobBusy
+                if kind not in REMOVALS or not self._marking:
+                    break
+                if threading.get_ident() in self._marking:
+                    raise RuntimeError("A removal can't start inside marking().")
+                self._lock.wait()  # then look again: another job may have started
             status = JobStatus(
                 id=next(self._ids),
                 kind=kind,
@@ -110,10 +116,12 @@ class JobRunner:
         with self._lock:
             return self._status
 
-    def stop(self, job_id: int) -> bool:
-        """Ask this job to stop. False if it isn't running or can't be stopped."""
+    def stop(self, job_id: int) -> JobStatus | None:
+        """Ask this job to stop. Its status, or None if it isn't running or can't be stopped."""
         with self._lock:
-            return self._status is not None and self._status.id == job_id and self._ask_to_stop()
+            if self._status is None or self._status.id != job_id or not self._ask_to_stop():
+                return None
+            return self._status
 
     def removal_running(self) -> bool:
         with self._lock:
@@ -123,15 +131,17 @@ class JobRunner:
     def marking(self) -> Iterator[None]:
         """Hold this while changing marks. Raises JobBusy while a removal runs, and no removal
         starts inside it. Keep it short."""
+        thread = threading.get_ident()
         with self._lock:
             if self._removing():
                 raise JobBusy
-            self._marking += 1
+            self._marking.append(thread)
         try:
             yield
         finally:
             with self._lock:
-                self._marking -= 1
+                self._marking.remove(thread)
+                self._lock.notify_all()
 
     def shutdown(self, on_wait: Callable[[], None] | None = None, *, after: float = 1.0) -> None:
         """Refuse new jobs, ask the running one to stop if it can, and wait until its thread
@@ -139,6 +149,7 @@ class JobRunner:
         `after` seconds."""
         with self._lock:
             self._closed = True
+            self._lock.notify_all()
             self._ask_to_stop()
             thread = self._thread
         if thread is None:

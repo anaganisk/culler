@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import signal
+import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
 
+from culler.analyze import runner
 from culler.analyze.cache import cache_dir, write_jpeg
-from culler.analyze.hashing import CHUNK, full_hash, quick_hash
+from culler.analyze.hashing import CHUNK, HashStopped, full_hash, quick_hash
 from culler.analyze.metrics import hamming
-from culler.analyze.runner import AnalyzeReport, analyze_library, unsigned64
+from culler.analyze.runner import AnalyzeReport, analyze_library, confirm_copies, unsigned64
 from culler.analyze.worker import Task, run
 from culler.catalog.db import Catalog
 from culler.scan.scanner import add_library, scan_library
@@ -226,6 +231,120 @@ def test_stop_and_resume(tmp_path: Path) -> None:
     ).fetchone()[0]
     assert left == 0
     cat.close()
+
+
+class _Midway(threading.Event):
+    """Not set the first time it is asked, then sets `stop`: a stop in the middle of a file."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        super().__init__()
+        self.real = stop
+        self.asked = 0
+
+    def is_set(self) -> bool:
+        self.asked += 1
+        if self.asked > 1:
+            self.real.set()
+        return self.real.is_set()
+
+
+def test_stop_in_the_middle_of_a_full_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    assert_in_temp(root)
+    small, big = encode_jpeg(scene(1)), encode_jpeg(scene(2)) + bytes(8 * 1024 * 1024)
+    for name, data in (("a1", small), ("a2", small), ("b1", big), ("b2", big)):
+        (root / f"{name}.jpg").write_bytes(data)
+    stop = threading.Event()
+    finished = threading.Semaphore(0)
+    midway: list[_Midway] = []
+
+    def watched(path: Path, given: threading.Event | None = None) -> bytes:
+        assert given is stop
+        if path.name.startswith("a"):
+            digest = full_hash(path, given)
+            finished.release()
+            return digest
+        for _ in range(2):  # both small ones are done
+            assert finished.acquire(timeout=30)
+            finished.release()
+        midway.append(_Midway(stop))
+        return full_hash(path, midway[-1])
+
+    with closing(Catalog(tmp_path / "catalog.sqlite")) as cat:
+        lib = add_library(cat, root)
+        scan_library(cat, lib)
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "full_hash", watched)
+            report = analyze_library(cat, lib, workers=0, stop=stop)
+        assert max(m.asked for m in midway) == 2  # really in the middle of one
+        assert (report.stopped, report.full_hashed) == (True, 2)
+        hashes = {k: v["full_hash"] for k, v in file_rows(cat).items()}
+        assert hashes["a1.jpg"] == hashes["a2.jpg"] == full_hash(root / "a1.jpg")
+        assert hashes["b1.jpg"] is hashes["b2.jpg"] is None
+        report = analyze_library(cat, lib, workers=0, stop=threading.Event())
+        assert (report.stopped, report.full_hashed) == (False, 2)
+        assert file_rows(cat)["b2.jpg"]["full_hash"] == full_hash(root / "b2.jpg")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs sparse files")
+def test_stopping_huge_full_hashes_is_quick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    assert_in_temp(root)
+    for name in ("a.jpg", "b.jpg"):
+        with (root / name).open("wb") as fh:
+            fh.truncate(64 * 1024**3)  # takes no room, but a minute to hash
+    stop = threading.Event()
+
+    def watched(path: Path, given: threading.Event | None = None) -> bytes:
+        threading.Timer(0.2, stop.set).start()
+        return full_hash(path, given)
+
+    monkeypatch.setattr(runner, "full_hash", watched)
+    with closing(Catalog(tmp_path / "catalog.sqlite")) as cat:
+        lib = add_library(cat, root)
+        scan_library(cat, lib)
+        with cat.write() as conn:
+            conn.execute("UPDATE files SET quick_hash = x'01'")
+        start = time.monotonic()
+        assert confirm_copies(cat, lib, stop=stop) == 0
+        assert time.monotonic() - start < 10
+        assert all(row["full_hash"] is None for row in file_rows(cat).values())
+
+
+def test_full_hash_with_stop(tmp_path: Path) -> None:
+    path = tmp_path / "a"
+    path.write_bytes(b"x" * 3_000_000)
+    stop = threading.Event()
+    assert full_hash(path, stop) == full_hash(path)
+    stop.set()
+    with pytest.raises(HashStopped):
+        full_hash(path, stop)
+
+
+if sys.platform != "win32":  # it has no signal masks
+
+    def test_ctrl_c_is_never_left_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+        real = signal.pthread_sigmask
+        before = real(signal.SIG_BLOCK, ())
+        assert signal.SIGINT not in before
+
+        def interrupted(how: int, mask: Any) -> Any:
+            old = real(how, mask)
+            if how == signal.SIG_BLOCK and signal.SIGINT in mask:
+                raise KeyboardInterrupt  # arrives just after the block took hold
+            return old
+
+        monkeypatch.setattr(signal, "pthread_sigmask", interrupted)
+        try:
+            with pytest.raises(KeyboardInterrupt), runner._ctrl_c_blocked():
+                pytest.fail("not reached")
+            assert real(signal.SIG_BLOCK, ()) == before
+        finally:
+            real(signal.SIG_SETMASK, before)
 
 
 def test_process_pool_matches_in_process(tmp_path: Path) -> None:

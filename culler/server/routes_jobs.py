@@ -66,9 +66,8 @@ def router(ctx: ServerContext) -> APIRouter:
 
     @api.post("/job/{job_id}/stop")
     def stop(job_id: Id) -> JobStatus:
-        stopping = ctx.jobs.stop(job_id)
-        status = ctx.jobs.current()
-        if not stopping or status is None:
+        status = ctx.jobs.stop(job_id)
+        if status is None:
             raise ApiError(409, "cant_stop", CANT_STOP)
         return status
 

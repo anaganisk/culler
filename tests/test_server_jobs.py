@@ -14,9 +14,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import closing, suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,9 @@ from culler.group.stacks import group_library
 from culler.paths import catalog_path
 from culler.safety.plan import PlanError
 from culler.scan.scanner import add_library, scan_library
-from culler.server import routes_jobs
+from culler.server import routes_jobs, run
 from culler.server.jobs import REMOVALS, JobBusy, JobControl, JobKind, JobRunner, JobStatus
+from culler.server.work import Work
 from tests.fixtures import assert_in_temp
 from tests.fixtures.images import encode_jpeg, scene
 from tests.fixtures.library import Manifest, os_path
@@ -213,9 +215,9 @@ def test_stop_ends_a_stoppable_job_as_stopped(jobs: JobRunner) -> None:
         return {"saved": 1}
 
     job = jobs.start("update", 1, work, stoppable=True)
-    assert jobs.stop(job.id)
-    status = jobs.current()
-    assert status is not None and status.state == "stopping"
+    stopping = jobs.stop(job.id)
+    assert stopping is not None and (stopping.id, stopping.state) == (job.id, "stopping")
+    assert jobs.current() == stopping
     with pytest.raises(JobBusy):  # stopping still counts as running
         jobs.start("update", 1, _quick, stoppable=True)
     assert jobs.stop(job.id)  # asking twice is fine
@@ -320,17 +322,64 @@ def test_no_marking_while_a_removal_runs(jobs: JobRunner, slow: Slow, kind: JobK
         pass
 
 
+def _starting(jobs: JobRunner, kind: JobKind, work: Any) -> Future[JobStatus]:
+    """Start a removal on another thread, which has to wait because something is being marked."""
+    answer: Future[JobStatus] = Future()
+
+    def start() -> None:
+        try:
+            answer.set_result(jobs.start(kind, 1, work, stoppable=False))
+        except BaseException as exc:
+            answer.set_exception(exc)
+
+    threading.Thread(target=start, daemon=True).start()
+    with pytest.raises(FutureTimeout):
+        answer.result(timeout=0.1)
+    return answer
+
+
 @pytest.mark.parametrize("kind", REMOVAL_KINDS)
-def test_no_removal_starts_while_marking(jobs: JobRunner, kind: JobKind) -> None:
+def test_a_removal_waits_for_marks_being_saved(jobs: JobRunner, kind: JobKind) -> None:
+    marking = [0]
+    seen: list[int] = []
+
+    def work(control: JobControl) -> dict[str, object]:
+        seen.append(marking[0])
+        return {}
+
     with jobs.marking():
-        with jobs.marking(), pytest.raises(JobBusy):  # two pages may mark at once
-            jobs.start(kind, 1, _quick, stoppable=False)
-        with pytest.raises(JobBusy):
-            jobs.start(kind, 1, _quick, stoppable=False)
+        marking[0] += 1
+        with pytest.raises(ValueError, match="x"), jobs.marking():  # two pages may mark at once
+            answer = _starting(jobs, kind, work)
+            raise ValueError("x")
+        with pytest.raises(FutureTimeout):  # the other mark is still being saved
+            answer.result(timeout=0.1)
         assert jobs.current() is None
-    with pytest.raises(ValueError, match="x"), jobs.marking():
-        raise ValueError("x")
-    jobs.start(kind, 1, _quick, stoppable=False)
+        marking[0] -= 1
+    assert answer.result(timeout=30).kind == kind
+    assert _ended(jobs).state == "done"
+    assert seen == [0]
+
+
+def test_only_one_of_two_waiting_removals_starts(jobs: JobRunner, slow: Slow) -> None:
+    with jobs.marking():
+        answers = [_starting(jobs, "move", slow), _starting(jobs, "empty", slow)]
+    errors = [answer.exception(timeout=30) for answer in answers]
+    assert sorted(type(e).__name__ for e in errors) == ["JobBusy", "NoneType"]
+
+
+def test_shutdown_releases_a_waiting_removal(jobs: JobRunner) -> None:
+    with jobs.marking():
+        answer = _starting(jobs, "move", _quick)
+        jobs.shutdown()
+        with pytest.raises(JobBusy):  # while the mark is still being saved
+            answer.result(timeout=30)
+    assert jobs.current() is None
+
+
+def test_a_removal_started_inside_its_own_mark_is_an_error(jobs: JobRunner) -> None:
+    with jobs.marking(), pytest.raises(RuntimeError, match="marking"):  # or it waits for ever
+        jobs.start("move", 1, _quick, stoppable=False)
 
 
 def test_marking_and_an_update_go_together(jobs: JobRunner, slow: Slow) -> None:
@@ -406,6 +455,24 @@ def test_shutdown_asks_an_update_to_stop(jobs: JobRunner) -> None:
     jobs.shutdown(lambda: pytest.fail("it stops at once"), after=30)
     status = jobs.current()
     assert status is not None and status.state == "stopped"
+
+
+def test_quitting_refuses_routes_before_waiting_for_a_job(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = Work()
+    refused: list[str] = []
+
+    def shutdown(self: JobRunner, *args: Any, **kwargs: Any) -> None:
+        with pytest.raises(RuntimeError, match="quitting"):
+            work.run(lambda: None)
+        refused.append("routes")
+
+    monkeypatch.setattr(run, "Work", lambda: work)
+    monkeypatch.setattr(run, "_run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(JobRunner, "shutdown", shutdown)
+    assert run.serve(_free_port(), open_browser=False) == 0
+    assert refused == ["routes"]
 
 
 def test_shutdown_with_no_job(jobs: JobRunner) -> None:
@@ -538,6 +605,28 @@ def test_what_cannot_be_stopped(catalog: Catalog, slow: Slow) -> None:
             }
     slow.leave.set()
     ctx.jobs.shutdown()
+
+
+def test_stop_answers_with_the_job_it_stopped(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = make_ctx(catalog)
+    job = ctx.jobs.start("update", 1, _until_stopped, stoppable=True)
+    newer = replace(job, id=job.id + 1)  # as if another had started since
+    monkeypatch.setattr(ctx.jobs, "current", lambda: newer)
+    with client(ctx) as c:
+        assert c.post(f"/api/job/{job.id}/stop").json()["id"] == job.id
+    ctx.jobs.shutdown()
+
+
+def test_connections_stay_few_over_many_jobs(catalog: Catalog, jobs: JobRunner) -> None:
+    def work(control: JobControl) -> dict[str, object]:
+        return {"libraries": catalog.conn.execute("SELECT count(*) FROM libraries").fetchone()[0]}
+
+    for _ in range(50):
+        jobs.start("update", 1, work, stoppable=True)
+        assert _ended(jobs).result == {"libraries": 0}
+    assert len(catalog._all) <= 3  # this thread's and those of the last jobs
 
 
 def test_update_of_an_unknown_library(catalog: Catalog) -> None:

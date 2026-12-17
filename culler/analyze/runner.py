@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from culler.analyze.cache import cache_dir
-from culler.analyze.hashing import full_hash
+from culler.analyze.hashing import HashStopped, full_hash
 from culler.analyze.worker import Result, Task, run
 from culler.catalog.db import Catalog
 
@@ -169,8 +169,9 @@ def _ctrl_c_blocked() -> Iterator[None]:
     if sys.platform == "win32":
         yield
         return
-    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
-    try:
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, ())  # only reads it
+    try:  # blocking can itself end in KeyboardInterrupt, once the block is in place
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
@@ -232,25 +233,30 @@ def analyze_library(
                 progress(done, report.total)
         if pending:
             _save(catalog, pending, report)
+    if not (stop and stop.is_set()):
+        report.full_hashed = confirm_copies(catalog, library_id, stop=stop)
     report.stopped = bool(stop and stop.is_set())
-    if not report.stopped:
-        report.full_hashed = confirm_copies(catalog, library_id)
     return report
 
 
-def confirm_copies(catalog: Catalog, library_id: int) -> int:
+def confirm_copies(
+    catalog: Catalog, library_id: int, *, stop: threading.Event | None = None
+) -> int:
     """Full-hash every file whose quick hash matches another's. Returns how many were hashed.
 
     Candidates are read and saved in pages, so thousands of copies never sit in memory at once.
+    Once `stop` is set, the files already hashed are saved and the rest wait for the next run.
     """
     root = Path(
         catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,)).fetchone()[0]
     )
 
     def one(r: tuple[int, str]) -> tuple[bytes | None, int]:
+        if stop and stop.is_set():
+            return None, r[0]
         try:
-            return full_hash(root.joinpath(*r[1].split("/"))), r[0]
-        except OSError:
+            return full_hash(root.joinpath(*r[1].split("/")), stop), r[0]
+        except (OSError, HashStopped):
             return None, r[0]
 
     hashed = 0
@@ -277,3 +283,5 @@ def confirm_copies(catalog: Catalog, library_id: int) -> int:
                 conn.executemany("UPDATE files SET full_hash = ? WHERE id = ?", hashes)
             hashed += sum(h is not None for h, _ in hashes)
             last = rows[-1][0]
+            if stop and stop.is_set():
+                return hashed

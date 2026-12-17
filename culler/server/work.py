@@ -56,6 +56,11 @@ class Work:
         finally:
             module.run_sync = original
 
+    def refuse(self) -> None:
+        """Refuse new calls from now on."""
+        with self._changed:
+            self._finished = True
+
     def finish(self, on_wait: Callable[[], None], *, after: float = 1.0) -> None:
         """Refuse new calls, then wait for the running ones, however long they take. Calls
         `on_wait` once if that takes longer than `after` seconds."""

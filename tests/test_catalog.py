@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -45,10 +46,10 @@ def test_newer_catalog_is_left_alone(tmp_path: Path) -> None:
 
 
 def test_one_connection_per_thread(catalog: Catalog) -> None:
-    ids: list[int] = []
+    opened: list[sqlite3.Connection] = []  # kept, so that no id is used twice
 
     def grab() -> None:
-        ids.append(id(catalog.conn))
+        opened.append(catalog.conn)
         assert catalog.conn is catalog.conn
 
     threads = [threading.Thread(target=grab) for _ in range(4)]
@@ -56,7 +57,7 @@ def test_one_connection_per_thread(catalog: Catalog) -> None:
         t.start()
     for t in threads:
         t.join()
-    assert len(set(ids)) == 4
+    assert len({id(conn) for conn in opened}) == 4
 
 
 def test_concurrent_writers_serialise(catalog: Catalog) -> None:
@@ -144,3 +145,71 @@ def test_v3_catalog_upgrades_to_v4_and_keeps_data(tmp_path: Path) -> None:
     for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
         assert cat.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     cat.close()
+
+
+# --- Connections of threads that have ended -------------------------------------------------
+
+
+def _in_thread(call: Callable[[], object]) -> None:
+    thread = threading.Thread(target=call)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive()
+
+
+def test_connections_stay_few_over_many_short_threads(catalog: Catalog) -> None:
+    opened: list[sqlite3.Connection] = []
+    most = 0
+    for _ in range(50):
+        _in_thread(lambda: opened.append(catalog.conn))
+        most = max(most, len(catalog._all))
+    assert most <= 2  # this thread's, and that of the last one to end
+    for conn in opened[:-1]:  # closed, not just forgotten
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+    assert catalog.conn.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_a_live_threads_connection_is_never_closed(catalog: Catalog) -> None:
+    opened, finish = threading.Event(), threading.Event()
+    answers: list[int] = []
+
+    def live() -> None:
+        conn = catalog.conn
+        opened.set()
+        assert finish.wait(30)
+        assert catalog.conn is conn
+        answers.append(conn.execute("SELECT 1").fetchone()[0])
+
+    thread = threading.Thread(target=live)
+    thread.start()
+    assert opened.wait(30)
+    for _ in range(5):
+        _in_thread(lambda: catalog.conn)
+    finish.set()
+    thread.join(30)
+    assert answers == [1]
+
+
+def test_threads_may_open_at_once_while_others_end(catalog: Catalog) -> None:
+    errors: list[BaseException] = []
+    count = 12
+
+    def use(together: threading.Barrier) -> None:
+        try:
+            together.wait(30)
+            for _ in range(5):
+                assert catalog.conn.execute("SELECT count(*) FROM libraries").fetchone()[0] == 0
+        except BaseException as exc:
+            errors.append(exc)
+
+    for _ in range(10):
+        together = threading.Barrier(count)
+        threads = [threading.Thread(target=use, args=(together,)) for _ in range(count)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+    assert errors == []
+    _in_thread(lambda: catalog.conn)
+    assert len(catalog._all) <= 2
