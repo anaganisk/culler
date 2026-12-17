@@ -62,10 +62,17 @@ def name_taken(name: str, photo: str) -> str:
     )
 
 
-def partly_back(photo: str) -> str:
+def partly_back(photo: str, file: str) -> str:
     return (
-        f"Part of {photo} is back where it was, so Culler won't send the rest to Trash. "
-        "Put it back, or move that file away again."
+        f"Part of {photo} ({file}) is back where it was, so Culler can't Put it back or "
+        f"Send to Trash the rest. Move {file} back into the Holding area, or somewhere else."
+    )
+
+
+def all_back(photo: str) -> str:
+    return (
+        f"All of {photo} is back where it was. Culler can't Put it back or Send to Trash "
+        "it; this will be sorted out in a later version."
     )
 
 
@@ -74,6 +81,10 @@ def files_gone(photo: str) -> str:
         f"Some files of {photo} are already gone from the Holding area. You can still "
         "Send to Trash the rest."
     )
+
+
+def all_gone(photo: str) -> str:
+    return f"All files of {photo} are already gone from the Holding area. Send to Trash to finish."
 
 
 def notes(lib: Lib) -> list[Notice]:
@@ -213,10 +224,55 @@ def test_partly_back_notice(lib: Lib) -> None:
     in_holding(lib, result.folder, jpeg).rename(lib.path(jpeg))
 
     assert notes(lib) == [
-        Notice("partly_back", result.batch_id, [side], partly_back(name_of(jpeg)))
+        Notice("partly_back", result.batch_id, [side], partly_back("IMG_0010.JPG", name_of(jpeg)))
     ]
+    # Both actions the notice names refuse...
     out = do_empty(lib, result.batch_id, never_trash, permanent=True)
     assert out.refused == [Blocked(side, PARTLY_BACK)]
+    back = do_put_back(lib, result.batch_id)
+    assert back.restored == []
+    assert back.not_restored == [
+        Blocked(side, f"Something named {name_of(jpeg)} is already where it was.")
+    ]
+    # ...and doing what it says (moving the file back into the Holding area) lets Put
+    # them back work.
+    lib.path(jpeg).rename(in_holding(lib, result.folder, jpeg))
+    assert notes(lib) == []
+    assert do_put_back(lib, result.batch_id).restored == [side]
+
+
+def test_partly_back_names_the_first_returned_file(lib: Lib) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)  # CR3, JPG, xmp: the RAW and the sidecar come back
+    for r in (rels[2], rels[0]):
+        in_holding(lib, result.folder, r).rename(lib.path(r))
+
+    assert notes(lib) == [
+        Notice(
+            "partly_back", result.batch_id, [side], partly_back("IMG_0010.JPG", name_of(rels[0]))
+        )
+    ]
+
+
+def test_all_back_notice(lib: Lib) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    for r in rels:
+        in_holding(lib, result.folder, r).rename(lib.path(r))
+
+    assert notes(lib) == [Notice("all_back", result.batch_id, [side], all_back("IMG_0010.JPG"))]
+    # Neither action works on it (left as is for a later version).
+    back = do_put_back(lib, result.batch_id)
+    assert back.restored == []
+    assert back.not_restored == [
+        Blocked(side, f"Something named {name_of(rels[0])} is already where it was.")
+    ]
+    out = do_empty(lib, result.batch_id, never_trash, permanent=True)
+    assert out.emptied == []
+    assert out.refused == [Blocked(side, PARTLY_BACK)]
+    assert all(lib.path(r).exists() for r in rels)  # nothing touched
 
 
 def test_files_gone_notice(lib: Lib) -> None:
@@ -229,6 +285,21 @@ def test_files_gone_notice(lib: Lib) -> None:
     assert out.not_restored == [
         Blocked(side, "Couldn't put it back (some of its files are no longer in the holding area).")
     ]
+
+
+def test_all_files_gone_notice(lib: Lib, tmp_path: Path) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    for r in files_of(lib, side):
+        in_holding(lib, result.folder, r).unlink()  # all of it, by hand
+
+    assert notes(lib) == [Notice("files_gone", result.batch_id, [side], all_gone("IMG_0010.JPG"))]
+    # Send to Trash finishes it, as the notice says.
+    trash = FakeTrash(tmp_path / "Trash")
+    out = do_empty(lib, result.batch_id, trash)
+    assert out.emptied == [side] and out.refused == []
+    assert batch_state(lib, result.batch_id) == "emptied"
+    assert notes(lib) == []
 
 
 def test_no_notices_for_a_healthy_library(lib: Lib, tmp_path: Path) -> None:
@@ -286,10 +357,8 @@ def _many_states(lib: Lib, tmp_path: Path) -> list[Notice]:
     )
     return [
         *(Notice("name_taken", first.batch_id, [pid], msg) for pid, msg in taken),
-        Notice("partly_back", first.batch_id, [side], partly_back(name_of(jpeg))),
-        Notice(
-            "files_gone", second_held.batch_id, [gone], files_gone(name_of(lib.m.unicode_nfc[0]))
-        ),
+        Notice("partly_back", first.batch_id, [side], partly_back("IMG_0010.JPG", name_of(jpeg))),
+        Notice("files_gone", second_held.batch_id, [gone], all_gone(name_of(lib.m.unicode_nfc[0]))),
         Notice("waiting", stuck.batch_id, [waiting], UNREACHABLE),
     ]
 
@@ -339,6 +408,9 @@ def test_notices_order_is_stable(lib: Lib, tmp_path: Path) -> None:
     keys = [(n.batch_id, n.kind) for n in got]
     assert keys == sorted(
         keys,
-        key=lambda k: (k[0], ["waiting", "name_taken", "partly_back", "files_gone"].index(k[1])),
+        key=lambda k: (
+            k[0],
+            ["waiting", "name_taken", "all_back", "partly_back", "files_gone"].index(k[1]),
+        ),
     )
     assert notes(lib) == got

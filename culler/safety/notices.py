@@ -19,14 +19,19 @@ from culler.safety.checks import (
     gone_from_holding,
     is_link,
     lexists,
-    partly_back,
     regular_in_holding,
     safe_path,
 )
 from culler.safety.move import MOVE_LOCK, in_play, place_files
 
-Kind = Literal["waiting", "name_taken", "partly_back", "files_gone"]
-KINDS: Final[tuple[Kind, ...]] = ("waiting", "name_taken", "partly_back", "files_gone")
+Kind = Literal["waiting", "name_taken", "all_back", "partly_back", "files_gone"]
+KINDS: Final[tuple[Kind, ...]] = (
+    "waiting",
+    "name_taken",
+    "all_back",
+    "partly_back",
+    "files_gone",
+)
 
 UNREACHABLE: Final = (
     "Some photos are still being moved into the Holding area, but its folder can't be "
@@ -63,16 +68,19 @@ def notices(catalog: Catalog, library_id: int) -> list[Notice]:
       One per batch: its folder can't be reached, or it (or the Holding area folder, or
       the library folder) is a link, or some photos are part in each place or in neither.
     - For each photo a `held` batch holds, at most one, first match wins:
-      `partly_back` (files gone from the Holding area and one's old place taken: Empty
-      refuses it), `files_gone` (files gone from the Holding area, nothing back, the rest
-      fine), `name_taken` (every file in the Holding area, an old place taken: Put them
-      back refuses it; names the first taken file by path, as Put them back does).
+      `all_back` (every file gone from the Holding area and back at its old place: Put
+      them back and Empty both refuse it), `partly_back` (files gone from the Holding area
+      and one's old place taken: both refuse it; names the first such file by path),
+      `files_gone` (files gone from the Holding area, nothing back, the rest fine; Empty
+      finishes it, and when every file is gone the text says so), `name_taken` (every
+      file in the Holding area, an old place taken: Put them back refuses it; names the
+      first taken file by path, as Put them back does).
 
     `{photo}` in a message is the photo's main file name: its first non-sidecar file by
     role (JPEG, HEIC, other image, RAW), then by path, from the batch's journal.
 
-    Sorted by batch id, then kind (waiting, name_taken, partly_back, files_gone), then
-    photo id. Waits for a move, Put them back or Empty running in this process.
+    Sorted by batch id, then kind (waiting, name_taken, all_back, partly_back,
+    files_gone), then photo id. Waits for a move, Put them back or Empty running in this process.
     """
     with MOVE_LOCK:
         conn = catalog.conn
@@ -172,10 +180,21 @@ def _held(conn: sqlite3.Connection, root: Path, batch_id: int, folder: str) -> l
             continue
         kind, taken = found
         photo = _main_name(rows)
-        if kind == "partly_back":
+        if kind == "all_back":
             message = (
-                f"Part of {photo} is back where it was, so Culler won't send the rest to "
-                "Trash. Put it back, or move that file away again."
+                f"All of {photo} is back where it was. Culler can't Put it back or Send to "
+                "Trash it; this will be sorted out in a later version."
+            )
+        elif kind == "partly_back":
+            message = (
+                f"Part of {photo} ({taken}) is back where it was, so Culler can't Put it "
+                f"back or Send to Trash the rest. Move {taken} back into the Holding area, "
+                "or somewhere else."
+            )
+        elif kind == "files_gone" and taken:
+            message = (
+                f"All files of {photo} are already gone from the Holding area. Send to "
+                "Trash to finish."
             )
         elif kind == "files_gone":
             message = (
@@ -192,14 +211,26 @@ def _held(conn: sqlite3.Connection, root: Path, batch_id: int, folder: str) -> l
 
 
 def _held_state(root: Path, folder: str, rows: list[_Row]) -> tuple[Kind, str] | None:
-    """(kind, name of the first taken file) for a held photo, or None. May raise OSError."""
+    """(kind, detail) for a held photo, or None. May raise OSError.
+
+    The detail is the name of the first taken file (`name_taken`, `partly_back`), "all"
+    for `files_gone` when every file is gone, else empty.
+    """
     gone = [r.rel_path for r in rows if gone_from_holding(root, folder, r.rel_path)]
     if gone:
-        if partly_back(root, gone):
-            return "partly_back", ""
+        # Empty's own check (`partly_back`): an old place taken, or unsafe to look at.
+        back: list[str] = []
+        for rel in gone:
+            orig = safe_path(root, rel)
+            if orig is None or lexists(extended(orig)):
+                back.append(rel)
+        if back:
+            if len(back) == len(rows) and all(safe_path(root, r) is not None for r in back):
+                return "all_back", ""
+            return "partly_back", back[0].rsplit("/", 1)[-1]
         rest = [r for r in rows if r.rel_path not in gone]
         if all(regular_in_holding(root, folder, r.rel_path) is not None for r in rest):
-            return "files_gone", ""
+            return "files_gone", "" if rest else "all"
         return None
     # Put them back's own first check, in its order: the first unsafe or taken place.
     for r in rows:
