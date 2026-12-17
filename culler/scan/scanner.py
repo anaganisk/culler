@@ -100,11 +100,20 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
         else:
             report.unchanged += 1
 
+    held = {
+        r["rel_path"]
+        for r in catalog.conn.execute(
+            "SELECT f.rel_path FROM files f JOIN photos p ON p.id = f.photo_id "
+            "WHERE f.library_id = ? AND p.held_batch_id IS NOT NULL",
+            (library_id,),
+        )
+    }  # in the holding area on purpose: not missing
     gone = [
         rel
         for rel, (_, _, state) in existing.items()
         if state == "present"
         and rel not in seen
+        and rel not in held
         and not _under(_folder_of(rel), walked.unreadable_dirs)
     ]
     dirty.update(_folder_of(rel) for rel in gone)
@@ -156,7 +165,8 @@ def _pair_folder(conn: sqlite3.Connection, library_id: int, folder: str, names: 
     stale = [
         (r[0],)
         for r in conn.execute(
-            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ? AND status = 'present'",
+            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ? AND status = 'present' "
+            "AND held_batch_id IS NULL",
             (library_id, folder),
         )
         if r[1] not in present

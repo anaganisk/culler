@@ -47,3 +47,33 @@ Newest at the bottom. Format: date, decision, why.
 - **2026-12-16** The source-file rule `IS_SOURCE_SQL` is public and shared by the analysis runner, previews and stacks, so they agree on which file stands for a photo.
 - **2026-12-16** RAW decode errors are shown in plain words (e.g. "Culler can't read this kind of RAW file yet"), never a bytes repr.
 - **2026-12-16** Known gap: metric definitions changed (noise-corrected sharpness), so catalogs analysed before it need re-analysis before release; no metrics/analyzer version triggers it yet.
+- **2026-12-17** Marks: Keep = 1, none = 0, Set aside = -1. "All set-aside photos" means Set aside, still present and not in the Holding area. Plain, one number per photo.
+- **2026-12-17** A photo in the Holding area is marked with its batch. Its files keep their rows, scans never mark them missing, and stacks and copy sets ignore it. Otherwise a rescan would lose track of held photos.
+- **2026-12-17** Removal plans are stored in the catalog with a random id, last 15 minutes and can be confirmed once (claimed atomically). A plan stores only the photos that can move; blocked ones are reported, not stored.
+- **2026-12-17** The typed number must equal the number of photos in the plan. A wrong number is refused and doesn't use up the plan.
+- **2026-12-17** A stack must keep at least one photo that is present, not held and not in the plan. If a plan would take them all, the one blocked is Our pick if it's in the plan, else the highest score, ties to the lowest id.
+- **2026-12-17** For a photo with exact copies, confirm re-hashes the photo and one copy that stays (preferring the copy set's keeper, never one in the same batch) and they must match. No copy staying means the photo is skipped.
+- **2026-12-17** Path checks run at plan and confirm, per file: no link anywhere from the library root, the real path stays inside the library, the root still resolves to where it was, and the stored path has no `..`, absolute or drive parts. The Holding area folder gets the same check.
+- **2026-12-17** Each batch is a folder `.culler-holding/YYYYMMDD-HHMMSS-<6 hex>`. The journal lists every planned file before the first rename, marks each file moved after its photo is whole, and marks the batch held at the end.
+- **2026-12-17** A batch left half-done is finished on the next confirm or Put them back: photos whose files all reached the Holding area stay held, the rest are put back.
+- **2026-12-17** Empty needs the typed word `empty`, sends to Trash by default (permanent is a separate opt-in), and refuses any file whose path isn't inside its batch folder, has a link in it, or isn't a plain file. Emptied photos become missing and leave the Holding area.
+- **2026-12-17** Put them back works per photo, all or nothing: if any original path is taken or a rename fails, that photo stays held with a reason and files already returned go back to the Holding area. Missing folders are recreated inside the library.
+- **2026-12-17** `send2trash` added as a dependency, because SAFETY.md names it for Send to Trash.
+- **2026-12-17** Check order for a plan: not in this library, already in the Holding area, Keep, then per file: missing, link or outside the library, changed. A held photo's files aren't at their original paths, so the held check must come first.
+- **2026-12-17** The plan is used up as soon as confirm starts its re-checks, even if every photo is then skipped. Ask for a new plan to try again.
+- **2026-12-17** If putting a file back during a failed move also fails, the batch is left for recovery. Recovery never overwrites, and never forgets files when the library or Holding area folder isn't reachable: it waits.
+- **2026-12-17** In recovery, a half-moved photo is either returned whole or completed into the Holding area, only for files that pass every check. A photo with files gone from the Holding area but nothing back in place stays held, so Empty can finish it.
+- **2026-12-17** If sending to Trash fails partway through a photo, the files already removed stay removed and are marked missing; the photo stays held with the rest. Empty can resume after a crash: files already gone from the Holding area count as done.
+- **2026-12-17** Put them back keeps the batch's journal as history and never changes Keep or Set aside marks.
+- **2026-12-17** Names with backslashes or drive-like names (legal on macOS and Linux) can't be removed by Culler. This errs on the safe side.
+- **2026-12-17** A photo with copies leaves only if one copy that stays has a byte-identical file for every file of it (RAW and JPEG alike, not just the main one). Otherwise it's blocked: "Not every file of it has a copy that stays."
+- **2026-12-17** Empty refuses a photo that is partly back where it was (a file moved back by hand), and touches none of its files.
+- **2026-12-17** Analysis skips photos in the Holding area; they are analysed again after Put them back if needed.
+- **2026-12-17** The copy check trusts the catalog hash of the leaving photo once its size and modified time are confirmed, and re-reads the copy that stays (once per confirm, however many photos it covers).
+- **2026-12-17** A confirm where no photo passes the checks makes no batch and no folder.
+- **2026-12-17** If recovery of one batch fails partway, that batch waits for next time and the other batches are still recovered.
+- **2026-12-17** Known gap: no-overwrite is check-then-rename, so a file appearing in that instant on macOS or Linux could be replaced. An atomic no-replace rename is a later improvement.
+- **2026-12-17** Known gap: the move lock is per process. Two Culler processes on one catalog aren't supported.
+- **2026-12-17** Known gap: a batch left waiting for recovery (unreachable drive, Holding area folder replaced by a link) needs a message in the UI (Phase 5/6).
+- **2026-12-17** Known gap: a permission error reading a file is reported as "A file is missing."
+- **2026-12-17** Known gap: re-hashing copies at confirm has no progress or cancel yet.

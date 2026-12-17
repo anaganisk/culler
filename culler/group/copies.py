@@ -23,6 +23,7 @@ def load_photo_facts(conn: sqlite3.Connection, library_id: int) -> list[PhotoFac
         SELECT f.photo_id, f.role, f.rel_path, f.mtime_ns, f.full_hash
         FROM files f JOIN photos p ON p.id = f.photo_id
         WHERE f.library_id = ? AND f.state = 'present' AND p.status = 'present'
+          AND p.held_batch_id IS NULL
         ORDER BY f.photo_id, f.rel_path
         """,
         (library_id,),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 import io
 import os
+import shutil
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -281,3 +282,52 @@ def test_add_library(tmp_path: Path, catalog: Catalog) -> None:
 def _photo_status(catalog: Catalog, photo_id: int | None) -> str:
     row = catalog.conn.execute("SELECT status FROM photos WHERE id = ?", (photo_id,)).fetchone()
     return str(row[0])
+
+
+def test_held_photo_files_are_not_marked_missing(
+    synthetic_library: Manifest, tmp_path: Path
+) -> None:
+    root = tmp_path / "Photos"
+    assert_in_temp(root)
+    shutil.copytree(synthetic_library.root, root, symlinks=True)
+    cat = Catalog(tmp_path / "c.sqlite")
+    lib = add_library(cat, root)
+    scan_library(cat, lib)
+    held_rel = synthetic_library.bursts[0].frames[0]
+    gone_rel = synthetic_library.bursts[1].frames[0]
+
+    def photo_id(rel: str) -> int:
+        return int(
+            cat.conn.execute("SELECT photo_id FROM files WHERE rel_path = ?", (rel,)).fetchone()[0]
+        )
+
+    held = photo_id(held_rel)
+    with cat.write() as conn:
+        conn.execute(
+            "INSERT INTO batches (id, library_id, folder, created_at, state) "
+            "VALUES (1, ?, 'b', 1.0, 'held')",
+            (lib,),
+        )
+        conn.execute("UPDATE photos SET held_batch_id = 1 WHERE id = ?", (held,))
+    held_files = [
+        str(r[0])
+        for r in cat.conn.execute("SELECT rel_path FROM files WHERE photo_id = ?", (held,))
+    ]
+    for rel in [*held_files, gone_rel]:
+        (root / rel).unlink()
+    # A new file in the held photo's folder makes that folder dirty on the rescan.
+    (root / Path(held_rel).parent / "ZZ_new.jpg").write_bytes(b"new")
+
+    scan_library(cat, lib)
+    states = {str(r[0]): str(r[1]) for r in cat.conn.execute("SELECT rel_path, state FROM files")}
+    assert all(states[rel] == "present" for rel in held_files)
+    assert states[gone_rel] == "missing"
+    row = cat.conn.execute("SELECT status FROM photos WHERE id = ?", (held,)).fetchone()
+    assert row[0] == "present"
+    owner_of = {
+        r["rel_path"]: r["photo_id"]
+        for r in cat.conn.execute("SELECT rel_path, photo_id FROM files")
+    }
+    owners = {owner_of[rel] for rel in held_files}
+    assert owners == {held}
+    cat.close()

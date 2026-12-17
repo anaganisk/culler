@@ -96,6 +96,41 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (stack_id, photo_id)
     );
     """,
+    # 4: photo flags, the holding area (batches) and removal plans
+    """
+    ALTER TABLE photos ADD COLUMN flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1, 0, 1));
+    CREATE TABLE batches (
+        id          INTEGER PRIMARY KEY,
+        library_id  INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        folder      TEXT NOT NULL UNIQUE,    -- batch folder name under .culler-holding
+        created_at  REAL NOT NULL,
+        finished_at REAL,
+        state       TEXT NOT NULL CHECK (state IN ('moving', 'held', 'restored', 'emptied'))
+    );
+    CREATE TABLE batch_files (
+        batch_id  INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+        photo_id  INTEGER NOT NULL REFERENCES photos(id),
+        file_id   INTEGER NOT NULL REFERENCES files(id),
+        rel_path  TEXT NOT NULL,             -- original path, '/'-separated
+        size      INTEGER NOT NULL,
+        mtime_ns  INTEGER NOT NULL,
+        moved     INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (batch_id, file_id)
+    );
+    ALTER TABLE photos ADD COLUMN held_batch_id INTEGER REFERENCES batches(id);
+    CREATE TABLE removal_plans (
+        id          TEXT PRIMARY KEY,
+        library_id  INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        created_at  REAL NOT NULL,
+        photo_count INTEGER NOT NULL,
+        used_at     REAL
+    );
+    CREATE TABLE removal_plan_photos (
+        plan_id  TEXT NOT NULL REFERENCES removal_plans(id) ON DELETE CASCADE,
+        photo_id INTEGER NOT NULL REFERENCES photos(id),
+        PRIMARY KEY (plan_id, photo_id)
+    );
+    """,
 )
 
 LATEST = len(MIGRATIONS)
