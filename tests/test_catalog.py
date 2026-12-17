@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from culler.catalog import preferences
 from culler.catalog.db import Catalog, CatalogTooNewError
 from culler.catalog.migrations import LATEST, MIGRATIONS
 
@@ -103,7 +104,7 @@ def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) 
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 4
+    assert cat.version == LATEST == 5
     row = cat.conn.execute(
         "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
     ).fetchone()
@@ -123,12 +124,12 @@ def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == 4
+    assert cat.version == 5
     assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
     cat.close()
 
 
-def test_v3_catalog_upgrades_to_v4_and_keeps_data(tmp_path: Path) -> None:
+def test_upgrade_from_v3_keeps_data(tmp_path: Path) -> None:
     path = tmp_path / "c.sqlite"
     raw = sqlite3.connect(path)
     for script in MIGRATIONS[:3]:
@@ -139,12 +140,85 @@ def test_v3_catalog_upgrades_to_v4_and_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 4
+    assert cat.version == LATEST == 5
     row = cat.conn.execute("SELECT key, flag, held_batch_id FROM photos").fetchone()
     assert tuple(row) == ("a", 0, None)
     for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
         assert cat.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     cat.close()
+
+
+def test_upgrade_from_v4_keeps_marks_and_the_holding_area(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:4]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
+    raw.execute(
+        "INSERT INTO batches (id, library_id, folder, created_at, state) "
+        "VALUES (7, 1, 'b', 2.0, 'held')"
+    )
+    raw.executemany(
+        "INSERT INTO photos (id, library_id, folder, key, flag, held_batch_id) "
+        "VALUES (?, 1, '', ?, ?, ?)",
+        [(1, "a", 1, None), (2, "b", 0, None), (3, "c", -1, None), (4, "d", -1, 7)],
+    )
+    raw.execute(
+        "INSERT INTO files (id, library_id, photo_id, rel_path, role, size, mtime_ns) "
+        "VALUES (9, 1, 4, 'd.jpg', 'jpeg', 5, 6)"
+    )
+    raw.execute("INSERT INTO batch_files VALUES (7, 4, 9, 'd.jpg', 5, 6, 1)")
+    raw.execute("PRAGMA user_version = 4")
+    raw.commit()
+    tables = [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+
+    def rows(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
+        return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in tables}
+
+    before = rows(raw)
+    raw.close()
+    cat = Catalog(path)
+    assert cat.version == LATEST == 5
+    assert rows(cat.conn) == before
+    assert [r[0] for r in cat.conn.execute("SELECT flag FROM photos ORDER BY id")] == [1, 0, -1, -1]
+    assert preferences.load(cat) == preferences.Preferences()
+    cat.close()
+
+
+def test_the_files_of_a_held_photo_are_found_by_index(catalog: Catalog) -> None:
+    """Notices, Put them back and Empty ask for one photo at a time."""
+    plan = catalog.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT file_id FROM batch_files WHERE batch_id = ? AND photo_id = ?",
+        (1, 1),
+    ).fetchone()
+    assert "batch_files_photo (batch_id=? AND photo_id=?)" in plan["detail"]
+
+
+# --- Preferences ----------------------------------------------------------------------------
+
+
+def test_preferences_are_kept(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    cat = Catalog(path)
+    assert preferences.load(cat) == preferences.Preferences(theme="system")
+    preferences.save(cat, preferences.Preferences(theme="light"))
+    preferences.save(cat, preferences.Preferences(theme="dark"))
+    cat.close()
+    cat = Catalog(path)
+    assert preferences.load(cat) == preferences.Preferences(theme="dark")
+    cat.close()
+
+
+@pytest.mark.parametrize("value", ["", "Dark", "sepia"])
+def test_an_unknown_preference_is_the_default(catalog: Catalog, value: str) -> None:
+    """A newer Culler may have saved it."""
+    with catalog.write() as conn:
+        conn.execute("INSERT INTO preferences VALUES ('theme', ?), ('later', 'x')", (value,))
+    assert preferences.load(catalog) == preferences.Preferences()
+    preferences.save(catalog, preferences.Preferences(theme="light"))
+    assert preferences.load(catalog) == preferences.Preferences(theme="light")
+    kept = catalog.conn.execute("SELECT value FROM preferences WHERE key = 'later'").fetchone()
+    assert kept[0] == "x"
 
 
 # --- Connections of threads that have ended -------------------------------------------------

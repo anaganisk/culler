@@ -131,6 +131,11 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (plan_id, photo_id)
     );
     """,
+    # 5: preferences, and finding the files of one held photo without reading its whole batch
+    """
+    CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE INDEX batch_files_photo ON batch_files(batch_id, photo_id);
+    """,
 )
 
 LATEST = len(MIGRATIONS)

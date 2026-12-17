@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
 from culler.analyze.runner import IS_SOURCE_SQL
-from culler.catalog.marks import KEEP, SET_ASIDE
+from culler.catalog import marks  # the module: marks imports this one too
 
 PileKind = Literal["burst", "lookalikes"]
 
@@ -42,8 +42,7 @@ _TAKEN: Final = f"""coalesce((
     ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), {_UNKNOWN})"""
 
 # The same for every photo of one batch, from the best file the batch holds (`_measured`'s
-# rule). Read in one go: `batch_files` can't be searched by photo, so asking for one photo at
-# a time would read the whole batch for each.
+# rule). Read in one go, which is quicker than asking for one photo at a time.
 _BATCH_TAKEN: Final = f"""
     SELECT photo_id AS id, coalesce(taken_at, {_UNKNOWN}) AS at FROM (
         SELECT b.photo_id, a.taken_at, row_number() OVER (PARTITION BY b.photo_id ORDER BY
@@ -590,7 +589,7 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
                        count(p.held_batch_id) AS held
                 FROM photos p GROUP BY p.library_id
                 """,
-                (KEEP, SET_ASIDE),
+                (marks.KEEP, marks.SET_ASIDE),
             )
         }
         groups = {
