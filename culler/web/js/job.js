@@ -1,0 +1,75 @@
+// The running job. However many screens watch it, one timer asks for it.
+
+import { get, pageIsLost, post } from "./api.js";
+
+const EVERY = 500; // ms, while a job runs and the tab is visible; otherwise it isn't asked for
+
+const watchers = new Set(); // {onChange, seen}
+let timer = 0;
+let asking = false;
+let askAgain = false;
+
+/**
+ * Calls `onChange` with the job, now and each time it changes: the running one, else the last
+ * one that ended, or null if there was none yet. Returns a function that stops that.
+ */
+export function watchJob(onChange) {
+  const watcher = { onChange, seen: undefined };
+  watchers.add(watcher);
+  ask();
+  return () => {
+    watchers.delete(watcher);
+  };
+}
+
+/** Sends the request that starts a job, such as an update, and has the watchers follow it. */
+export async function startJob(path, body) {
+  try {
+    return await post(path, body);
+  } finally {
+    ask(); // also after a refusal: another tab may have started one
+  }
+}
+
+/** Asks the job to stop. It goes on until its state is "stopped". */
+export function stopJob(id) {
+  return startJob(`/api/job/${id}/stop`);
+}
+
+/** Asks now. While an answer is still to come, right after that one. */
+async function ask() {
+  clearTimeout(timer);
+  if (asking) {
+    askAgain = true;
+    return;
+  }
+  if (document.hidden || watchers.size === 0) return;
+  asking = true;
+  askAgain = false;
+  const audience = [...watchers]; // whoever joins later gets an answer that isn't older
+  let goOn = true; // after a failure too
+  try {
+    const { job } = await get("/api/job");
+    goOn = job !== null && ["running", "stopping"].includes(job.state);
+    audience.forEach((watcher) => tell(watcher, job));
+  } catch {
+    if (pageIsLost()) return; // the notice is all there is now
+  } finally {
+    asking = false;
+  }
+  if (askAgain) ask();
+  else if (goOn) timer = setTimeout(ask, EVERY);
+}
+
+function tell(watcher, job) {
+  const now = JSON.stringify(job);
+  if (!watchers.has(watcher) || watcher.seen === now) return;
+  watcher.seen = now;
+  try {
+    watcher.onChange(job);
+  } catch (error) {
+    reportError(error); // a mistake in one screen; the others still hear of the job
+  }
+}
+
+document.addEventListener("visibilitychange", ask); // hidden, it only stops the timer

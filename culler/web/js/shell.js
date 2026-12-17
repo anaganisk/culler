@@ -1,8 +1,9 @@
 // What every screen sits in: the top bar, the grid, and a place for announcements.
 
+import { put } from "./api.js";
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
-import { toast } from "./ui.js";
+import { toastError } from "./ui.js";
 
 /** The screens by their address, `#/name`, in the order of the top bar. */
 export const SCREENS = new Map([
@@ -119,16 +120,9 @@ let saving = Promise.resolve();
 function saveTheme(theme) {
   saving = saving.then(async () => {
     try {
-      const token = document.querySelector('meta[name="culler-token"]').content;
-      const response = await fetch("/api/preferences", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", "X-Culler-Token": token },
-        body: JSON.stringify({ theme }),
-      });
-      await response.text(); // unread, the answer would keep its connection open
-      if (!response.ok) throw new Error(`status ${response.status}`);
-    } catch {
-      toast("Culler couldn't save the theme.");
+      await put("/api/preferences", { theme });
+    } catch (error) {
+      toastError(error, "Culler couldn't save the theme.");
     }
   });
 }

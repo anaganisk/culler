@@ -13,11 +13,11 @@ export function liveRegion() {
 /**
  * Has a screen reader say `text`. A new element each time, so the same words are said again.
  * Only once the code that is running now is through: it may open or close a dialog, and then
- * the place to say it is another one.
+ * the place to say it is another one. A full-page notice has none: it is announced itself.
  */
 export function announce(text) {
   queueMicrotask(() => {
     const region = document.querySelector("dialog[open] .live") ?? document.querySelector(".live");
-    region.replaceChildren(el("span", {}, text));
+    region?.replaceChildren(el("span", {}, text));
   });
 }

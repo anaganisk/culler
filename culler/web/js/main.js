@@ -1,11 +1,12 @@
 // Starts the app.
 
+import { onLost } from "./api.js";
 import { el } from "./dom.js";
+import { showNotice } from "./notice.js";
+import { onRoute } from "./router.js";
 import { renderShell, SCREENS, setActive, setScreen } from "./shell.js";
 
-function showScreen() {
-  const asked = location.hash.replace("#/", "");
-  const name = SCREENS.has(asked) ? asked : "home";
+function showScreen(name) {
   setActive(name);
   setScreen(
     el(
@@ -18,5 +19,8 @@ function showScreen() {
 }
 
 renderShell(document.getElementById("app"));
-window.addEventListener("hashchange", showScreen);
-showScreen();
+const stopRoutes = onRoute(showScreen);
+onLost((error) => {
+  stopRoutes();
+  showNotice(error);
+});
