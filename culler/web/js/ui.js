@@ -79,7 +79,7 @@ let addressChanged = false; // meanwhile
  * Each of `actions` is {label, kind, onClick}: `kind` is "primary", "set-aside" or nothing, and
  * a button without `onClick` closes the dialog.
  *
- * `onClick` may take a while. Until it is through, nothing in the dialog's row of buttons works,
+ * `onClick` may take a while. Until it is through, nothing in the dialog works, body or buttons,
  * the user can't close it, a new address closes it only afterwards, and another dialog waits
  * for its turn. So `closeDialog` in an `onClick` always closes that dialog, never a later one.
  *
@@ -161,14 +161,20 @@ function dialogButton({ label, kind, onClick = closeDialog }) {
 }
 
 async function runInDialog(onClick) {
-  const buttons = openedDialog.dialog.querySelectorAll(".dialog-actions button");
+  const { dialog } = openedDialog;
+  const buttons = dialog.querySelectorAll(".dialog-actions button");
+  const content = dialog.querySelector(".dialog-body");
+  const focused = document.activeElement;
   const disable = (value) => buttons.forEach((button) => (button.ariaDisabled = value));
   disable("true");
+  content.inert = true; // also takes the focus away, if that is in there
   dialogAtWork = true;
   try {
     await onClick();
   } finally {
     disable(null);
+    content.inert = false;
+    if (dialog.open && !dialog.querySelector(":focus")) focused.focus();
     dialogAtWork = false;
     const next = nextDialog;
     const isOld = addressChanged; // what it asks, and what comes after, is from another screen

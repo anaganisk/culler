@@ -269,6 +269,31 @@ def test_one_look_for_all_that_fail_together(page: Page, problems: list[str]) ->
     _only_failed_requests(problems)
 
 
+@pytest.mark.parametrize("failures", [1, 2])
+def test_no_answer_because_another_run_has_started(
+    page: Page, problems: list[str], failures: int
+) -> None:
+    """Culler was quit and started again: it answers, but this page is of no use any more."""
+    _stop_the_clock(page)
+    asked = _refuse_everything(page, failures)
+    newer = {"version": "1", "run": "another", "job": None}
+
+    def status(route: Route) -> None:
+        if len(asked) < failures:
+            route.fallback()
+        else:
+            asked.append("GET status")
+            route.fulfill(json=newer)
+
+    page.route("**/api/status", status)
+    page.evaluate(LOSE, ["post", "/api/photos/mark", {}])
+    _pass_time(page, lambda: _notice(page).count() == 1)
+    assert page.evaluate("window.ended") == [403, "old_page", guard.OLD_PAGE]
+    _says(page, guard.OLD_PAGE)
+    assert asked == ["POST mark", *["GET status"] * failures]
+    _only_failed_requests(problems)
+
+
 # --- The two notices ---------------------------------------------------------------------
 
 DIALOG_AND_TOAST: Final = """async () => {
@@ -892,6 +917,44 @@ def test_a_double_click_never_confirms_what_it_opened(page: Page) -> None:
     _until(page, lambda: len(marks) == 1)
 
 
+@pytest.mark.parametrize(("apart", "presses"), [(0, 1), (30, 1), (60, 2)])
+def test_two_taps_of_a_finger(
+    culler_app: str, chromium: Browser, problems: list[str], apart: int, presses: int
+) -> None:
+    """A finger lands less exactly than a mouse, also on the button of a dialog that opened."""
+    with new_tab(chromium, culler_app, problems, touch=True) as page:
+        marks = _instant_marks(page)
+        _open(page)
+        page.evaluate(BUTTON, "")
+        box = page.get_by_role("button", name="Keep").bounding_box()
+        assert box is not None
+        page.evaluate("document.querySelector('main button').style.width = '200px'")
+        x, y = box["x"] + 20, box["y"] + box["height"] / 2
+        page.touchscreen.tap(x, y)
+        page.wait_for_timeout(100)
+        page.touchscreen.tap(x + apart, y)
+        _round_trip(page)
+        assert len(marks) == presses
+        page.wait_for_timeout(600)
+        page.touchscreen.tap(x, y)
+        _until(page, lambda: len(marks) == presses + 1)
+    assert problems == []
+
+
+def test_two_clicks_of_a_mouse_apart(page: Page) -> None:
+    """Only a finger gets the larger distance."""
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "")
+    page.evaluate("document.querySelector('main button').style.width = '200px'")
+    box = page.get_by_role("button", name="Keep").bounding_box()
+    assert box is not None
+    for apart in (20, 50):
+        page.mouse.click(box["x"] + apart, box["y"] + 10)
+        _round_trip(page)
+    _until(page, lambda: len(marks) == 2)
+
+
 def _hold(page: Page, key: str) -> None:
     for _ in range(12):
         page.keyboard.down(key)
@@ -1034,6 +1097,45 @@ def test_a_dialog_at_work_stays_open(page: Page, problems: list[str], focus: str
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
     _only_failed_requests(problems)
+
+
+@pytest.mark.parametrize("focus", ["Yes", "Photos"])
+def test_the_body_of_a_dialog_at_work_is_still(page: Page, focus: str) -> None:
+    """Nobody can open another folder, say, while the one on screen is being added."""
+    marks = _Marks(page)
+    _open(page)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const { post } = await import("/app/js/api.js");
+      const { openDialog } = await import("/app/js/ui.js");
+      window.opened = 0;
+      const onclick = () => { window.opened += 1; };
+      openDialog({
+        title: "First",
+        body: el("button", { type: "button", onclick }, "Photos"),
+        actions: [{ label: "Yes", onClick: () => post("/api/photos/mark", {}) }],
+      });
+    }""")
+    photos = page.get_by_role("button", name="Photos")
+    box = photos.bounding_box()
+    assert box is not None
+    photos.focus()
+    if focus == "Yes":
+        page.get_by_role("button", name="Yes").press("Enter")
+    else:  # a browser that doesn't focus a button that is clicked
+        page.evaluate("document.querySelector('.dialog-actions button').click()")
+    _until(page, lambda: len(marks.waiting) == 1)
+    page.mouse.click(box["x"] + 5, box["y"] + 5)
+    for key in ("Enter", "Tab", "Enter", "Tab", "Enter") if focus == "Yes" else ("Enter",):
+        page.keyboard.press(key)
+    assert page.evaluate("window.opened") == 0
+    if focus == "Yes":
+        page.get_by_role("button", name="Yes").focus()
+    marks.waiting.pop().fulfill(json={})
+    expect(page.get_by_role("button", name="Yes")).to_be_enabled()
+    expect(page.get_by_role("button", name=focus)).to_be_focused()
+    photos.press("Enter")
+    assert page.evaluate("window.opened") == 1
 
 
 def test_an_action_closes_only_its_own_dialog(page: Page) -> None:

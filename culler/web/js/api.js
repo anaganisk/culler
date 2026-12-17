@@ -60,20 +60,24 @@ async function ask(method, path, { body, limit }) {
   } catch (error) {
     // Look before the whole page goes: the computer may just have changed networks. Something
     // that took the request and is slow isn't gone either.
-    const isThere = error.name === "AbortError" || (await isStillRunning());
-    if (isThere) throw new ApiError(0, "no_answer", NO_ANSWER);
-    throw lose(new ApiError(0, "gone", GONE));
+    const found = error.name === "AbortError" ? {} : await lookTwice();
+    if (!found) throw lose(new ApiError(0, "gone", GONE));
+    checkRun(found);
+    throw new ApiError(0, "no_answer", NO_ANSWER);
   }
   const answer = parse(text);
-  // Only the answers that tell of the running job name the run.
-  if (answer?.run !== undefined && answer.run !== run) {
-    throw lose(new ApiError(403, "old_page", OLD_PAGE));
-  }
+  checkRun(answer);
   if (response.ok && answer !== undefined) return answer;
   const { code, message } = answer?.error ?? {};
   if (!code || !message) throw new ApiError(response.status, "unexpected", UNEXPECTED);
   const error = new ApiError(response.status, code, message);
   throw code === "old_page" ? lose(error) : error;
+}
+
+/** Only the answers that tell of the running job name the run. */
+function checkRun(answer) {
+  if (answer?.run === undefined || answer.run === run) return;
+  throw lose(new ApiError(403, "old_page", OLD_PAGE));
 }
 
 /** The answer and all of its text: unread, an answer keeps its connection open. */
@@ -107,24 +111,30 @@ function parse(text) {
 
 /** Whether a Culler answers at this address, this run or another. */
 export async function isRunning() {
+  return (await look()) !== null;
+}
+
+/** What the Culler at this address says of itself, or null if none answers. */
+async function look() {
   try {
-    const { response } = await send("GET", "/api/status", { limit: LIMIT });
-    return response.ok;
+    const { response, text } = await send("GET", "/api/status", { limit: LIMIT });
+    return response.ok ? (parse(text) ?? {}) : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
 let looking = null;
 
 /** The same, with a second look a moment later. One for all requests that fail together. */
-function isStillRunning() {
+function lookTwice() {
   looking ??= (async () => {
-    if (await isRunning()) return true;
+    const found = await look();
+    if (found) return found;
     await new Promise((done) => {
       setTimeout(done, LOOK_AGAIN);
     });
-    return isRunning();
+    return look();
   })().finally(() => {
     looking = null;
   });

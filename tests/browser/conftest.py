@@ -51,11 +51,16 @@ def problems() -> list[str]:
 
 
 @contextmanager
-def new_tab(chromium: Browser, address: str, problems: list[str]) -> Iterator[Page]:
+def new_tab(
+    chromium: Browser, address: str, problems: list[str], *, touch: bool = False
+) -> Iterator[Page]:
     """An empty tab of its own, 1440 px wide, on a light computer. Every console error, page
     error, and request to another origin goes into `problems`."""
     context = chromium.new_context(
-        base_url=address, viewport={"width": WIDE, "height": 900}, color_scheme="light"
+        base_url=address,
+        viewport={"width": WIDE, "height": 900},
+        color_scheme="light",
+        has_touch=touch,
     )
     context.set_default_timeout(10_000)
 
