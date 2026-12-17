@@ -102,26 +102,45 @@ def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) 
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 3
+    assert cat.version == LATEST == 4
     row = cat.conn.execute(
         "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
     ).fetchone()
     assert tuple(row) == ("a.jpg", 5, 0, None)
-    for table in ("analysis", "copy_sets", "stacks"):  # the v2 and v3 tables exist
+    for table in ("analysis", "copy_sets", "stacks", "batches"):  # the v2-v4 tables exist
         assert cat.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     cat.close()
 
 
 def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
     path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:2]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
+    raw.execute("PRAGMA user_version = 2")
+    raw.commit()
+    raw.close()
     cat = Catalog(path)
-    with cat.write() as conn:
-        conn.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
-        for table in ("stack_members", "stacks", "copy_members", "copy_sets"):
-            conn.execute(f"DROP TABLE {table}")
-        conn.execute("PRAGMA user_version = 2")
-    cat.close()
-    cat = Catalog(path)
-    assert cat.version == 3
+    assert cat.version == 4
     assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
+    cat.close()
+
+
+def test_v3_catalog_upgrades_to_v4_and_keeps_data(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:3]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
+    raw.execute("INSERT INTO photos (library_id, folder, key) VALUES (1, '', 'a')")
+    raw.execute("PRAGMA user_version = 3")
+    raw.commit()
+    raw.close()
+    cat = Catalog(path)
+    assert cat.version == LATEST == 4
+    row = cat.conn.execute("SELECT key, flag, held_batch_id FROM photos").fetchone()
+    assert tuple(row) == ("a", 0, None)
+    for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
+        assert cat.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     cat.close()

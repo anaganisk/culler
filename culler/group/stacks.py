@@ -41,6 +41,7 @@ _MEASURED = f"""
     JOIN photos p ON p.id = f.photo_id
     LEFT JOIN analysis a ON a.file_id = f.id
     WHERE f.library_id = ? AND f.state = 'present' AND p.status = 'present'
+      AND p.held_batch_id IS NULL
       AND f.role != 'xmp' AND {IS_SOURCE_SQL}
 """
 

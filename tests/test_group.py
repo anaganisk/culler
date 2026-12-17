@@ -362,3 +362,24 @@ def test_group_20k_under_15s(tmp_path: Path) -> None:
     assert report.bursts >= 2000
     assert elapsed < 15.0
     cat.close()
+
+
+def test_held_photos_are_left_out_of_grouping(own_library: Grouped) -> None:
+    g = own_library
+    burst_pid = g.photo_of(g.m.bursts[0].frames[1])
+    copy_pid = g.photo_of(g.m.copy_sets[0].files[1])
+    with g.cat.write() as conn:
+        conn.execute(
+            "INSERT INTO batches (id, library_id, folder, created_at, state) "
+            "VALUES (1, ?, 'b', 1.0, 'held')",
+            (g.lib,),
+        )
+        conn.execute(
+            "UPDATE photos SET held_batch_id = 1 WHERE id IN (?, ?)", (burst_pid, copy_pid)
+        )
+    group_library(g.cat, g.lib)
+    in_stacks = {int(r[0]) for r in g.cat.conn.execute("SELECT photo_id FROM stack_members")}
+    in_copies = {int(r[0]) for r in g.cat.conn.execute("SELECT photo_id FROM copy_members")}
+    assert burst_pid not in in_stacks
+    assert copy_pid not in in_copies
+    assert g.photo_of(g.m.bursts[0].frames[0]) in in_stacks
