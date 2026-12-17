@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from starlette.types import ASGIApp
 
-from culler.server import errors, routes_decide, routes_jobs, routes_read
+from culler.server import errors, routes_decide, routes_jobs, routes_read, routes_remove
 from culler.server.context import ServerContext
 from culler.server.guard import Guard
 
@@ -62,6 +62,7 @@ def create_app(ctx: ServerContext) -> FastAPI:
     app.include_router(routes_jobs.router(ctx))
     app.include_router(routes_read.router(ctx))
     app.include_router(routes_decide.router(ctx))
+    app.include_router(routes_remove.router(ctx))
 
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:

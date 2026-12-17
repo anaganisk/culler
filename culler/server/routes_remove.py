@@ -1,0 +1,172 @@
+"""Removing: plan, confirm, Put them back and Empty (docs/SAFETY.md).
+
+Thin calls to `culler/safety/`, which makes every check. Which library a plan or batch belongs
+to comes from the catalog, never from the request. Jobs read the photos' names before they
+start: emptying forgets files, and nothing may fail once photos have moved.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable, Mapping
+from typing import Annotated, Final
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+
+from culler.catalog import browse
+from culler.safety.checks import Blocked
+from culler.safety.holding import empty_batch, put_back
+from culler.safety.move import confirm_and_move
+from culler.safety.plan import PLAN_TTL_S, PlanError, make_plan
+from culler.server.context import ServerContext
+from culler.server.jobs import JobBusy, JobControl, JobStatus
+from culler.server.routes_decide import PhotoId
+from culler.server.routes_read import Id, Json
+
+TYPE_EMPTY: Final = 'Type "empty" to confirm.'  # as `empty_batch` says it
+
+
+class SomePhotos(BaseModel):
+    """`photo_ids` has no default: leaving it out must not mean every photo, as null does."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    photo_ids: Annotated[list[PhotoId], Field(max_length=100_000)] | None
+
+
+class Confirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    typed_count: StrictInt
+
+
+class EmptyConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    typed: StrictStr
+    permanent: StrictBool = False
+
+
+def _names(conn: sqlite3.Connection, photo_ids: Iterable[int]) -> dict[int, str]:
+    """What each photo is called. One whose files are all gone goes by the files it had; a
+    photo Culler doesn't know has no name."""
+    ids = list(photo_ids)
+    names = {pid: browse.main_name(files) for pid, files in browse.photo_files(conn, ids).items()}
+    had: dict[int, list[browse.PhotoFile]] = {}
+    for r in conn.execute(
+        "SELECT photo_id, id, rel_path, role, size FROM files "
+        "WHERE photo_id IN (SELECT value FROM json_each(?))",
+        (json.dumps([pid for pid in ids if pid not in names]),),
+    ):
+        file = browse.PhotoFile(int(r[1]), str(r[2]), str(r[3]), int(r[4]))
+        had.setdefault(int(r[0]), []).append(file)
+    return names | {pid: browse.main_name(files) for pid, files in had.items()}
+
+
+def _why(blocked: Iterable[Blocked], names: Mapping[int, str]) -> list[Json]:
+    return [
+        {"photo_id": b.photo_id, "name": names.get(b.photo_id), "reason": b.reason} for b in blocked
+    ]
+
+
+def _plan_photos(conn: sqlite3.Connection, plan_id: str) -> list[int]:
+    rows = conn.execute("SELECT photo_id FROM removal_plan_photos WHERE plan_id = ?", (plan_id,))
+    return [int(r[0]) for r in rows]
+
+
+def _batch_photos(conn: sqlite3.Connection, batch_id: int) -> list[int]:
+    """Every photo the batch holds, held or was about to hold."""
+    rows = conn.execute(
+        "SELECT photo_id FROM batch_files WHERE batch_id = ? "
+        "UNION SELECT id FROM photos WHERE held_batch_id = ?",
+        (batch_id, batch_id),
+    )
+    return [int(r[0]) for r in rows]
+
+
+def router(ctx: ServerContext) -> APIRouter:
+    api = APIRouter(prefix="/api")
+    catalog = ctx.catalog
+
+    def library_of(table: str, key: str | int) -> int:
+        """The library of a plan or batch. 404 if there is no such plan or batch."""
+        row = catalog.conn.execute(
+            f"SELECT library_id FROM {table} WHERE id = ?", (key,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404)
+        return int(row[0])
+
+    @api.post("/libraries/{library_id}/plan")
+    def plan(library_id: Id, body: SomePhotos) -> Json:
+        try:
+            browse.check_library(catalog.conn, library_id)
+        except browse.NotFound as exc:
+            raise HTTPException(404) from exc
+        if ctx.jobs.removal_running():
+            raise JobBusy
+        made = make_plan(catalog, library_id, body.photo_ids)
+        names = _names(catalog.conn, [b.photo_id for b in made.blocked])
+        return {
+            "id": made.id,
+            "photo_count": made.photo_count,
+            "file_count": sum(len(p.files) for p in made.photos),
+            "total_bytes": made.total_bytes,
+            "expires_at": made.created_at + PLAN_TTL_S,
+            "photos": [
+                {
+                    "photo_id": p.photo_id,
+                    "name": browse.main_name(p.files),
+                    "files": [{"rel_path": f.rel_path, "size": f.size} for f in p.files],
+                }
+                for p in made.photos
+            ],
+            "blocked": _why(made.blocked, names),
+        }
+
+    @api.post("/plans/{plan_id}/confirm", status_code=202)
+    def confirm(plan_id: str, body: Confirmation) -> JobStatus:
+        def work(control: JobControl) -> Json:
+            names = _names(catalog.conn, _plan_photos(catalog.conn, plan_id))
+            done = confirm_and_move(catalog, plan_id, body.typed_count)
+            return {
+                "batch_id": done.batch_id,
+                "moved": done.moved,
+                "skipped": _why(done.skipped, names),
+            }
+
+        library_id = library_of("removal_plans", plan_id)
+        return ctx.jobs.start("move", library_id, work, stoppable=False)
+
+    @api.post("/batches/{batch_id}/put-back", status_code=202)
+    def put_them_back(batch_id: Id, body: SomePhotos) -> JobStatus:
+        ids = body.photo_ids
+
+        def work(control: JobControl) -> Json:
+            if ids == []:  # no photos: `put_back` would still finish an interrupted move
+                return {"restored": [], "not_restored": []}
+            conn = catalog.conn
+            names = _names(conn, _batch_photos(conn, batch_id) if ids is None else ids)
+            done = put_back(catalog, batch_id, ids)
+            return {"restored": done.restored, "not_restored": _why(done.not_restored, names)}
+
+        library_id = library_of("batches", batch_id)
+        return ctx.jobs.start("put_back", library_id, work, stoppable=False)
+
+    @api.post("/batches/{batch_id}/empty", status_code=202)
+    def empty(batch_id: Id, body: EmptyConfirmation) -> JobStatus:
+        def work(control: JobControl) -> Json:
+            names = _names(catalog.conn, _batch_photos(catalog.conn, batch_id))
+            done = empty_batch(
+                catalog, batch_id, body.typed, permanent=body.permanent, trash=ctx.trash
+            )
+            return {"emptied": done.emptied, "refused": _why(done.refused, names)}
+
+        library_id = library_of("batches", batch_id)
+        if body.typed != "empty":  # `empty_batch` checks it again
+            raise PlanError(TYPE_EMPTY)
+        return ctx.jobs.start("empty", library_id, work, stoppable=False)
+
+    return api
