@@ -577,23 +577,19 @@ def test_empty_refuses_when_the_holding_folder_is_a_link(lib: Lib, tmp_path: Pat
     assert (away / result.folder).joinpath(*SPACES.split("/")).is_file()
 
 
-def test_empty_refuses_a_missing_or_odd_file(lib: Lib) -> None:
-    ids = three(lib)[:2]
-    result = moved(lib, ids)
-    gone = in_holding(lib, result.folder, files_of(lib, ids[0])[-1])  # the last of three
-    gone.unlink()
-    odd = in_holding(lib, result.folder, files_of(lib, ids[1])[0])
+def test_empty_refuses_an_odd_file(lib: Lib) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    odd = in_holding(lib, result.folder, rels[-1])  # the last of three
     odd.unlink()
     odd.mkdir()  # a folder where a file should be
 
     out = do_empty(lib, result.batch_id, never_trash, permanent=True)
 
-    assert out.emptied == []
-    assert sorted(out.refused, key=lambda b: b.photo_id) == [
-        Blocked(p, UNSAFE) for p in sorted(ids)
-    ]
+    assert out.emptied == [] and out.refused == [Blocked(side, UNSAFE)]
     assert odd.is_dir()
-    for r in files_of(lib, ids[0])[:-1]:
+    for r in rels[:-1]:
         assert in_holding(lib, result.folder, r).is_file()
 
 
@@ -776,18 +772,19 @@ def test_put_back_checks_the_place_again_right_before_the_rename(
 
 
 def _held_but_unsettled(lib: Lib, monkeypatch: pytest.MonkeyPatch) -> tuple[int, int, str]:
-    """A held photo of a `moving` batch whose file is gone from holding: recovery waits.
+    """A held photo of a `moving` batch with one file back at its place and one gone from
+    both places: recovery can't tell what happened and waits.
 
     Returns (batch, that photo, batch folder).
     """
-    batch, first, _, _ = _interrupted(lib, monkeypatch)
-    folder = str(
-        lib.cat.conn.execute("SELECT folder FROM batches WHERE id = ?", (batch,)).fetchone()[0]
-    )
-    assert held_in(lib, first) == batch
-    for r in files_of(lib, first):
-        in_holding(lib, folder, r).unlink()
-    return batch, first, folder
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side, lib.photo_of(SPACES)])
+    rels = files_of(lib, side)
+    with lib.cat.write() as conn:
+        conn.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (result.batch_id,))
+    in_holding(lib, result.folder, rels[0]).rename(lib.path(rels[0]))
+    in_holding(lib, result.folder, rels[1]).unlink()
+    return result.batch_id, side, result.folder
 
 
 def test_put_back_reports_a_held_photo_recovery_couldnt_settle(
@@ -845,3 +842,125 @@ def test_empty_checks_each_file_again_right_before_removing_it(lib: Lib, tmp_pat
     assert outside.read_bytes() == b"outside"
     assert held_in(lib, side) == result.batch_id
     assert file_states(lib, rels)[rels[0]] == "missing"
+
+
+# --- Fix round 1: empty can resume; recovery ignores history rows ----------------------
+
+
+def test_empty_resumes_after_a_crash_mid_photo(lib: Lib, tmp_path: Path) -> None:
+    """The app died after one file of a photo went to the Trash: the next empty finishes."""
+    side = lib.photo_of(sidecar_photo(lib))
+    other = lib.photo_of(SPACES)
+    result = moved(lib, [side, other])
+    rels = files_of(lib, side)
+    in_holding(lib, result.folder, rels[0]).unlink()  # already gone
+    fake = FakeTrash(tmp_path / "Trash")
+
+    out = do_empty(lib, result.batch_id, fake)
+
+    assert sorted(out.emptied) == sorted([side, other]) and out.refused == []
+    assert sorted(fake.paths) == sorted(
+        in_holding(lib, result.folder, r) for r in [*rels[1:], SPACES]
+    )
+    assert set(file_states(lib, [*rels, SPACES]).values()) == {"missing"}
+    assert batch_state(lib, result.batch_id) == "emptied"
+    assert not batch_dir(lib, result.folder).exists()
+
+
+def test_put_back_reports_a_photo_with_files_gone_from_holding(lib: Lib, tmp_path: Path) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    in_holding(lib, result.folder, rels[1]).unlink()  # deleted by hand
+
+    out = do_put_back(lib, result.batch_id)
+
+    assert out.restored == []
+    assert out.not_restored == [
+        Blocked(side, "Couldn't put it back (some of its files are no longer in the holding area).")
+    ]
+    assert all(not lib.path(r).exists() for r in rels)
+    assert batch_state(lib, result.batch_id) == "held"
+    out2 = do_empty(lib, result.batch_id, FakeTrash(tmp_path / "Trash"))
+    assert out2.emptied == [side] and batch_state(lib, result.batch_id) == "emptied"
+
+
+def test_recover_keeps_a_held_photo_whose_file_vanished_from_holding(lib: Lib) -> None:
+    """A put back died mid-batch while another held photo had lost a file from holding:
+    nothing of it is at its old place, so it is still held, and empty can finish it."""
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    in_holding(lib, result.folder, rels[1]).unlink()
+    with lib.cat.write() as conn:
+        conn.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (result.batch_id,))
+
+    assert recover_interrupted(lib.cat, lib.lib) == []
+    assert held_in(lib, side) == result.batch_id
+    assert batch_state(lib, result.batch_id) == "held"
+    assert {journal(lib, result.batch_id)[r] for r in rels} == {(side, 1)}
+
+
+def test_history_rows_of_a_restored_photo_dont_lock_the_batch(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = lib.photo_of(lib.m.unicode_nfc[0])
+    b = lib.photo_of(SPACES)
+    result = moved(lib, [a, b])
+    assert do_put_back(lib, result.batch_id, [a]).restored == [a]
+    for r in files_of(lib, a):
+        lib.path(r).unlink()  # the user deleted it from its place
+    b_src = in_holding(lib, result.folder, SPACES)
+    patch_rename(monkeypatch, lambda src: KeyboardInterrupt() if src == b_src else None)
+    with pytest.raises(KeyboardInterrupt):
+        do_put_back(lib, result.batch_id, [b])  # the app dies mid put back
+    monkeypatch.undo()
+    assert batch_state(lib, result.batch_id) == "moving"
+
+    assert recover_interrupted(lib.cat, lib.lib) == []
+    assert batch_state(lib, result.batch_id) == "held"
+    assert held_in(lib, b) == result.batch_id
+    assert do_put_back(lib, result.batch_id).restored == [b]
+    assert batch_state(lib, result.batch_id) == "restored"
+
+
+def test_rows_of_an_emptied_photo_dont_lock_the_batch(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    a = lib.photo_of(lib.m.unicode_nfc[0])
+    b = lib.photo_of(SPACES)
+    result = moved(lib, [a, b])
+    b_src = in_holding(lib, result.folder, SPACES)
+    eacces = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    out = do_empty(
+        lib,
+        result.batch_id,
+        FakeTrash(tmp_path / "Trash", lambda p: eacces if p == b_src else None),
+    )
+    assert out.emptied == [a] and held_in(lib, b) == result.batch_id
+    patch_rename(monkeypatch, lambda src: KeyboardInterrupt() if src == b_src else None)
+    with pytest.raises(KeyboardInterrupt):
+        do_put_back(lib, result.batch_id, [b])
+    monkeypatch.undo()
+
+    assert recover_interrupted(lib.cat, lib.lib) == []
+    assert batch_state(lib, result.batch_id) == "held"
+    assert do_put_back(lib, result.batch_id).restored == [b]
+
+
+def test_empty_checks_the_file_is_really_gone(lib: Lib) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    calls: list[str] = []
+
+    out = do_empty(lib, result.batch_id, calls.append)  # a trash that does nothing
+
+    assert out.emptied == []
+    assert out.refused == [Blocked(side, "Couldn't remove it (it's still in the holding area).")]
+    assert len(calls) == 1
+    assert all(in_holding(lib, result.folder, r).is_file() for r in rels)
+    assert set(file_states(lib, rels).values()) == {"present"}
+    assert {journal(lib, result.batch_id)[r] for r in rels} == {(side, 1)}
+    assert held_in(lib, side) == result.batch_id
+    assert batch_state(lib, result.batch_id) == "held"

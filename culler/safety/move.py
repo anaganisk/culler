@@ -95,7 +95,10 @@ def recover_interrupted(catalog: Catalog, library_id: int) -> list[int]:
     - some of each: its held files go back, all or nothing (P6). If one can't (its place
       is taken, or a rename fails), the rest of the photo moves forward into holding
       instead, so a held photo always has every file in holding;
-    - any file in neither place: nothing is guessed; the photo is left as journalled.
+    - any file in neither place: nothing is guessed; the photo is left as journalled. The
+      one exception is a photo the batch holds with nothing back at its old place: files
+      gone from holding were emptied or deleted by hand, so it stays held for empty.
+    Rows of photos already put back or emptied are history and are skipped.
     The batch ends `held` if any photo is held, else `restored`.
     """
     with MOVE_LOCK:
@@ -156,11 +159,18 @@ def _move_all(pairs: list[tuple[Path, Path]]) -> bool:
 
 def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> list[int]:
     conn = catalog.conn
+    # Only rows still in play: files of a photo mid-confirm (not yet moved) or of a photo
+    # the batch holds. Rows of photos put back or emptied are history and settle nothing.
     rows = conn.execute(
         "SELECT photo_id, file_id, rel_path, size, mtime_ns FROM batch_files "
-        "WHERE batch_id = ? ORDER BY photo_id, rel_path",
-        (batch_id,),
+        "WHERE batch_id = ? AND (moved = 0 OR photo_id IN "
+        "(SELECT id FROM photos WHERE held_batch_id = ?)) ORDER BY photo_id, rel_path",
+        (batch_id, batch_id),
     ).fetchall()
+    held_here = {
+        int(r[0])
+        for r in conn.execute("SELECT id FROM photos WHERE held_batch_id = ?", (batch_id,))
+    }
     by_photo: dict[int, list[PhotoFile]] = {}
     for r in rows:
         by_photo.setdefault(int(r[0]), []).append(
@@ -174,6 +184,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
     for pid, files in by_photo.items():
         in_hold: list[tuple[PhotoFile, Path, Path | None]] = []
         at_orig: list[tuple[PhotoFile, Path, Path]] = []
+        gone = 0
         for f in files:
             held = held_path(root, folder, f.rel_path)
             orig = safe_path(root, f.rel_path)
@@ -181,11 +192,16 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
                 in_hold.append((f, held, orig))
             elif orig is not None and held is not None and _lexists(extended(orig)):
                 at_orig.append((f, orig, held))
+            elif held is not None and orig is not None and pid in held_here:
+                # A held file safely absent from both places: emptied, or deleted by hand.
+                gone += 1
             else:
                 break
-        if len(in_hold) + len(at_orig) < len(files):
+        if len(in_hold) + len(at_orig) + gone < len(files) or (gone and at_orig):
             unresolved.append(pid)  # a file in neither place (or an unsafe path): wait
             continue
+        if gone:
+            continue  # held, nothing of it back at its place: still held; empty finishes it
 
         held_now = True
         if not in_hold:

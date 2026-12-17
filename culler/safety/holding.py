@@ -40,6 +40,8 @@ NOT_IN_BATCH = "It isn't in this batch of the holding area."
 UNSAFE = "It isn't safely inside the holding area, so Culler won't remove it."
 _PLACE_UNSAFE = "its old folder is now a link or outside the library"
 _HELD_UNSAFE = "a file in the holding area is missing or isn't a plain file"
+_HELD_GONE = "some of its files are no longer in the holding area"
+_STILL_THERE = "Couldn't remove it (it's still in the holding area)."
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,12 @@ def _regular_in_holding(root: Path, folder: str, rel_path: str) -> Path | None:
     return path
 
 
+def _gone_from_holding(root: Path, folder: str, rel_path: str) -> bool:
+    """Nothing at all where this file sits in the holding area, which is reachable."""
+    path = held_path(root, folder, rel_path)
+    return path is not None and _holding_reachable(root, folder) and not _lexists(extended(path))
+
+
 # --- Put them back -------------------------------------------------------------------
 
 
@@ -280,6 +288,8 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
         if _lexists(extended(dst)):
             name = r.rel_path.rsplit("/", 1)[-1]
             return f"Something named {name} is already where it was."
+    if any(_gone_from_holding(root, folder, r.rel_path) for r in rows):
+        return f"Couldn't put it back ({_HELD_GONE})."  # it can still be emptied
     for r in rows:
         if _regular_in_holding(root, folder, r.rel_path) is None:
             return f"Couldn't put it back ({_HELD_UNSAFE})."
@@ -392,14 +402,24 @@ def _unlink(path: str) -> None:
 def _empty_photo(
     info: _Batch, rows: list[_Row], remove: Callable[[str], None]
 ) -> tuple[str | None, set[int]]:
-    """Remove one held photo's files. Returns (why not, or None; file ids now gone)."""
+    """Remove one held photo's files. Returns (why not, or None; file ids now gone).
+
+    A file already gone from the batch folder (an empty cut short, or deleted by hand)
+    counts as gone without removing anything, so an interrupted empty can finish.
+    """
     root, folder = info.root, info.folder
     if not rows or not all(r.moved for r in rows):
         return UNSAFE, set()
-    if any(_regular_in_holding(root, folder, r.rel_path) is None for r in rows):
+    already = {r.file_id for r in rows if _gone_from_holding(root, folder, r.rel_path)}
+    if any(
+        r.file_id not in already and _regular_in_holding(root, folder, r.rel_path) is None
+        for r in rows
+    ):
         return UNSAFE, set()
-    gone: set[int] = set()
+    gone = set(already)
     for r in rows:
+        if r.file_id in already:
+            continue
         path = _regular_in_holding(root, folder, r.rel_path)  # again, right before
         if path is None:
             return UNSAFE, gone
@@ -410,6 +430,8 @@ def _empty_photo(
                 gone.add(r.file_id)
             words = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
             return f"Couldn't remove it ({words or type(exc).__name__}).", gone
+        if _lexists(extended(path)):  # P10: only a file that is really gone counts
+            return _STILL_THERE, gone
         gone.add(r.file_id)
     return None, gone
 
