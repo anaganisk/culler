@@ -353,3 +353,55 @@ def test_forked_child_must_lock_for_itself(tmp_path: Path) -> None:
     finally:
         instance.release(handle)
     assert _run(TRY, tmp_path).returncode == 0
+
+
+# --- Deleting the lock file must not let a second Culler in (POSIX) ------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="an open file can't be deleted on Windows")
+def test_deleting_the_lock_file_does_not_let_a_second_process_in(tmp_path: Path) -> None:
+    proc = _hold(tmp_path)
+    try:
+        (tmp_path / instance.LOCK_NAME).unlink()
+        with pytest.raises(AlreadyRunning):
+            instance.acquire(tmp_path)
+        assert _run(TRY, tmp_path).returncode == 3
+    finally:
+        _stop(proc)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="an open file can't be deleted on Windows")
+def test_same_process_reacquires_after_the_lock_file_is_deleted(tmp_path: Path) -> None:
+    first = instance.acquire(tmp_path)
+    (tmp_path / instance.LOCK_NAME).unlink()
+    second = instance.acquire(tmp_path)
+    instance.release(second)
+    assert instance.is_held(tmp_path)
+    assert _run(TRY, tmp_path).returncode == 3
+    instance.release(first)
+    assert not instance.is_held(tmp_path)
+    assert _run(TRY, tmp_path).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX only")
+def test_folder_that_cannot_be_locked_falls_back_to_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+    import stat
+
+    real = fcntl.flock
+
+    def flock(fd: int, op: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+        real(fd, op)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    handle = instance.acquire(tmp_path)
+    try:
+        assert instance.is_held(tmp_path)
+        assert _run(TRY, tmp_path).returncode == 3
+    finally:
+        instance.release(handle)
+    assert _run(TRY, tmp_path).returncode == 0

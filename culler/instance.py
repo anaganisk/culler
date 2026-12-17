@@ -1,10 +1,17 @@
 """Only one Culler per data folder, enforced by an OS file lock.
 
 The lock is `<folder>/culler.lock`. The OS drops it when the holding process exits or dies, so
-a crash never leaves a stale lock. Inside one process it is re-entrant: holds are counted per
-lock file, keyed by the file's identity (device and inode), so a path spelt differently (case
-on macOS or Windows, relative or absolute, a link) is the same hold. A forked child inherits
-no holds: it must lock for itself, and while the parent holds the lock it is refused.
+a crash never leaves a stale lock. On macOS and Linux the folder itself is locked too (a
+read-only descriptor), because deleting `culler.lock` would otherwise let a second Culler lock
+a fresh file; a drive that can lock the file but not the folder falls back to the file only.
+Windows can't delete an open file, so it locks the file alone. The catalog file is never
+opened for locking: closing any descriptor to it drops SQLite's own POSIX locks.
+
+Inside one process it is re-entrant: holds are counted per data folder (POSIX) or lock file
+(Windows), keyed by device and inode, so a path spelt differently (case on macOS or Windows,
+relative or absolute, a link) is the same hold. A hold owns every descriptor it opened. A
+forked child inherits no holds: it must lock for itself, and while the parent holds the lock
+it is refused.
 """
 
 from __future__ import annotations
@@ -51,7 +58,7 @@ class Handle:
 
 @dataclass
 class _Hold:
-    fd: int
+    fds: list[int]
     count: int
 
 
@@ -90,6 +97,7 @@ def _try_lock(fd: int, folder: Path) -> None:
 
 
 def _unlock(fd: int) -> None:
+    """Unlock and close one descriptor."""
     try:
         if sys.platform == "win32":
             os.lseek(fd, 0, os.SEEK_SET)
@@ -101,39 +109,70 @@ def _unlock(fd: int) -> None:
     os.close(fd)
 
 
+def _close_all(fds: list[int]) -> None:
+    for fd in fds:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _folder_key(folder: Path) -> tuple[int, int]:
+    st = folder.stat()
+    return st.st_dev, st.st_ino
+
+
 def acquire(folder: Path) -> Handle:
     """Take (or re-take) the lock for `folder`. Raises AlreadyRunning if another process
     has it, or OSError with a plain message if the folder can't be used."""
     folder = folder.absolute()
     with _guard:
+        fds: list[int] = []
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            fd = os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+            fds.append(os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644))
+            # On POSIX the hold is the folder's, so deleting the lock file can't free it.
+            key = _key(fds[0]) if sys.platform == "win32" else _folder_key(folder)
         except OSError as exc:
-            raise OSError(CANT_WRITE.format(folder=folder)) from exc
-        try:
-            key = _key(fd)
-        except OSError as exc:
-            os.close(fd)
+            _close_all(fds)
             raise OSError(CANT_WRITE.format(folder=folder)) from exc
         hold = _holds.get(key)
         if hold is not None:
-            os.close(fd)
+            _close_all(fds)
             hold.count += 1
             return Handle(key)
         try:
-            _try_lock(fd, folder)
+            if sys.platform != "win32":
+                _lock_folder(folder, fds)
+            _try_lock(fds[0], folder)
         except BaseException:
-            os.close(fd)
+            _close_all(fds)
             raise
+        fd = fds[0]
         try:  # the pid is informational only
             os.ftruncate(fd, 0)
             os.lseek(fd, 0, os.SEEK_SET)
             os.write(fd, f"{os.getpid()}\n".encode("ascii"))
         except OSError:
             pass
-        _holds[key] = _Hold(fd, 1)
+        _holds[key] = _Hold(fds, 1)
         return Handle(key)
+
+
+def _lock_folder(folder: Path, fds: list[int]) -> None:
+    """POSIX: also lock the folder itself. Adds its descriptor to `fds` if the lock is taken
+    (the caller closes them all on failure). A drive that can't lock folders is skipped."""
+    try:
+        dfd = os.open(folder, os.O_RDONLY)
+    except OSError as exc:
+        raise OSError(CANT_WRITE.format(folder=folder)) from exc
+    fds.append(dfd)
+    try:
+        fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in _POSIX_NO_LOCKS:
+            fds.pop()
+            os.close(dfd)  # fall back to the file alone
+            return
+        raise _lock_error(exc, folder, windows=False) from exc
 
 
 def release(handle: Handle) -> None:
@@ -145,7 +184,8 @@ def release(handle: Handle) -> None:
         hold.count -= 1
         if hold.count <= 0:
             del _holds[handle.key]
-            _unlock(hold.fd)
+            for fd in hold.fds:
+                _unlock(fd)
 
 
 @contextmanager
@@ -160,15 +200,16 @@ def held(folder: Path) -> Iterator[Handle]:
 def is_held(folder: Path) -> bool:
     """True if this process holds the lock for `folder`."""
     try:
-        fd = os.open(folder / LOCK_NAME, os.O_RDONLY)
+        if sys.platform == "win32":
+            fd = os.open(folder / LOCK_NAME, os.O_RDONLY)
+            try:
+                key = _key(fd)
+            finally:
+                os.close(fd)
+        else:
+            key = _folder_key(folder)
     except OSError:
         return False
-    try:
-        key = _key(fd)
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
     with _guard:
         return key in _holds
 
@@ -186,8 +227,7 @@ def _after_fork_in_child() -> None:
     them (that would free the parent's lock), and forget the holds."""
     global _guard
     for hold in _holds.values():
-        with suppress(OSError):
-            os.close(hold.fd)
+        _close_all(hold.fds)
     _holds.clear()
     _guard = threading.Lock()
 
