@@ -37,7 +37,7 @@ from culler.safety.checks import (
 from culler.safety.plan import PLAN_TTL_S, PlanError
 
 # One move or put-back at a time in this process, so that one confirm never "recovers" a
-# batch another thread is still moving. Task 4's put-back takes it too (re-entrant).
+# batch another thread is still moving. Put them back and empty take it too (re-entrant).
 MOVE_LOCK = threading.RLock()
 
 _SETUP_FAILED = "Culler couldn't set up the holding area safely. Nothing was moved."
@@ -131,8 +131,10 @@ def _holding_reachable(root: Path, folder: str) -> bool:
     return _is_real_dir(hold) and _is_real_dir(hold / folder)
 
 
-class _Stuck(Exception):
-    """A rename failed and so did undoing it. Files are half-moved; the batch stays `moving`."""
+class NeedsRecovery(Exception):
+    """A rename failed and so did undoing it: files are half-moved and the batch stays
+    `moving`. The batch is left for `recover_interrupted`, which the next confirm, Put
+    them back or empty runs first."""
 
 
 def _move_all(pairs: list[tuple[Path, Path]]) -> bool:
@@ -339,6 +341,9 @@ def confirm_and_move(
     The plan is claimed (single use) before anything else runs; a check that fails later
     doesn't give it back. A photo that fails any check, or whose files don't all move, is
     skipped with a reason and left where it was.
+
+    Any exception other than PlanError (NeedsRecovery, or the app stopping) means the
+    batch needs recovery: it stays `moving` for `recover_interrupted`.
     """
     at = now()
     library_id = _check_plan(catalog, plan_id, typed_count, at)
@@ -457,6 +462,6 @@ def _move_photo(root: Path, folder: str, files: list[PhotoFile]) -> str | None:
         for src, dst in reversed(done):
             if safe_path(root, src.relative_to(root).as_posix()) is None:
                 # Its folder turned into a link meanwhile: don't follow it out of the library.
-                raise _Stuck(f"Couldn't put {src} back safely.")
+                raise NeedsRecovery(f"Couldn't put {src} back safely.")
             move_no_clobber(dst, src)
     return reason

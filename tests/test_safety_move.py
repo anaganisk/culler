@@ -1057,7 +1057,7 @@ def test_put_back_never_follows_a_folder_turned_link(
 
     patch_rename(monkeypatch, swap_and_fail)
     listing = sorted(p.name for p in lib.path("sidecars").iterdir())
-    with pytest.raises(move._Stuck):
+    with pytest.raises(move.NeedsRecovery):
         confirm(lib, plan_id)
     monkeypatch.undo()
     # Only the first file left (into holding); nothing came out through the link.

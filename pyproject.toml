@@ -8,6 +8,7 @@ dependencies = [
     "numpy>=2.5.5",
     "pillow>=13.0.0",
     "rawpy>=0.28.0",  # RAW previews and demosaic (LibRaw)
+    "send2trash>=2.2.0",  # Send to Trash when emptying the holding area (SAFETY.md step 3)
 ]
 
 [project.optional-dependencies]
@@ -61,5 +62,5 @@ files = ["culler", "tests", "scripts"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["rawpy", "rawpy.*", "pillow_heif", "pillow_heif.*"]
+module = ["rawpy", "rawpy.*", "pillow_heif", "pillow_heif.*", "send2trash", "send2trash.*"]
 ignore_missing_imports = true
