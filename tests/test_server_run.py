@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import builtins
 import http.client
+import logging
 import os
 import queue
 import re
@@ -11,9 +14,11 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,7 +26,7 @@ from culler import instance
 from culler.catalog.db import CatalogTooNewError
 from culler.cli import main
 from culler.paths import catalog_path
-from culler.server import run
+from culler.server import errors, run
 from culler.server.context import ServerContext
 from culler.server.run import bind, serve
 
@@ -98,6 +103,42 @@ def test_two_binds_never_share_a_port() -> None:
         bind(sock.getsockname()[1])
 
 
+def _everywhere(family: socket.AddressFamily) -> socket.socket:
+    """Another program listening on every address, not just 127.0.0.1."""
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)  # answers IPv4 too
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("", 0))
+        sock.listen()
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows takes the port exclusively")
+@pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6])
+def test_a_program_listening_everywhere_makes_the_port_busy(
+    monkeypatch: pytest.MonkeyPatch, family: socket.AddressFamily
+) -> None:
+    try:
+        other = _everywhere(family)
+    except OSError:
+        if family == socket.AF_INET6:
+            pytest.skip("no IPv6 here")
+        raise
+    with other:
+        port = other.getsockname()[1]
+        with pytest.raises(OSError) as info:
+            bind(port)
+        assert str(info.value) == f"Port {port} is already in use. Try another with --port."
+        monkeypatch.setattr(run, "DEFAULT_PORT", port)
+        with bind(None) as sock:
+            assert sock.getsockname()[1] != port
+
+
 def test_bind_to_a_port_it_may_not_use(monkeypatch: pytest.MonkeyPatch) -> None:
     def denied(self: socket.socket, address: object) -> None:
         raise PermissionError(13, "Permission denied")
@@ -168,6 +209,47 @@ def test_cli_catalog_from_a_newer_culler(
     assert not instance.is_held(home)
 
 
+def test_cli_damaged_catalog(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    home.mkdir()
+    damaged = b"this is not a catalog" * 500
+    catalog_path().write_bytes(damaged)
+    assert main(["--no-browser", "--port", str(_free_port())]) == 1
+    assert capsys.readouterr().err.strip() == f"Culler can't read its catalog: {catalog_path()}"
+    assert catalog_path().read_bytes() == damaged  # left for the user to deal with
+    assert not instance.is_held(home)
+
+
+def _interrupt(*args: object, **kwargs: object) -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("where", ["bind", "Catalog", "create_app"])
+def test_ctrl_c_while_starting_is_quiet(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    monkeypatch.setattr(run, where, _interrupt)
+    assert serve(_free_port(), open_browser=False) == 0
+    assert main(["--no-browser", "--port", str(_free_port())]) == 0
+    assert capsys.readouterr() == ("", "")
+    assert not instance.is_held(home)
+
+
+def test_ctrl_c_while_loading_the_web_code_is_quiet(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "culler.server.run":
+            raise KeyboardInterrupt
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert main(["--no-browser"]) == 0
+    assert capsys.readouterr() == ("", "")
+    assert not instance.is_held(home)
+
+
 def test_cli_loads_no_web_code_until_it_serves() -> None:
     code = "import sys, culler.cli; raise SystemExit('fastapi' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], cwd=REPO, timeout=60).returncode == 0
@@ -200,14 +282,15 @@ def test_serve_opens_the_browser_once_it_answers(
             signal.raise_signal(signal.SIGINT)  # what Ctrl+C does
         return True
 
-    before = signal.getsignal(signal.SIGINT)
+    monkeypatch.setenv("WEB_CONCURRENCY", "auto")  # meant for other servers, not for us
+    before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
     monkeypatch.setattr("webbrowser.open", fake_open)
     assert serve(port, open_browser=True) == 0
     assert seen == [f"http://127.0.0.1:{port}", 200]
     assert capsys.readouterr().out == (
         f"Culler is running at http://127.0.0.1:{port}. Press Ctrl+C to quit.\n"
     )
-    assert signal.getsignal(signal.SIGINT) is before
+    assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)] == before
     assert not instance.is_held(home)  # the catalog is closed
     with bind(port):  # and so is the port
         pass
@@ -254,11 +337,39 @@ def _culler(*args: str) -> list[str]:
     return [sys.executable, "-m", "culler.cli", "--no-browser", *args]
 
 
+# `culler` with two routes the real app doesn't have.
+WITH_PROBES = """
+import sys
+from fastapi import Body
+from culler.cli import main
+from culler.server import run
+
+real = run.create_app
+
+def create_app(ctx):
+    app = real(ctx)
+
+    @app.post("/api/body")
+    def body(body: dict = Body()):
+        return body
+
+    @app.get("/api/boom")
+    def boom():
+        raise ValueError("boom")
+
+    return app
+
+run.create_app = create_app
+raise SystemExit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
+
+
 @contextmanager
-def _running(home: Path, port: int) -> Iterator[subprocess.Popen[str]]:
+def _running(home: Path, port: int, script: str | None = None) -> Iterator[subprocess.Popen[str]]:
     """A real `culler`, once it says it is running. Always stopped at the end."""
+    command = [sys.executable, "-c", script, str(port)] if script else None
     proc = subprocess.Popen(
-        _culler("--port", str(port)),
+        command or _culler("--port", str(port)),
         cwd=REPO,
         env=_env(home),
         stdout=subprocess.PIPE,
@@ -284,14 +395,17 @@ def _running(home: Path, port: int) -> Iterator[subprocess.Popen[str]]:
             proc.stdout.close()
 
 
+def _token(port: int) -> str:
+    match = re.search(r'<meta name="culler-token" content="([\w-]+)">', _get(port)[1])
+    assert match is not None
+    return match[1]
+
+
 def test_real_process_serves_and_refuses_a_second(home: Path) -> None:
     port = _free_port()
     with _running(home, port):
-        status, page = _get(port)
-        assert status == 200
-        token = re.search(r'<meta name="culler-token" content="([\w-]+)">', page)
-        assert token is not None
-        assert len(token[1]) >= 43  # 32 random bytes
+        assert _get(port)[0] == 200
+        assert len(_token(port)) >= 43  # 32 random bytes
         second = subprocess.run(
             _culler("--port", str(_free_port())),
             cwd=REPO,
@@ -322,3 +436,79 @@ def test_stopping_a_real_process_exits_cleanly(home: Path, sig: signal.Signals) 
     instance.release(instance.acquire(home))  # free again
     assert catalog_path().exists()
     assert not catalog_path().with_name("catalog.sqlite-wal").exists()  # closed properly
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signals to a child are POSIX only")
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_stalled_request_does_not_hold_up_quitting(home: Path, sig: signal.Signals) -> None:
+    port = _free_port()
+    with _running(home, port, WITH_PROBES) as proc:
+        token = _token(port)
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as stalled:
+            stalled.sendall(
+                f"POST /api/body HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"X-Culler-Token: {token}\r\nContent-Type: application/json\r\n"
+                "Content-Length: 100\r\nExpect: 100-continue\r\n\r\n".encode()
+            )
+            # Sent when the app starts waiting for the body, which never comes.
+            assert stalled.recv(1000).startswith(b"HTTP/1.1 100")
+            start = time.monotonic()
+            proc.send_signal(sig)
+            assert proc.wait(timeout=30) == 0
+            assert time.monotonic() - start < 10
+        assert proc.stdout is not None
+        assert "Traceback" not in proc.stdout.read()
+    instance.release(instance.acquire(home))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signals to a child are POSIX only")
+def test_what_the_terminal_shows(home: Path) -> None:
+    """One traceback per unexpected error, and uvicorn's own warnings still show."""
+    port = _free_port()
+    with _running(home, port, WITH_PROBES) as proc:
+        assert _get(port, "/api/boom")[0] == 500
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as broken:
+            broken.sendall(b"not http at all\r\n\r\n")
+            assert broken.recv(1000).startswith(b"HTTP/1.1 400")
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=30) == 0
+        assert proc.stdout is not None
+        shown = proc.stdout.read()
+    assert shown.count("Traceback") == 1
+    assert shown.count("ValueError: boom") == 1
+    assert "GET /api/boom failed" in shown
+    assert "Invalid HTTP request received." in shown
+
+
+def test_only_errors_already_shown_are_dropped() -> None:
+    def record(exc: BaseException | None) -> logging.LogRecord:
+        info = None if exc is None else (type(exc), exc, None)
+        return logging.LogRecord("uvicorn.error", logging.ERROR, "", 0, "x", None, info)
+
+    shown = ValueError("shown")
+    setattr(shown, errors.LOGGED, True)
+    assert not run.quiet(record(shown))
+    assert not run.quiet(record(asyncio.CancelledError()))
+    assert run.quiet(record(ValueError("new")))
+    assert run.quiet(record(None))
+
+
+def test_serve_works_outside_the_main_thread(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    servers: list[run._Server] = []
+    real = run._Server.startup
+
+    async def startup(self: run._Server, sockets: list[socket.socket] | None = None) -> None:
+        servers.append(self)
+        await real(self, sockets)
+        self.should_exit = True
+
+    monkeypatch.setattr(run._Server, "startup", startup)
+    codes: list[int] = []
+    thread = threading.Thread(
+        target=lambda: codes.append(serve(_free_port(), open_browser=False)), daemon=True
+    )
+    thread.start()
+    thread.join(timeout=30)
+    assert codes == [0]
+    assert len(servers) == 1
+    assert not instance.is_held(home)

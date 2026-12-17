@@ -31,7 +31,8 @@ _READ_ONLY: Final = frozenset({"GET", "HEAD"})
 
 class Guard:
     """Pure ASGI middleware. It must be the outermost layer, so that it checks every request
-    and puts the safe headers on every answer, errors included."""
+    that reaches the app and puts the safe headers on every answer the app gives, errors
+    included. Uvicorn answers a malformed request itself, with a bare 400."""
 
     def __init__(self, app: ASGIApp, *, port: int, token: str) -> None:
         self.app = app

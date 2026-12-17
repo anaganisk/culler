@@ -19,6 +19,10 @@ log = logging.getLogger(__name__)
 INVALID: Final = "Culler didn't understand that request."
 UNEXPECTED: Final = "Something went wrong in Culler. Try again."
 
+# Set on an exception once it is logged. Starlette raises it again after answering, and
+# uvicorn would log it a second time (see `quiet` in run.py).
+LOGGED: Final = "_culler_logged"
+
 # Errors the web framework raises itself. Any other status gets `_OTHER`.
 _HTTP: Final[Mapping[int, tuple[str, str]]] = {
     404: ("not_found", "Culler can't find that."),
@@ -64,6 +68,7 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
 
 async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
     log.error("%s %s failed", request.method, request.url.path, exc_info=exc)
+    setattr(exc, LOGGED, True)
     return error_response(500, "unexpected", UNEXPECTED)
 
 

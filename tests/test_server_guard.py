@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from fastapi import FastAPI
+from opentelemetry.trace import NoOpTracer, Tracer, TracerProvider
 from pydantic import BaseModel
 from starlette.testclient import TestClient
 
@@ -390,12 +391,47 @@ def test_context_is_on_the_app_and_hides_the_token(catalog: Catalog) -> None:
     assert TOKEN not in repr(ctx)
 
 
+class _Recorder(TracerProvider):
+    """A telemetry provider set up by someone else, such as another library."""
+
+    def __init__(self) -> None:
+        self.used = 0
+
+    def get_tracer(self, *args: Any, **kwargs: Any) -> Tracer:
+        self.used += 1
+        return NoOpTracer()
+
+
+def test_no_telemetry_even_if_a_provider_is_set_up(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _Recorder()
+    monkeypatch.setattr("opentelemetry.trace.get_tracer_provider", lambda: provider)
+    plain = FastAPI()
+    TestClient(plain).get("/")
+    assert provider.used > 0  # FastAPI alone does send traces: this test can fail
+    provider.used = 0
+    assert client(make_ctx(catalog)).get("/").status_code == 200
+    assert provider.used == 0
+
+
 def test_no_telemetry_even_if_the_environment_asks(
     catalog: Catalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """FastAPI can send traces, metrics and logs when these are set. Culler never does."""
+    """FastAPI sets up its own exporters at startup when these are set. Culler never does."""
+    asked: list[str] = []
+
+    def endpoint(signal: str) -> str | None:
+        asked.append(signal)
+        return None
+
     monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
-    config = create_app(make_ctx(catalog))._telemetry
-    for key in ("auto_configure", "tracing", "metrics", "logs", "operation_spans"):
-        assert config[key] is False
+    monkeypatch.setattr("fastapi.telemetry._runtime._export_endpoint", endpoint)
+    with TestClient(FastAPI()):  # runs startup
+        pass
+    assert asked  # FastAPI alone does look for where to send: this test can fail
+    asked.clear()
+    with client(make_ctx(catalog)) as c:
+        assert c.get("/").status_code == 200
+    assert asked == []

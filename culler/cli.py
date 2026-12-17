@@ -54,6 +54,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, CatalogTooNewError) as exc:
         print(exc, file=sys.stderr)
         return 1
+    except KeyboardInterrupt:  # Ctrl+C while the server was still loading
+        return 0
     finally:
         instance.release(handle)
 
