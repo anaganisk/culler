@@ -179,7 +179,16 @@ p {
 
 /* The big card beside a right column of three. */
 @media (min-width: 1280px) {
+  .rows-2 { grid-row: span 2; }
   .rows-3 { grid-row: span 3; }
+  .grid:has(> .roomy) { grid-template-rows: 1fr; } /* its row gets the room that is left */
+}
+
+/* Three large cards in the place of the big one. */
+.hero {
+  display: grid;
+  grid-auto-rows: 1fr;
+  gap: var(--gap);
 }
 
 /* The big card takes the full width, the right column becomes a row of three, and the bottom
@@ -187,12 +196,17 @@ p {
 @media (max-width: 1279.98px) {
   .grid > .card { grid-column: span 12; }
   .grid > .span-5 { grid-column: span 4; }
-  .grid > :is(.span-1, .span-2, .span-3, .span-4, .span-6) { grid-column: span 6; }
+  .grid > :is(.span-1, .span-2, .span-3, .span-4, .span-6, .half) { grid-column: span 6; }
+  .grid > :is(.full, .hero) { grid-column: span 12; }
+}
+
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .hero { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 899.98px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
-  .grid > .card { grid-column: auto; }
+  .grid > :is(.card, .hero) { grid-column: auto; }
 }
 
 /* Buttons */
@@ -231,6 +245,15 @@ p {
   font-size: var(--fs-meta);
 }
 
+/* Does nothing now. The words beside it say why. */
+.btn.off {
+  cursor: default;
+}
+
+.btn.off:not(.btn-primary) {
+  color: var(--muted);
+}
+
 /* A full-page notice */
 
 .notice {
@@ -250,6 +273,15 @@ p {
   display: flex;
   flex-direction: column;
   gap: var(--gap-10);
+}
+
+.stack > h2 {
+  margin: 0;
+}
+
+/* A large card with little in it. */
+.middle {
+  justify-content: center;
 }
 
 .stat-list {
@@ -272,6 +304,194 @@ p {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   text-align: center;
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+.note.trouble {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* A number to see at once. */
+.big,
+.card h2.big {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+  margin: 0;
+  padding-left: var(--gap-22);
+  color: var(--ink-2);
+}
+
+/* Analysing */
+
+.bar {
+  appearance: none;
+  width: 100%;
+  height: var(--gap-10);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bar::-webkit-progress-bar {
+  background: var(--line);
+}
+
+.bar::-webkit-progress-value {
+  background: var(--ink);
+}
+
+.bar::-moz-progress-bar {
+  background: var(--ink);
+}
+
+.bar:indeterminate::-moz-progress-bar {
+  background: transparent; /* nobody knows how far: an empty bar, and nothing moves */
+}
+
+/* Home */
+
+.count {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--gap-4);
+}
+
+.count h2 {
+  margin: 0;
+}
+
+.libraries {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.library {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--gap-10);
+}
+
+.library + .library {
+  padding-top: var(--gap-10);
+  border-top: 1px solid var(--line);
+}
+
+.library-name {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.libraries + .note {
+  margin-top: var(--gap-10);
+}
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+
+.progress h2 {
+  margin: 0;
+}
+
+.hill {
+  flex: none;
+  width: 150px;
+  overflow: visible; /* the dot, at either end */
+  fill: none;
+  stroke-linecap: round;
+}
+
+.hill-line,
+.hill-dot {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+.hill-middle {
+  stroke: var(--line-2);
+  stroke-dasharray: 3 4;
+}
+
+.hill-dot {
+  fill: var(--sun);
+}
+
+/* Choosing a folder */
+
+.picker-row {
+  display: flex;
+  align-items: start;
+  gap: var(--gap-8);
+}
+
+.picker-path {
+  flex: 1;
+  min-width: 0;
+  align-self: center;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.picker-list {
+  height: 40vh;
+  margin: 0;
+  padding: var(--gap-4);
+  overflow-y: auto;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-photo);
+  list-style: none;
+}
+
+.picker-folder {
+  width: 100%;
+  padding: var(--pad-button-small);
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+/* Room for the focus ring. */
+.picker-list li + li {
+  margin-top: var(--gap-4);
+}
+
+.picker-nothing {
+  padding: var(--pad-button-small);
+  color: var(--muted);
+}
+
+.picker-message {
+  color: var(--ink);
+  font-weight: 700;
+  text-align: right;
 }
 
 /* Floating things: the only ones with a shadow */

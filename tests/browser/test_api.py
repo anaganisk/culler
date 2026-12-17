@@ -12,11 +12,17 @@ import pytest
 from playwright.sync_api import Browser, Locator, Page, Request, Route, expect
 
 from culler.server import errors, folders, guard, jobs, routes_jobs, routes_remove
-from tests.browser.conftest import new_tab, running_culler
+from tests.browser.conftest import new_tab, running_culler, shell_only
 from tests.browser.shots import shoot
 from tests.test_server_run import _free_port
 
 pytestmark = pytest.mark.browser
+
+
+@pytest.fixture(autouse=True)
+def _shell_only(page: Page) -> None:
+    shell_only(page)
+
 
 GONE: Final = "Culler isn't running. Start it again, then reload this page."
 BACK: Final = "Culler is running again. Reload this page."
@@ -395,6 +401,8 @@ def test_a_tab_from_an_earlier_run(chromium: Browser, tmp_path: Path, problems: 
         new_tab(chromium, address, problems) as old_tab,
         new_tab(chromium, address, problems) as watching_tab,
     ):
+        for tab in (quit_tab, old_tab, watching_tab):
+            shell_only(tab)
         with running_culler(tmp_path, port):
             for tab in (quit_tab, old_tab, watching_tab):
                 _open(tab, "copies")
@@ -923,6 +931,7 @@ def test_two_taps_of_a_finger(
 ) -> None:
     """A finger lands less exactly than a mouse, also on the button of a dialog that opened."""
     with new_tab(chromium, culler_app, problems, touch=True) as page:
+        shell_only(page)
         marks = _instant_marks(page)
         _open(page)
         page.evaluate(BUTTON, "")

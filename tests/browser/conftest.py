@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from typing import Final
 
 import pytest
 from playwright.sync_api import Browser, ConsoleMessage, Page, sync_playwright
@@ -15,17 +16,38 @@ from tests.test_server_run import _free_port, _running
 WIDE = 1440
 
 
+# `culler`, but it looks at one file after the other and takes its time, so that a test can be
+# there while it does.
+SLOW_CULLER: Final = """
+import sys
+import time
+from culler.analyze import runner
+from culler.cli import main
+
+real = runner.run
+
+def slow(task):
+    time.sleep(0.02)
+    return real(task)
+
+runner.run = slow
+runner.default_workers = lambda: 0  # in this process
+sys.exit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
+
+
 @contextmanager
-def running_culler(root: Path, port: int) -> Iterator[str]:
+def running_culler(root: Path, port: int, script: str | None = None) -> Iterator[str]:
     """The address of a `culler --no-browser` with its data and its home folder in `root`.
-    Stopped at the end. Another one can then start with the same folder and port."""
+    Stopped at the end. Another one can then start with the same folder and port. `script`
+    can start it in another way, such as SLOW_CULLER."""
     assert_in_temp(root)
     (root / "home").mkdir(exist_ok=True)
     with ExitStack() as stack:
         with pytest.MonkeyPatch.context() as env:  # only while it starts: the browser needs ours
             env.setenv("HOME", str(root / "home"))
             env.setenv("USERPROFILE", str(root / "home"))
-            stack.enter_context(_running(root / "culler home", port))
+            stack.enter_context(_running(root / "culler home", port, script))
         yield f"http://127.0.0.1:{port}"
 
 
@@ -80,6 +102,36 @@ def new_tab(
         yield page
     finally:
         context.close()
+
+
+# js/main.js without the screens: the shell, and "Coming soon" at every address.
+SHELL_ONLY: Final = """
+import { onLost } from "./api.js";
+import { showNotice } from "./notice.js";
+import "./press.js";
+import { onRoute } from "./router.js";
+import { soon } from "./screens/soon.js";
+import { renderShell, SCREENS, setActive, setScreen } from "./shell.js";
+
+renderShell(document.getElementById("app"));
+const stopRoutes = onRoute((name) => {
+  setActive(name);
+  setScreen(...soon(SCREENS.get(name)));
+});
+onLost((error) => {
+  stopRoutes();
+  showNotice(error);
+});
+"""
+
+
+def shell_only(page: Page) -> None:
+    """For tests of what the screens are made of: nothing but the test asks the server for
+    anything, or draws. How it all works together is tested with the screens."""
+    page.route(
+        "**/app/js/main.js",
+        lambda route: route.fulfill(body=SHELL_ONLY, content_type="text/javascript"),
+    )
 
 
 @pytest.fixture

@@ -95,6 +95,11 @@ def _register_heif() -> bool:
     return True
 
 
+def can_open_heic() -> bool:
+    """Whether the 'heic' extra is installed. Without it, HEIC photos stay queued."""
+    return _register_heif()
+
+
 def _exif_fields(img: Image.Image) -> Fields:
     exif = img.getexif()
     sub = exif.get_ifd(ExifTags.IFD.Exif)

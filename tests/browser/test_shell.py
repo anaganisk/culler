@@ -13,9 +13,16 @@ from typing import Any, Final
 import pytest
 from playwright.sync_api import Error, Page, Request, expect
 
+from tests.browser.conftest import shell_only
 from tests.browser.shots import SCHEMES, shoot
 
 pytestmark = pytest.mark.browser
+
+
+@pytest.fixture(autouse=True)
+def _shell_only(page: Page) -> None:
+    shell_only(page)
+
 
 SCREENS: Final = {
     "home": "Home",

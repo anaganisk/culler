@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
-from culler.analyze.runner import IS_SOURCE_SQL
+from culler.analyze.runner import IS_SOURCE_SQL, waiting
 from culler.catalog.flags import KEEP, SET_ASIDE
 from culler.catalog.names import original
 
@@ -67,6 +67,7 @@ class LibrarySummary:
     bursts: int
     lookalikes: int
     copy_sets: int
+    waiting: int  # files that an update would still look at
     last_scan: float | None  # when the last scan finished
 
 
@@ -652,6 +653,7 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
                     bursts=groups.get((library_id, "burst"), 0),
                     lookalikes=groups.get((library_id, "lookalikes"), 0),
                     copy_sets=groups.get((library_id, "copies"), 0),
+                    waiting=waiting(conn, library_id),
                     last_scan=r["last_scan"],
                 )
             )

@@ -15,6 +15,7 @@ from __future__ import annotations
 import multiprocessing
 import os
 import signal
+import sqlite3
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -31,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from culler.analyze.cache import cache_dir
+from culler.analyze.decode import can_open_heic
 from culler.analyze.hashing import HashStopped, full_hash
 from culler.analyze.worker import Result, Task, run
 from culler.catalog.db import Catalog
@@ -64,6 +66,14 @@ _TODO = f"""
       AND (f.needs_analysis = 1
            OR ({IS_SOURCE_SQL} AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.file_id = f.id)))
 """
+
+
+def waiting(conn: sqlite3.Connection, library_id: int) -> int:
+    """How many files the next run would look at. Not a HEIC that was read before and couldn't
+    be opened because the extra is missing: it stays queued, but no run gets any further with
+    it. (A changed file has no quick hash, so it counts again.)"""
+    stuck = "" if can_open_heic() else "AND NOT (f.role = 'heic' AND f.quick_hash IS NOT NULL)"
+    return int(conn.execute(f"SELECT count(*) {_TODO} {stuck}", (library_id,)).fetchone()[0])
 
 
 def source_file(catalog: Catalog, photo_id: int) -> tuple[int, Path, str] | None:

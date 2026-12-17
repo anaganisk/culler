@@ -254,6 +254,7 @@ def test_libraries(seen: Api) -> None:
         "bursts": kinds["burst"],
         "lookalikes": kinds["lookalikes"],
         "copy_sets": len(seen.lib.m.copy_sets),
+        "waiting": 0,
     }
 
 

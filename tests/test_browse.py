@@ -6,6 +6,7 @@ import ast
 import itertools
 import sqlite3
 import struct
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -13,14 +14,16 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from culler.analyze.runner import source_file
+from culler.analyze import decode
+from culler.analyze.runner import analyze_library, source_file
 from culler.catalog import browse
 from culler.catalog.browse import PhotoFile
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, NONE, SET_ASIDE, set_flag
 from culler.scan.pairing import role_of
-from culler.scan.scanner import scan_library
+from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
+from tests.fixtures.images import encode_heic, encode_jpeg, fake_raw, scene
 from tests.fixtures.library import build_stub_library
 from tests.server_client import client, make_ctx
 
@@ -495,13 +498,67 @@ def test_library_counts(rows: Rows) -> None:
             bursts=0,
             lookalikes=1,
             copy_sets=1,
+            waiting=6,
             last_scan=7.5,
         ),
-        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, None),
+        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, 0, None),
     ]
     browse.check_library(rows.conn, one)
     with pytest.raises(browse.NotFound):
         browse.check_library(rows.conn, 99)
+
+
+def test_waiting_is_what_an_update_would_look_at(
+    tmp_path: Path, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counted as the analysis counts its work, with one exception: a HEIC it can't open."""
+    root = tmp_path / "Trips"
+    assert_in_temp(root)
+    root.mkdir()
+    (root / "damaged.jpg").write_bytes(b"not a photo")
+    (root / "pair.jpg").write_bytes(encode_jpeg(scene(1, 160, 128)))
+    (root / "pair.cr3").write_bytes(fake_raw("CR3", 1))
+    (root / "pair.xmp").write_bytes(b"<x:xmpmeta/>")
+    for n in (1, 2):
+        (root / f"phone {n}.heic").write_bytes(encode_heic(scene(n, 160, 128)))
+    library = add_library(catalog, root)
+
+    def waiting() -> int:
+        [row] = browse.libraries(catalog.conn)
+        return row.waiting
+
+    def update() -> int:
+        """How many files it looked at."""
+        return analyze_library(catalog, library, workers=0).total
+
+    assert waiting() == 0  # not looked for yet
+    scan_library(catalog, library)
+    assert waiting() == 5  # the sidecar never counts
+    stop = threading.Event()
+    stop.set()
+    analyze_library(catalog, library, workers=0, stop=stop)
+    assert waiting() == 5
+    with monkeypatch.context() as patched:
+        patched.setattr(decode, "_heif_registered", False)
+        patched.setattr(decode, "_optional", lambda name: None)
+        assert waiting() == 5  # nobody knows yet that it can't be opened
+        assert update() == 5
+        assert waiting() == 0
+        assert update() == 2  # they stay queued, but there is nothing to wait for
+        assert waiting() == 0
+    assert waiting() == 2  # the extra is there now
+    assert update() == 2
+    assert waiting() == 0
+    (root / "pair.jpg").unlink()  # its RAW is what is measured from now on
+    scan_library(catalog, library)
+    assert waiting() == 1
+    assert update() == 1
+    # A disk that refuses: the next update tries again, so it counts.
+    catalog.conn.execute("UPDATE files SET needs_analysis = 1 WHERE rel_path = 'pair.cr3'")
+    assert waiting() == 1
+    paired = "SELECT photo_id FROM files WHERE rel_path = 'pair.cr3'"
+    Rows(catalog).hold(library, int(catalog.conn.execute(paired).fetchone()[0]))
+    assert waiting() == update() == 0  # held photos wait until they are put back
 
 
 def test_a_page_is_read_from_one_moment(rows: Rows, monkeypatch: pytest.MonkeyPatch) -> None:

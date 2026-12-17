@@ -92,7 +92,7 @@ Breakpoints:
 
 - **Card:** `--card`, 1 px `--line`, radius 16. Optional title (15.5/900) top-left.
 - **Photo card:** photo on `--photo-mat`, radius 12, fills the card. The "Our pick" pill top-left inside the photo. Under it: one reason line (bold file name + muted sentence) and a secondary pill button ("Show sharp areas", which toggles the sharpness boxes).
-- **Shot thumbnail:** 3:2, radius 9, caption below (bold short name + muted or coloured note). Suggested: 3 px `--keep` outline, offset 2 px, caption "Our pick" in `--keep`. Set aside: 55% opacity, name struck through, caption in `--set-aside`. Kept by user: solid `--keep` check badge top-right.
+- **Shot thumbnail:** 3:2, radius 9, caption below (bold short name + muted or coloured note). Suggested: 3 px `--keep` outline, offset 2 px, caption "Our pick" in `--keep-text`. Set aside: 55% opacity, name struck through, caption in `--set-aside`. Kept by user: solid `--keep` check badge top-right.
 - **Primary button:** pill, `--keep` fill, white text, 16/800, full card width ("Keep our pick, set the rest aside").
 - **Secondary button:** pill, `--card` fill, 1 px `--line-2` border, 700 weight. A set-aside button uses `--set-aside` text.
 - **Reassurance line:** 13 px `--muted`, centred, under destructive or batch actions.
@@ -117,6 +117,45 @@ Breakpoints:
 | **Holding area** | Contact grid of set-aside photos (dimmed) | Batch list with "Put them back" and "Send to Trash" | Safety explainer |
 | **Full screen / compare** | 1–4 photos side by side on `--photo-mat`, synced zoom at 100% | Slim info strip | none |
 | **First run** | Big "Choose a folder" card | What happens next, 3 short lines | Privacy and safety promises |
+
+### Analysing (approved 17 Dec 2026)
+
+What Home shows while Culler looks through a library.
+
+```
+┌───────────────────────────────┬─────────────────────┐
+│ Looking through Wedding copy  │ What happens next   │
+│ 1,240 of 2,000 files          │ 3 short lines       │
+│ ▓▓▓▓▓▓▓▓▓▓▓░░░░░░░            ├─────────────────────┤
+│ [ Stop ]                      │ Nothing is deleted  │
+│ You can stop and go on later. │ until you say so    │
+└───────────────────────────────┴─────────────────────┘
+```
+
+- The heading by step: "Finishing an earlier move", "Finding your photos", "Looking through {folder}", "Putting piles together".
+- It says "files", not "photos": a RAW+JPEG photo is two files to look at.
+- The bar is a real `<progress>`, `--ink` on `--line`. It is empty and still while nobody knows how far it is.
+- A new step is announced, a new number isn't.
+
+### Choosing a folder (approved 17 Dec 2026, "One list")
+
+A dialog, because a web page can't open the computer's own folder window and get the real path back.
+
+```
+Choose a folder
+[ Home ] [ Drives ]
+/Users/you/Pictures      [ Up ]
+┌─────────────────────────────┐
+│ 2023                        │
+│ 2024                        │
+│ Wedding copy                │
+└─────────────────────────────┘
+Culler only looks. It never changes your photos here.
+          [ Cancel ] [ Use this folder ]
+```
+
+- Each folder is a row and a real button. Clicking it opens the folder. There is no box to type a path in.
+- If a folder is refused, the dialog stays open and the reason stands right above the buttons.
 
 ## 9. Words
 
