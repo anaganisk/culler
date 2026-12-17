@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import functools
 import logging
 import secrets
 import signal
@@ -25,6 +26,7 @@ from culler.paths import catalog_path
 from culler.server import errors
 from culler.server.app import create_app
 from culler.server.context import ServerContext
+from culler.server.jobs import JobRunner
 from culler.server.work import Work
 
 DEFAULT_PORT: Final = 4680
@@ -137,6 +139,7 @@ def serve(port: int | None, *, open_browser: bool) -> int:
     releases it after this returns."""
     signals = _Signals()
     work = Work()
+    jobs = JobRunner()
     try:
         with (
             signals.handled(),
@@ -145,12 +148,14 @@ def serve(port: int | None, *, open_browser: bool) -> int:
         ):
             try:
                 with work.counting():
-                    _run(sock, catalog, signals, open_browser=open_browser)
+                    _run(sock, catalog, jobs, signals, open_browser=open_browser)
             finally:
                 # The server has stopped. Whatever still uses the catalog ends here, before
                 # it closes, however we got here.
                 signals.ignored = True
-                work.finish(_say_finishing)
+                say_once = functools.cache(_say_finishing)  # whichever we wait for
+                jobs.shutdown(say_once)
+                work.finish(say_once)
     except KeyboardInterrupt:  # Ctrl+C while starting
         pass
     return 0
@@ -161,9 +166,19 @@ def _say_finishing() -> None:
         print("Culler is finishing up. It will close in a moment.", flush=True)
 
 
-def _run(sock: socket.socket, catalog: Catalog, signals: _Signals, *, open_browser: bool) -> None:
+def _run(
+    sock: socket.socket,
+    catalog: Catalog,
+    jobs: JobRunner,
+    signals: _Signals,
+    *,
+    open_browser: bool,
+) -> None:
     ctx = ServerContext(
-        catalog=catalog, token=secrets.token_urlsafe(32), port=sock.getsockname()[1]
+        catalog=catalog,
+        token=secrets.token_urlsafe(32),
+        port=sock.getsockname()[1],
+        jobs=jobs,
     )
     url = f"http://{HOST}:{ctx.port}"
 

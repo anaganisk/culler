@@ -11,6 +11,7 @@ from culler.catalog.db import Catalog
 from culler.server.app import create_app
 from culler.server.context import ServerContext
 from culler.server.guard import TOKEN_HEADER
+from culler.server.jobs import JobRunner
 from tests.fixtures import assert_in_temp
 
 PORT = 4680
@@ -25,7 +26,7 @@ def _no_real_trash(path: str) -> None:
 def make_ctx(catalog: Catalog, trash: Callable[[str], None] = _no_real_trash) -> ServerContext:
     """A server context over a temp catalog. The Trash is never the real one."""
     assert_in_temp(catalog.path)
-    return ServerContext(catalog=catalog, token=TOKEN, port=PORT, trash=trash)
+    return ServerContext(catalog=catalog, token=TOKEN, port=PORT, jobs=JobRunner(), trash=trash)
 
 
 def client(ctx: ServerContext, app: FastAPI | None = None) -> TestClient:

@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from starlette.types import ASGIApp
 
-from culler.server import errors
+from culler.server import errors, routes_jobs
 from culler.server.context import ServerContext
 from culler.server.guard import Guard
 
@@ -59,6 +59,7 @@ class _GuardedApp(FastAPI):
 def create_app(ctx: ServerContext) -> FastAPI:
     app = _GuardedApp(ctx)
     errors.install(app)
+    app.include_router(routes_jobs.router(ctx))
 
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:

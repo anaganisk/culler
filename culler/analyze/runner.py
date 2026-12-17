@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import signal
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import (
@@ -21,6 +23,7 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     wait,
 )
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -151,11 +154,37 @@ def unsigned64(value: int) -> int:
     return value + (1 << 64) if value < 0 else value
 
 
+# Ctrl+C in a terminal reaches the worker processes too. It would kill them and fail the run,
+# but whoever called us decides what it means (`stop`), so the workers never see it.
+
+
+def _ignore_ctrl_c() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+@contextmanager
+def _ctrl_c_blocked() -> Iterator[None]:
+    """A process started in here begins with Ctrl+C blocked, which covers the moments before
+    `_ignore_ctrl_c` runs in it. Only this thread is affected. Windows has no such thing."""
+    if sys.platform == "win32":
+        yield
+        return
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
 def _executor(workers: int) -> Executor:
     if workers == 0:
         return ThreadPoolExecutor(max_workers=1)  # in-process, for tests and tiny jobs
     # spawn everywhere: no inherited SQLite handles, same behaviour on all three OSes
-    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"))
+    return ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_ignore_ctrl_c,
+    )
 
 
 def analyze_library(
@@ -188,7 +217,8 @@ def analyze_library(
                 if task is None:
                     exhausted = True
                 else:
-                    in_flight.add(pool.submit(run, task))
+                    with _ctrl_c_blocked():  # submitting is what starts the workers
+                        in_flight.add(pool.submit(run, task))
             if not in_flight:
                 break
             finished, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)

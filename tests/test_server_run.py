@@ -377,6 +377,7 @@ def _running(home: Path, port: int, script: str | None = None) -> Iterator[subpr
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        start_new_session=True,  # its own process group, so its workers can be stopped too
     )
     try:
         out = proc.stdout
@@ -391,7 +392,10 @@ def _running(home: Path, port: int, script: str | None = None) -> Iterator[subpr
         yield proc
     finally:
         with suppress(OSError):
-            proc.kill()
+            if sys.platform == "win32":
+                proc.kill()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=30)
         if proc.stdout:
             proc.stdout.close()
