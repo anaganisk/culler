@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from culler import instance
 from culler.catalog.migrations import LATEST, MIGRATIONS
 
 
@@ -18,12 +19,18 @@ class CatalogTooNewError(RuntimeError):
 class Catalog:
     def __init__(self, path: Path) -> None:
         self.path = path
+        instance.acquire(path.parent)  # one Culler per data folder; released in close()
+        self._holding = True
         self._local = threading.local()
         self._write_lock = threading.Lock()
         self._all: list[sqlite3.Connection] = []
         self._all_lock = threading.Lock()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._migrate()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._migrate()
+        except BaseException:
+            self.close()
+            raise
 
     def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -84,6 +91,9 @@ class Catalog:
                 conn.close()
             self._all.clear()
         self._local = threading.local()
+        if self._holding:
+            self._holding = False
+            instance.release(self.path.parent)
 
 
 def _split(script: str) -> list[str]:
