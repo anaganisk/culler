@@ -37,7 +37,7 @@ from culler.safety.notices import notices
 from culler.safety.plan import make_plan
 from culler.scan.scanner import add_library
 from culler.scan.walk import walk
-from culler.server import folders, routes_read
+from culler.server import folders
 from culler.server.app import create_app
 from culler.server.jobs import JobControl
 from tests import test_safety_plan as tsp
@@ -53,6 +53,7 @@ lib = tsp.lib
 
 NOT_A_FOLDER = "Culler can't find that folder."
 NOT_ALLOWED = "Culler keeps its own files there. Choose another folder."
+OTHER_APP = "That folder belongs to another app. Choose another folder."
 NO_ACCESS = "Culler isn't allowed to open that folder."
 
 PHOTO_KEYS = {
@@ -131,6 +132,13 @@ def _refused(response: Any, status: int, code: str, message: str | None = None) 
     assert error["message"]
     if message is not None:
         assert error["message"] == message
+
+
+def _until(ready: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + 60
+    while not ready():
+        assert time.monotonic() < deadline, f"gave up waiting for {what}"
+        time.sleep(0.005)
 
 
 def _add(http: TestClient, path: object) -> Any:
@@ -376,6 +384,58 @@ def test_cullers_own_folders_are_refused(empty: TestClient, tmp_path: Path) -> N
     assert _add(empty, tmp_path / "Photos").status_code == 201
 
 
+mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="only macOS has this folder")
+MAC_DATA = Path("/System/Volumes/Data")  # looked at, never scanned
+
+
+@mac_only
+def test_the_second_name_of_the_mac_disk(
+    empty: TestClient, tmp_path: Path, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = (tmp_path / "Photos").resolve()
+    root.mkdir()
+    twin = MAC_DATA / root.relative_to("/")
+    for path in (MAC_DATA, "/system/volumes/DATA", "/"):  # Culler's own data folder is in it
+        _refused(_add(empty, path), 409, "not_allowed", NOT_ALLOWED)
+    monkeypatch.setattr(folders, "data_dir", lambda: Path("/nowhere/at all"))
+    for first, others in ((root, (twin.parent, MAC_DATA / "private")), (twin, (root.parent,))):
+        library = _add(empty, first).json()["id"]
+        for same in (root, twin):
+            response = _add(empty, same)
+            assert (response.status_code, response.json()) == (200, {"id": library})
+        for path in others:
+            _refused(_add(empty, path), 409, "overlaps")
+        with catalog.write() as conn:
+            conn.execute("DELETE FROM libraries")
+
+
+@mac_only
+@pytest.mark.parametrize("top", [Path("/"), MAC_DATA, MAC_DATA / "private", Path("/private")])
+def test_the_whole_mac_disk_overlaps_both_ways(tmp_path: Path, top: Path) -> None:
+    root = (tmp_path / "Photos").resolve()
+    root.mkdir()
+    for inner in (root, MAC_DATA / root.relative_to("/"), root / "not there"):
+        assert folders.Place(top).overlaps(folders.Place(inner)), inner
+        assert folders.Place(inner).overlaps(folders.Place(top)), inner
+        assert not folders.Place(top).same(folders.Place(inner))
+
+
+def test_other_apps_libraries_are_refused(empty: TestClient, tmp_path: Path) -> None:
+    package = tmp_path / "Photos Library.photoslibrary"
+    inside = package / "originals" / "A"
+    inside.mkdir(parents=True)
+    paths = [package, inside, f"{package}{os.sep}"]
+    for name in ("Old.PhotoLibrary", "x.migratedphotolibrary", "Aperture.aplibrary", "c.lrdata"):
+        (tmp_path / name).mkdir()
+        paths.append(tmp_path / name)
+    for path in paths:
+        _refused(_add(empty, path), 409, "not_allowed", OTHER_APP)
+    (tmp_path / "photoslibrary").mkdir()
+    assert _add(empty, tmp_path / "photoslibrary").status_code == 201
+    symlink_or_skip(tmp_path / "link", inside, is_dir=True)
+    _refused(_add(empty, tmp_path / "link"), 409, "not_allowed", OTHER_APP)
+
+
 def test_only_one_of_two_overlapping_adds_wins(
     empty: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -445,6 +505,34 @@ def test_folders_that_arent_there(empty: TestClient, tmp_path: Path) -> None:
     for path in ("", "relative", tmp_path / "nope", file, tmp_path / ("x" * 5000), "/a\0b"):
         response = empty.get("/api/folders", params={"path": str(path)})
         _refused(response, 422, "not_a_folder", NOT_A_FOLDER)
+
+
+def test_names_that_arent_text(
+    empty: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux allows any bytes in a name. No answer, and no catalog, can hold such a name."""
+    odd = tmp_path / "bad \udcff"
+    real = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        return odd if self.name == "link" else real(self, strict)
+
+    (tmp_path / "link").mkdir()
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "resolve", resolve)
+        _refused(_add(empty, tmp_path / "link"), 422, "not_a_folder", NOT_A_FOLDER)
+        response = empty.get("/api/folders", params={"path": str(tmp_path / "link")})
+        _refused(response, 422, "not_a_folder", NOT_A_FOLDER)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "home", lambda: odd)
+        answer = empty.get("/api/folders", params={"path": str(tmp_path)})
+        assert answer.json()["places"] == _drives()
+    try:
+        odd.mkdir()
+    except (OSError, UnicodeError):
+        return  # this disk only takes text
+    answer = empty.get("/api/folders", params={"path": str(tmp_path)}).json()
+    assert [f["name"] for f in answer["folders"]] == ["link"]
 
 
 def test_a_folder_culler_may_not_open(empty: TestClient, tmp_path: Path) -> None:
@@ -650,35 +738,6 @@ def test_only_files_in_the_cache_folder_are_served(api: Api, tmp_path: Path) -> 
         _refused(api.http.get(f"/api/photos/{photo}/thumb"), 404, "no_picture")
 
 
-def test_at_most_two_previews_decode_at_once(seen: Api, monkeypatch: pytest.MonkeyPatch) -> None:
-    active = most = 0
-    lock = threading.Lock()
-    two = threading.Event()
-
-    def counted(catalog: Catalog, photo_id: int) -> Path:
-        nonlocal active, most
-        with lock:
-            active += 1
-            most = max(most, active)
-            if active == 2:
-                two.set()
-        try:
-            assert two.wait(30)
-            time.sleep(0.03)
-            return preview_path(catalog, photo_id)
-        finally:
-            with lock:
-                active -= 1
-
-    monkeypatch.setattr(routes_read, "preview_path", counted)
-    frames = [f for b in seen.lib.m.bursts for f in b.frames][:6]
-    paths = [f"/api/photos/{seen.lib.photo_of(f)}/preview" for f in frames]
-    with ThreadPoolExecutor(len(paths)) as pool:
-        for response in pool.map(seen.http.get, paths):
-            _picture(response)
-    assert most == 2
-
-
 # --- Piles and copies ----------------------------------------------------------------------
 
 
@@ -827,8 +886,7 @@ def removal(seen: Api) -> Iterator[Callable[[], None]]:
 
     yield start
     leave.set()
-    while ctx.jobs.removal_running():
-        time.sleep(0.005)
+    _until(lambda: not ctx.jobs.removal_running(), "the removal to end")
 
 
 BUSY = {"busy": True, "notices": []}
@@ -891,8 +949,8 @@ def test_an_unreachable_library(api: Api, monkeypatch: pytest.MonkeyPatch) -> No
     before = api.all("photos", "photos", limit=500)
     api.lib.root.rename(api.lib.root.with_name("unplugged"))
     assert api.http.post(f"/api/libraries/{api.lib.lib}/update").status_code == 202
-    while (job := api.get("/api/status")["job"])["state"] == "running":
-        time.sleep(0.01)
+    _until(lambda: api.get("/api/status")["job"]["state"] != "running", "the update to end")
+    job = api.get("/api/status")["job"]
     assert (job["state"], job["result"]["scan"]["missing"]) == ("done", 0)
     [row] = api.get("/api/libraries")["libraries"]
     assert (row["reachable"], row["photos"]) == (False, len(before))

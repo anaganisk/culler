@@ -25,12 +25,14 @@ from typing import Any
 import pytest
 
 from culler import instance
-from culler.catalog.db import CatalogTooNewError
+from culler.catalog.db import Catalog, CatalogTooNewError
 from culler.cli import main
 from culler.paths import catalog_path
+from culler.scan.scanner import add_library, scan_library
 from culler.server import errors, run
 from culler.server.context import ServerContext
 from culler.server.run import bind, serve
+from tests.fixtures.images import encode_jpeg, scene
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -464,6 +466,52 @@ def test_a_stalled_request_does_not_hold_up_quitting(home: Path, sig: signal.Sig
             assert time.monotonic() - start < 10
         assert proc.stdout is not None
         assert "Traceback" not in proc.stdout.read()
+    instance.release(instance.acquire(home))
+
+
+# `culler` whose decoder takes 4 seconds and says when it starts.
+WITH_SLOW_PICTURES = """
+import sys, time
+from culler.analyze import preview
+from culler.cli import main
+
+real = preview.decode
+
+def decode(*args):
+    print("decoding", flush=True)
+    time.sleep(4)
+    return real(*args)
+
+preview.decode = decode
+raise SystemExit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="signals to a child are POSIX only")
+def test_quitting_drops_the_previews_that_wait(home: Path, tmp_path: Path) -> None:
+    root = tmp_path / "Photos"
+    root.mkdir()
+    for i in range(12):
+        (root / f"{i}.jpg").write_bytes(encode_jpeg(scene(i + 1, 160, 128)))
+    with closing(Catalog(catalog_path())) as catalog:
+        scan_library(catalog, add_library(catalog, root))
+        photos = [int(r[0]) for r in catalog.conn.execute("SELECT id FROM photos")]
+    port = _free_port()
+    with _running(home, port, WITH_SLOW_PICTURES) as proc:
+        assert proc.stdout is not None
+        for photo in photos:  # asked for, and the page is gone before the answer
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+                sock.sendall(
+                    f"GET /api/photos/{photo}/preview HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n\r\n".encode()
+                )
+        assert [proc.stdout.readline() for _ in range(2)] == ["decoding\n"] * 2
+        assert _get(port, "/api/status")[0] == 200
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(timeout=60) == 0
+        rest = proc.stdout.read()
+    assert "decoding" not in rest
+    assert "Traceback" not in rest
     instance.release(instance.acquire(home))
 
 

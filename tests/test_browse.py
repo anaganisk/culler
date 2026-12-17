@@ -251,6 +251,31 @@ def test_a_held_photo_shows_what_was_moved(rows: Rows) -> None:
     assert browse.thumb(rows.conn, photo) == page.photos[0].thumb
 
 
+def test_held_photos_are_in_the_order_of_the_times_they_show(rows: Rows) -> None:
+    """Not the time of a newer file that now sits at the old place of one of them."""
+    library = rows.library()
+    late = rows.photo(library, "a.cr3", taken="2024-06-01 10:00:09")
+    early = rows.photo(library, "b.cr3", taken="2024-06-01 10:00:01")
+    unknown = rows.photo(library, "c.cr3")
+    batch = rows.hold(library, late, early, unknown)
+    for photo, name in ((late, "a.jpg"), (unknown, "c.jpg")):
+        stray = rows.file(library, photo, name)
+        rows.conn.execute(
+            "INSERT INTO analysis (file_id, taken_at, analyzed_at) VALUES (?, '2001-01-01', 1)",
+            (stray,),
+        )
+    page = browse.batch_photos_page(rows.conn, batch, limit=9)
+    assert _ids(page) == [early, late, unknown]
+    assert [p.taken_at for p in page.photos] == [
+        "2024-06-01 10:00:01",
+        "2024-06-01 10:00:09",
+        None,
+    ]
+    for i, photo in enumerate((early, late, unknown), 1):
+        rest = browse.batch_photos_page(rows.conn, batch, after=photo, limit=9)
+        assert _ids(rest) == [early, late, unknown][i:]
+
+
 def test_a_missing_photo_is_not_found(rows: Rows) -> None:
     photo = rows.photo(rows.library(), missing=True)
     for unknown in (photo, 999):

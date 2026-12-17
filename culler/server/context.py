@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from culler.catalog.db import Catalog
 from culler.server.jobs import JobRunner
+from culler.server.previews import PreviewQueue
 
 
 @dataclass
@@ -16,3 +17,4 @@ class ServerContext:
     port: int
     jobs: JobRunner  # whoever makes it shuts it down before closing the catalog
     trash: Callable[[str], None] | None = None  # None: the system Trash
+    previews: PreviewQueue = field(default_factory=PreviewQueue)

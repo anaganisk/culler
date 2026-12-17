@@ -124,13 +124,23 @@ class _Signals:
 
 
 class _Server(uvicorn.Server):
-    def __init__(self, config: uvicorn.Config, on_started: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        config: uvicorn.Config,
+        on_started: Callable[[], None],
+        on_stopping: Callable[[], None],
+    ) -> None:
         super().__init__(config)
         self._on_started = on_started
+        self._on_stopping = on_stopping
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets=sockets)
         self._on_started()
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._on_stopping()  # before uvicorn waits for the open requests
+        await super().shutdown(sockets=sockets)
 
 
 def serve(port: int | None, *, open_browser: bool) -> int:
@@ -200,4 +210,7 @@ def _run(
         log_level="warning",
     )
     logging.getLogger("uvicorn.error").addFilter(quiet)  # adding it again does nothing
-    _Server(config, started).run(sockets=[sock])
+    try:
+        _Server(config, started, ctx.previews.close).run(sockets=[sock])
+    finally:
+        ctx.previews.close()  # however it ended

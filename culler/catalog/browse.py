@@ -31,12 +31,19 @@ _RANK: Final = {"jpeg": 0, "heic": 1, "image": 2, "raw": 3}  # as analysis ranks
 _TILES: Final = struct.Struct("24f")
 
 # When photo `p` was taken, as text that sorts; '~' (after every digit) if unknown. Read from
-# its measured file, or for a photo that went missing from any file that has a time, so a page
-# can still go on after it.
-_TAKEN: Final = f"""coalesce((
+# its measured file: for a held photo the best one its batch holds (`_measured`'s rule), for
+# one that went missing any file that has a time, so a page can still go on after it.
+_TAKEN: Final = f"""coalesce(CASE WHEN p.held_batch_id IS NULL THEN (
     SELECT a.taken_at FROM files f LEFT JOIN analysis a ON a.file_id = f.id
     WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
-    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), '~')"""
+    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1)
+ELSE (
+    SELECT a.taken_at FROM batch_files b JOIN files f ON f.id = b.file_id
+    LEFT JOIN analysis a ON a.file_id = f.id
+    WHERE b.batch_id = p.held_batch_id AND b.photo_id = p.id AND f.role != 'xmp'
+    ORDER BY CASE f.role WHEN 'jpeg' THEN 0 WHEN 'heic' THEN 1 WHEN 'image' THEN 2 ELSE 3 END,
+             f.id LIMIT 1)
+END, '~')"""
 
 
 @dataclass(frozen=True)

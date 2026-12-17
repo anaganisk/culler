@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import threading
+import logging
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, StrictStr
 from culler import __version__
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import DecodeError
-from culler.analyze.preview import preview_path
+from culler.analyze.preview import CacheError, cached_preview, preview_path
 from culler.catalog import browse
 from culler.catalog.browse import PhotoCard, PhotoPage, PileKind
 from culler.catalog.marks import KEEP, NONE, SET_ASIDE
@@ -28,8 +28,12 @@ from culler.server import folders
 from culler.server.context import ServerContext
 from culler.server.errors import ApiError
 from culler.server.folders import FolderList
+from culler.server.previews import PicturesBusy
+
+log = logging.getLogger(__name__)
 
 NO_PICTURE: Final = "Culler has no picture of this photo."
+CACHE_FULL: Final = "Culler can't save pictures in its data folder. Check that the disk isn't full."
 
 Mark = Literal["keep", "none", "set_aside"]
 MARKS: Final[Mapping[int, Mark]] = {KEEP: "keep", NONE: "none", SET_ASIDE: "set_aside"}
@@ -104,7 +108,6 @@ def _picture(path: Path) -> Response:
 def router(ctx: ServerContext) -> APIRouter:
     api = APIRouter(prefix="/api")
     catalog = ctx.catalog
-    decoding = threading.Semaphore(2)  # a RAW takes a lot of memory to decode
 
     @api.get("/status")
     def status() -> Json:
@@ -174,16 +177,21 @@ def router(ctx: ServerContext) -> APIRouter:
     @api.get("/photos/{photo_id}/preview")
     def preview(photo_id: Id) -> Response:
         with _found():
-            held = browse.is_held(catalog.conn, photo_id)
-        if held:  # its file was moved: whatever is at the old place now isn't this photo
-            raise ApiError(404, "no_picture", NO_PICTURE)
+            browse.is_held(catalog.conn, photo_id)  # only to know that the photo is there
         try:
-            with decoding:
-                path = preview_path(catalog, photo_id)
-        except KeyError as exc:  # its file isn't there
+            path = cached_preview(catalog, photo_id)
+            if path is None:
+                with ctx.previews.turn():  # looks at the file again: it may have waited
+                    path = preview_path(catalog, photo_id)
+        except KeyError as exc:  # held, gone, or not safe to open
             raise ApiError(404, "no_picture", NO_PICTURE) from exc
         except DecodeError as exc:
             raise ApiError(422, "unreadable", str(exc)) from exc
+        except PicturesBusy as exc:
+            raise ApiError(503, "busy_pictures", str(exc)) from exc
+        except CacheError as exc:
+            log.warning("Can't save a preview: %s", exc)
+            raise ApiError(503, "cache_full", CACHE_FULL) from exc
         return _picture(path)
 
     @api.get("/libraries/{library_id}/piles")

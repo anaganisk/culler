@@ -16,12 +16,13 @@ from culler.catalog.db import Catalog
 from culler.paths import data_dir, extended
 from culler.safety.checks import HOLDING_DIR
 from culler.scan.scanner import add_library
-from culler.scan.walk import skip_dir
+from culler.scan.walk import SKIP_DIR_SUFFIXES, skip_dir
 from culler.server.errors import ApiError
 
 NOT_A_FOLDER: Final = "Culler can't find that folder."
 NO_ACCESS: Final = "Culler isn't allowed to open that folder."
 NOT_ALLOWED: Final = "Culler keeps its own files there. Choose another folder."
+OTHER_APP: Final = "That folder belongs to another app. Choose another folder."
 OVERLAPS: Final = "That folder overlaps {root}, which is already in Culler."
 
 _adding = threading.Lock()  # from looking for overlaps until the library is in the catalog
@@ -31,12 +32,22 @@ def _not_a_folder() -> ApiError:
     return ApiError(422, "not_a_folder", NOT_A_FOLDER)
 
 
+def _is_text(path: str) -> bool:
+    """Linux allows any bytes in a name. Those can't go in an answer or in the catalog."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _resolve(path: str) -> Path:
     """The real folder behind an absolute path, links followed."""
     try:
-        path.encode("utf-8")  # else neither the catalog nor an answer can hold it
-        if Path(path).is_absolute():
-            return Path(path).resolve()
+        if _is_text(path) and Path(path).is_absolute():
+            real = Path(path).resolve()
+            if _is_text(str(real)):
+                return real
     except (OSError, RuntimeError, ValueError):  # too long, a loop of links, odd characters
         pass
     raise _not_a_folder()
@@ -63,18 +74,19 @@ def _places() -> list[str]:
     drives = ["/"]
     if sys.platform == "win32":
         drives = os.listdrives()
-    return list(dict.fromkeys([str(Path.home()), *drives]))
+    return [p for p in dict.fromkeys([str(Path.home()), *drives]) if _is_text(p)]
 
 
 def _shown(entry: os.DirEntry[str]) -> bool:
     """A real folder Culler would scan: no link, hidden or system folder, or package that
     belongs to another app."""
+    if not _is_text(entry.name):
+        return False
     try:
-        entry.name.encode("utf-8")
         if entry.is_symlink() or entry.is_junction() or not entry.is_dir(follow_symlinks=False):
             return False
         attrs = int(getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0))
-    except (OSError, ValueError):
+    except OSError:
         return False
     return not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT and not skip_dir(entry.name, attrs)
 
@@ -119,20 +131,36 @@ def _names(paths: Iterable[Path]) -> _Names:
     return names
 
 
-class _Place:
+# On a Mac the disk's own files have a second name under this folder: it is really `/Users`,
+# `/private` and so on. The folders below share their number with the first name; it doesn't.
+_MAC_DATA: Final = Path("/System/Volumes/Data")
+
+
+def _first_name(path: Path) -> Path | None:
+    """The usual name of a path under the Mac's second one, in any spelling."""
+    if sys.platform == "darwin":
+        second = _names([_MAC_DATA])
+        for up in (path, *path.parents):
+            if not second.isdisjoint(_names([up])):
+                return Path("/", path.relative_to(up))
+    return None
+
+
+class Place:
     """A folder, and every folder it is in."""
 
     def __init__(self, path: Path) -> None:
         paths = [path]
         with suppress(OSError, RuntimeError):
             paths.append(path.resolve())  # it may have become a link since it was added
+        paths += [first for p in paths if (first := _first_name(p)) is not None]
         self.itself = _names(paths)
         self.and_above = _names(up for p in paths for up in (p, *p.parents))
 
-    def same(self, other: _Place) -> bool:
+    def same(self, other: Place) -> bool:
         return not self.itself.isdisjoint(other.itself)
 
-    def overlaps(self, other: _Place) -> bool:
+    def overlaps(self, other: Place) -> bool:
         return not (
             self.itself.isdisjoint(other.and_above) and other.itself.isdisjoint(self.and_above)
         )
@@ -147,13 +175,15 @@ def add(catalog: Catalog, path: str) -> tuple[int, bool]:
             raise _not_a_folder()
     except OSError as exc:
         raise _not_a_folder() from exc
-    place = _Place(root)
+    place = Place(root)
     in_holding = any(part.casefold() == HOLDING_DIR for part in root.parts)
-    if in_holding or place.overlaps(_Place(data_dir())):
+    if in_holding or place.overlaps(Place(data_dir())):
         raise ApiError(409, "not_allowed", NOT_ALLOWED)
+    if any(part.casefold().endswith(SKIP_DIR_SUFFIXES) for part in root.parts):
+        raise ApiError(409, "not_allowed", OTHER_APP)
     with _adding:
         rows = catalog.conn.execute("SELECT id, root FROM libraries ORDER BY id").fetchall()
-        libraries = [(int(r["id"]), str(r["root"]), _Place(Path(r["root"]))) for r in rows]
+        libraries = [(int(r["id"]), str(r["root"]), Place(Path(r["root"]))) for r in rows]
         for library_id, _, other in libraries:
             if place.same(other):
                 return library_id, False
