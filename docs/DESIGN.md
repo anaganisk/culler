@@ -31,17 +31,18 @@ The source of truth is `docs/design/tokens.css`. Summary:
 | `--muted` | `#6b6b66` | `#a3a29d` | Secondary text, captions |
 | `--line` | `#e3e2dc` | `#353533` | Card borders |
 | `--line-2` | `#d3d2cc` | `#4a4a47` | Button borders, dividers |
-| `--keep` | `#2f6bff` | `#2f6bff` | Keep, "Our pick", primary button |
+| `--keep` | `#2d69ff` | `#2d69ff` | Keep, "Our pick", primary button: fills, outlines and badges |
+| `--keep-text` | `#2d69ff` | `#6f98ff` | Blue text, such as the caption "Our pick" |
 | `--keep-ink` | `#ffffff` | `#ffffff` | Text on `--keep` |
 | `--set-aside` | `#b4470a` | `#ff9d5c` | Set-aside text and marks |
 | `--set-aside-fill` | `#ff7a1a` | `#ff7a1a` | Set-aside badges and fills |
 | `--sun` | `#f2c94c` | `#f2c94c` | Logo dot and progress marker only (decorative) |
 | `--photo-mat` | `#5a5a58` | `#5a5a58` | Behind any photo (neutral ~18% grey) |
-| `--focus` | `#2f6bff` | `#8fb0ff` | Keyboard focus ring |
+| `--focus` | `#2d69ff` | `#8fb0ff` | Keyboard focus ring |
 
 Light is the default for new users. Dark follows the OS setting and has a toggle. The photo mat is identical in both themes.
 
-Contrast: all text pairs pass WCAG AA (4.5:1). `--set-aside` text on `--card` passes in both themes. Keep and set-aside also differ in **shape and words** (pill vs text label, strikethrough on set-aside names), never colour alone.
+Contrast: all text pairs pass WCAG AA (4.5:1). `--set-aside` and `--keep-text` on `--card` pass in both themes. Keep and set-aside also differ in **shape and words** (pill vs text label, strikethrough on set-aside names), never colour alone.
 
 ## 4. Type
 

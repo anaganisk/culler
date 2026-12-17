@@ -1,0 +1,17 @@
+// What a screen reader says out loud when something changes.
+
+import { el } from "./dom.js";
+
+/**
+ * A place for announcements. The shell has one and so has each dialog, because everything
+ * behind an open dialog is silent.
+ */
+export function liveRegion() {
+  return el("p", { class: "live visually-hidden", role: "status" });
+}
+
+/** Has a screen reader say `text`. A new element each time, so the same words are said again. */
+export function announce(text) {
+  const region = document.querySelector("dialog[open] .live") ?? document.querySelector(".live");
+  region.replaceChildren(el("span", {}, text));
+}

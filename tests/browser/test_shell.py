@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Error, Page, expect
+from playwright.sync_api import Error, Page, Request, expect
 
 from tests.browser.shots import SCHEMES, shoot
 
@@ -58,6 +58,8 @@ SAMPLE: Final = """async () => {
         el("dt", {}, "Set aside"), el("dd", {}, "603"))),
   );
 }"""
+
+TOAST: Final = "async (text) => (await import('/app/js/ui.js')).toast(text)"
 
 
 def _open(page: Page, screen: str = "home", width: int = 1440) -> None:
@@ -267,11 +269,23 @@ def test_a_chosen_theme_stays(page: Page) -> None:
 
 
 @pytest.mark.usefixtures("saved_theme")
-def test_quick_clicks_save_the_last_theme(page: Page, culler_app: str) -> None:
+def test_quick_clicks_save_the_last_theme(page: Page) -> None:
+    """One at a time and in order, however fast the clicks are."""
     _open(page)
-    for _ in range(5):
-        page.get_by_role("button", name=re.compile("theme")).click()
-    page.wait_for_load_state("networkidle")
+    seen: list[str] = []
+
+    def is_save(request: Request) -> bool:
+        return request.method == "PUT"
+
+    page.on("request", lambda r: seen.append(r.post_data or "") if is_save(r) else None)
+    page.on("requestfinished", lambda r: seen.append("answered") if is_save(r) else None)
+    with page.expect_event(
+        "requestfinished", predicate=lambda r: is_save(r) and seen.count("answered") == 5
+    ):
+        page.evaluate("for (let i = 0; i < 5; i += 1) document.querySelector('.btn-small').click()")
+    dark, system = '{"theme":"dark"}', '{"theme":"system"}'
+    saves = [dark, system, dark, system, dark]
+    assert seen == [step for save in saves for step in (save, "answered")]
     assert page.request.get("/api/preferences").json() == {"theme": "dark"}
 
 
@@ -343,8 +357,64 @@ def test_nothing_scrolls_sideways(page: Page, width: int) -> None:
         assert page.evaluate(fits), name
     _sample(page, width)
     assert page.evaluate(fits)
-    page.evaluate("document.querySelector('h1').textContent = 'IMG_'.repeat(200)")
-    assert page.evaluate(fits)
+
+
+LONG_NAMES: Final = {
+    "45 letters": "Wedding_copy_2024_from_the_old_drive_backup_2",
+    "240 letters": "IMG_" * 60,
+    "240 letters with spaces": "Our wedding " * 20,
+}
+
+# The shell with a name everywhere that a name can be.
+NAMES: Final = """async (name) => {
+  const { el } = await import("/app/js/dom.js");
+  const { setActive, setHints, setScreen } = await import("/app/js/shell.js");
+  setActive("bursts", name);
+  setHints(["P", name]);
+  setScreen(
+    el("section", { class: "card span-7" },
+      el("h1", {}, name), el("p", {}, name),
+      el("button", { class: "btn", type: "button" }, name),
+      el("button", { class: "btn btn-small", type: "button" }, name)),
+    el("section", { class: "card span-5 stack" },
+      el("button", { class: "btn btn-primary", type: "button" }, name),
+      el("button", { class: "btn btn-set-aside", type: "button" }, name),
+      el("p", { class: "reassure" }, name)),
+    ...["span-5", "span-5", "span-2"].map((span) =>
+      el("section", { class: `card ${span}` },
+        el("h2", {}, name),
+        el("dl", { class: "stat-list" },
+          el("dt", {}, name), el("dd", {}, "1,094"),
+          el("dt", {}, "Folder"), el("dd", {}, name)))),
+  );
+}"""
+LONG_DIALOG: Final = """async (name) => {
+  const { openDialog } = await import("/app/js/ui.js");
+  openDialog({ title: name, body: name, actions: [
+    { label: name, kind: "set-aside" }, { label: name, kind: "primary" }, { label: "Cancel" },
+  ] });
+}"""
+# Whatever is wider than its own box, or reaches outside the window.
+STICKS_OUT: Final = """() => [...document.querySelectorAll("html, body *")]
+  .filter((el) => !el.closest(".visually-hidden") && el.getClientRects().length)
+  .filter((el) => {
+    const box = el.getBoundingClientRect();
+    const tooWide = el.clientWidth > 0 && el.scrollWidth > el.clientWidth;
+    return tooWide || box.left < 0 || box.right > document.documentElement.clientWidth;
+  })
+  .map((el) => `${el.tagName}.${el.className}`)"""
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+@pytest.mark.parametrize("name", LONG_NAMES.values(), ids=LONG_NAMES)
+def test_long_names_stay_in_their_place(page: Page, width: int, name: str) -> None:
+    _open(page, width=width)
+    page.evaluate(NAMES, name)
+    page.evaluate(TOAST, name)
+    assert page.evaluate(STICKS_OUT) == []
+    page.evaluate(LONG_DIALOG, name)
+    expect(page.get_by_role("dialog")).to_be_visible()
+    assert page.evaluate(STICKS_OUT) == []
 
 
 # --- Keyboard ----------------------------------------------------------------------------
@@ -354,7 +424,7 @@ def test_nothing_scrolls_sideways(page: Page, width: int) -> None:
 def test_tab_reaches_everything_with_a_ring(page: Page, scheme: Any) -> None:
     page.emulate_media(color_scheme=scheme)
     _sample(page)
-    ring = {"light": "rgb(47, 107, 255)", "dark": "rgb(143, 176, 255)"}[scheme]
+    ring = {"light": "rgb(45, 105, 255)", "dark": "rgb(143, 176, 255)"}[scheme]
     reached = []
     for _ in range(len(SCREENS) + 3):
         page.keyboard.press("Tab")
@@ -383,6 +453,14 @@ def test_tab_reaches_everything_with_a_ring(page: Page, scheme: Any) -> None:
 # --- Dialog ------------------------------------------------------------------------------
 
 
+def _focused(page: Page) -> str:
+    """The text of what has the focus, or "page" if nothing has."""
+    script = (
+        "(document.activeElement === document.body) ? 'page' : document.activeElement.textContent"
+    )
+    return str(page.evaluate(script))
+
+
 def test_the_dialog_keeps_the_focus_and_gives_it_back(page: Page) -> None:
     _sample(page)
     opener = page.get_by_role("button", name="Set this one aside")
@@ -391,13 +469,62 @@ def test_the_dialog_keeps_the_focus_and_gives_it_back(page: Page) -> None:
     expect(dialog).to_be_visible()
     inside = []
     for _ in range(6):
-        inside.append(page.evaluate("document.activeElement.textContent"))
-        assert not page.evaluate("document.activeElement.matches('.top-bar *, main *')")
+        inside.append(_focused(page))
         page.keyboard.press("Tab")
-    assert {"Cancel", "Send to Trash"} <= set(inside)
+    # As in every dialog of the browser's own, Tab passes through the page's body (which is
+    # where the browser's address bar comes in), but never a control behind the dialog.
+    assert inside == ["Cancel", "Send to Trash", "page"] * 2
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
     expect(opener).to_be_focused()
+
+
+@pytest.mark.parametrize("close", ["Escape", "Cancel"])
+def test_focus_when_the_opener_is_gone(page: Page, close: str) -> None:
+    _sample(page)
+    page.get_by_role("button", name="Set this one aside").press("Enter")
+    page.evaluate("document.querySelector('main .btn-set-aside').remove()")
+    if close == "Escape":
+        page.keyboard.press("Escape")
+    else:
+        page.get_by_role("button", name="Cancel").press("Enter")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.get_by_role("heading", level=1)).to_be_focused()
+
+
+def test_a_new_address_closes_the_dialog(page: Page) -> None:
+    _sample(page)
+    page.get_by_role("button", name="Set this one aside").press("Enter")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.evaluate("location.hash = '#/copies'")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_text("Copies")
+    expect(heading).to_be_focused()  # what had the focus is gone
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_long_dialog_opens_at_its_top(page: Page, width: int) -> None:
+    _open(page, width=width)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const { openDialog } = await import("/app/js/ui.js");
+      const lines = Array.from({ length: 100 }, (_, i) => el("p", {}, `Folder ${i}`));
+      const last = el("button", { class: "btn", type: "button" }, "The last one");
+      openDialog({ title: "Choose a folder", body: el("div", {}, ...lines, last),
+                   actions: [{ label: "Cancel" }] });
+    }""")
+    title = page.get_by_role("heading", name="Choose a folder")
+    cancel = page.get_by_role("button", name="Cancel")
+    last = page.get_by_role("button", name="The last one")
+    expect(title).to_be_in_viewport(ratio=1)
+    expect(page.get_by_text("Folder 0", exact=True)).to_be_in_viewport(ratio=1)
+    expect(cancel).to_be_in_viewport(ratio=1)
+    expect(last).not_to_be_in_viewport()
+    last.focus()
+    expect(last).to_be_in_viewport(ratio=1)
+    expect(title).to_be_in_viewport(ratio=1)
+    expect(cancel).to_be_in_viewport(ratio=1)
 
 
 def test_the_dialog_buttons(page: Page) -> None:
@@ -454,8 +581,6 @@ def test_the_dialog_looks_right(page: Page, width: int) -> None:
 
 # --- Toast and live region ---------------------------------------------------------------
 
-TOAST: Final = "async (text) => (await import('/app/js/ui.js')).toast(text)"
-
 
 def _stop_the_clock(page: Page) -> None:
     """Time in the page moves only when a test says so."""
@@ -494,10 +619,150 @@ def test_a_new_toast_takes_the_place_of_the_last(page: Page) -> None:
     expect(toast).to_have_count(0)
 
 
+def _heard(page: Page, text: str) -> int:
+    """How often `text` is there for a screen reader. Nothing behind a dialog counts."""
+    devtools = page.context.new_cdp_session(page)
+    nodes: list[Any] = devtools.send("Accessibility.getFullAXTree")["nodes"]
+    return sum(
+        not node["ignored"]
+        and node["role"]["value"] == "StaticText"
+        and text in node["name"]["value"]
+        for node in nodes
+    )
+
+
+def test_a_toast_with_a_dialog_open(page: Page) -> None:
+    _stop_the_clock(page)
+    page.evaluate(TOAST, "Kept 2041")
+    toast = page.locator(".toast")
+    page.get_by_role("button", name="Set this one aside").click()
+    assert page.evaluate("document.querySelector('.toast').matches('dialog[open] *')")
+    page.evaluate(TOAST, "Kept 2042")
+    expect(toast).to_have_text("Kept 2042")
+    assert page.evaluate("document.querySelector('.toast').matches('dialog[open] *')")
+    assert _heard(page, "Kept 2042") == 1
+    box = toast.bounding_box()
+    assert box is not None
+    assert 900 - 40 < box["y"] + box["height"] < 900  # where it always is
+    # The dialog closes and the toast stays for the rest of its time.
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(toast).to_be_visible()
+    page.clock.run_for(2500)
+    expect(toast).to_have_count(0)
+    page.evaluate(TOAST, "Kept 2043")
+    expect(toast).to_be_visible()
+    assert _heard(page, "Kept 2043") == 1
+
+
+def test_announcing_with_a_dialog_open(page: Page) -> None:
+    _sample(page)
+    announce = "async (text) => (await import('/app/js/live.js')).announce(text)"
+    page.evaluate(announce, "Kept 1")
+    assert _heard(page, "Kept 1") == 1
+    page.get_by_role("button", name="Set this one aside").click()
+    page.evaluate(announce, "Kept 2")
+    assert _heard(page, "Kept 2") == 1
+    page.get_by_role("button", name="Cancel").click()
+    page.evaluate(announce, "Kept 3")
+    assert _heard(page, "Kept 3") == 1
+
+
+def test_a_new_screen_is_announced(page: Page) -> None:
+    _open(page)
+    region = page.get_by_role("status")
+    expect(page).to_have_title("Home · Culler")
+    expect(region).to_be_empty()  # a screen reader reads a new page by itself
+    page.get_by_role("link", name="Holding area").click()
+    expect(page).to_have_title("Holding area · Culler")
+    expect(region).to_have_text("Holding area")
+
+
+def test_a_new_count_is_not_a_new_screen(page: Page) -> None:
+    _open(page)
+    page.evaluate("""async () => {
+      const { setActive } = await import("/app/js/shell.js");
+      setActive("home", "3 left");
+    }""")
+    expect(page.get_by_role("status")).to_be_empty()
+
+
+# --- Drawing a screen again ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("again", "focused"),
+    [
+        ("[card]", "Look again"),  # the same element
+        ("[card, other()]", "Look again"),
+        ("[other(), button('Looking', 'look')]", "Looking"),  # a new one with the same id
+        ("[el('h1', {}, 'Home'), other()]", "Home"),  # gone: the heading
+    ],
+)
+def test_drawing_again_keeps_the_focus(page: Page, again: str, focused: str) -> None:
+    _open(page)
+    page.evaluate(f"""async () => {{
+      const {{ el }} = await import("/app/js/dom.js");
+      const {{ setScreen }} = await import("/app/js/shell.js");
+      const button = (text, id) => el("button", {{ id, type: "button" }}, text);
+      const other = () => button("Other", "other");
+      const card = el("section", {{ class: "card" }}, button("Look again", "look"));
+      setScreen(card);
+      document.getElementById("look").focus();
+      setScreen(...{again});
+    }}""")
+    assert _focused(page) == focused
+
+
+def test_drawing_again_leaves_the_focus_elsewhere_alone(page: Page) -> None:
+    _open(page)
+    link = page.get_by_role("link", name="Soft")
+    link.press("Enter")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Soft")
+    expect(link).to_be_focused()
+
+
+# --- Making elements -----------------------------------------------------------------------
+
+
+def test_el(page: Page) -> None:
+    _open(page)
+    html = page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const box = el("div", { class: "box", title: null, id: undefined, hidden: false,
+                              dataset: { photoId: 7 }, "aria-hidden": true },
+        null, false, undefined, 0, "", "<b>",
+        el("input", { list: "names", form: "main", type: "number", value: 0, disabled: false }));
+      return box.outerHTML;
+    }""")
+    assert html == (
+        '<div class="box" data-photo-id="7" aria-hidden="true">0&lt;b&gt;'
+        '<input list="names" form="main" type="number"></div>'
+    )
+
+
+def test_svg(page: Page) -> None:
+    _open(page)
+    found = page.evaluate("""async () => {
+      const { svg } = await import("/app/js/dom.js");
+      const hill = svg("svg", { class: "hill", viewBox: "0 0 160 70", role: "img" },
+        svg("circle", { cx: 112, cy: 34, r: 7, fill: null }), null);
+      document.querySelector("main").append(hill);
+      const dot = hill.firstChild;
+      return [hill instanceof SVGSVGElement, hill.outerHTML, dot.getBBox().width];
+    }""")
+    assert found == [
+        True,
+        '<svg class="hill" viewBox="0 0 160 70" role="img">'
+        '<circle cx="112" cy="34" r="7"></circle></svg>',
+        14,
+    ]
+
+
 def test_the_same_words_are_announced_again(page: Page) -> None:
     _open(page)
     changes = page.evaluate("""async () => {
-      const { announce } = await import("/app/js/shell.js");
+      const { announce } = await import("/app/js/live.js");
       const region = document.querySelector("[role=status]");
       let changes = 0;
       new MutationObserver((list) => { changes += list.length; })
@@ -559,7 +824,7 @@ PAIRS: Final = """() => {
       if (back.length === 3) break;
     }
     const front = rgb(getComputedStyle(el).color);
-    pairs.push([walker.currentNode.data.trim(), el.closest(".btn-primary") !== null,
+    pairs.push([walker.currentNode.data.trim(),
                 front.slice(0, 3).map((c, i) => c * opacity + back[i] * (1 - opacity)), back]);
   }
   return pairs;
@@ -572,37 +837,43 @@ def _luminance(colour: list[float]) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
-def _contrast(page: Page, *, primary: bool) -> dict[str, float]:
-    """The contrast of every text in the shell, or of the primary buttons alone."""
-    _stop_the_clock(page)
-    page.evaluate(TOAST, "Kept 2042")
-    page.get_by_role("button", name="Set this one aside").click()
-    ratios = {}
-    for text, is_primary, front, back in page.evaluate(PAIRS):
-        if is_primary == primary:
-            dark, light = sorted((_luminance(front), _luminance(back)))
-            ratios[text] = (light + 0.05) / (dark + 0.05)
-    return ratios
-
-
 @pytest.mark.parametrize("scheme", SCHEMES)
 def test_text_is_easy_to_read(page: Page, scheme: Any) -> None:
     page.emulate_media(color_scheme=scheme)
-    ratios = _contrast(page, primary=False)
+    _stop_the_clock(page)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      const pick = el("p", {}, "Our pick");
+      pick.style.color = "var(--keep-text)";  // blue text, as under a shot
+      document.querySelector(".card").append(pick);
+    }""")
+    page.evaluate(TOAST, "Kept 2042")
+    page.get_by_role("button", name="Set this one aside").click()
+    ratios = {}
+    for text, front, back in page.evaluate(PAIRS):
+        dark, light = sorted((_luminance(front), _luminance(back)))
+        ratios[text] = (light + 0.05) / (dark + 0.05)
     expected = {"Culler", "Home", "58 left", "So far", "Set this one aside", "Cancel", "Kept 2042"}
-    assert expected <= set(ratios)
+    assert expected | {"Our pick", "Keep our pick", "Send to Trash"} <= set(ratios)
     assert {text: ratio for text, ratio in ratios.items() if ratio < 4.5} == {}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="white on the approved --keep blue is 4.499:1, not 4.5:1; changing it is up to the user",
+@pytest.mark.parametrize(
+    ("scheme", "keep", "keep_text", "focus"),
+    [("light", "#2d69ff", "#2d69ff", "#2d69ff"), ("dark", "#2d69ff", "#6f98ff", "#8fb0ff")],
 )
-@pytest.mark.parametrize("scheme", SCHEMES)
-def test_primary_buttons_are_easy_to_read(page: Page, scheme: Any) -> None:
+@pytest.mark.parametrize("chosen", [False, True])
+def test_the_blues(
+    page: Page, scheme: Any, keep: str, keep_text: str, focus: str, chosen: bool
+) -> None:
+    """The same whether the theme is the computer's or chosen on the other kind of computer."""
     page.emulate_media(color_scheme=scheme)
-    ratios = _contrast(page, primary=True)
-    assert min(ratios.values()) >= 4.5
+    _open(page)
+    if chosen:
+        page.emulate_media(color_scheme="light" if scheme == "dark" else "dark")
+        page.evaluate("(theme) => { document.documentElement.dataset.theme = theme; }", scheme)
+    blues = [_css(page, "html", name) for name in ("--keep", "--keep-text", "--focus")]
+    assert blues == [keep, keep_text, focus]
 
 
 # --- Pictures to look at -----------------------------------------------------------------
@@ -622,3 +893,16 @@ def test_screenshots(page: Page) -> None:
     page.keyboard.press("Escape")
     page.evaluate(TOAST, "Set aside 3 photos")
     shoot(page, "toast")
+    page.get_by_role("button", name="Set this one aside").press("Enter")
+    page.evaluate(TOAST, "Set aside 3 photos")
+    shoot(page, "toast-in-dialog")
+
+
+@pytest.mark.parametrize("name", LONG_NAMES.values(), ids=LONG_NAMES)
+def test_screenshots_of_long_names(page: Page, name: str) -> None:
+    _stop_the_clock(page)
+    page.evaluate(NAMES, name)
+    shoot(page, f"names-{len(name)}-{name.count(' ')}")
+    page.evaluate(LONG_DIALOG, name)
+    page.evaluate(TOAST, name)
+    shoot(page, f"names-dialog-{len(name)}-{name.count(' ')}")

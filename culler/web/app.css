@@ -33,7 +33,7 @@ body {
   color: var(--ink);
   font: 400 var(--fs-body)/var(--lh-body) var(--font);
   font-variant-numeric: tabular-nums;
-  overflow-wrap: break-word; /* long file names */
+  overflow-wrap: anywhere; /* long file names */
 }
 
 h1,
@@ -198,6 +198,7 @@ p {
 /* Buttons */
 
 .btn {
+  max-width: 100%;
   padding: var(--pad-button);
   background: var(--card);
   border: 1px solid var(--line-2);
@@ -239,7 +240,7 @@ p {
 
 .stat-list {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
   gap: var(--gap-2) var(--gap-10);
   font-size: var(--fs-meta);
 }
@@ -272,13 +273,28 @@ p {
   color: var(--ink);
 }
 
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
 .dialog h2 {
+  flex: none;
   margin-bottom: var(--gap-6);
   font-size: var(--fs-dialog);
   font-weight: var(--fw-dialog);
 }
 
+/* Scrolls if it is long. The room around it is for the focus rings in it. */
+.dialog-body {
+  min-height: 0;
+  margin: calc(-1 * var(--gap-4));
+  padding: var(--gap-4);
+  overflow-y: auto;
+}
+
 .dialog-actions {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;

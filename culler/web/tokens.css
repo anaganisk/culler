@@ -10,13 +10,14 @@
   --muted: #6b6b66;
   --line: #e3e2dc;
   --line-2: #d3d2cc;
-  --keep: #2f6bff;
+  --keep: #2d69ff;            /* fills, outlines and badges */
+  --keep-text: #2d69ff;       /* blue text */
   --keep-ink: #ffffff;
   --set-aside: #b4470a;       /* text and marks */
   --set-aside-fill: #ff7a1a;  /* badges and fills */
   --sun: #f2c94c;             /* decorative only: logo dot, progress marker */
   --photo-mat: #5a5a58;       /* neutral surround for every photo */
-  --focus: #2f6bff;
+  --focus: #2d69ff;
   --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.45);
 }
 
@@ -28,7 +29,8 @@
   --muted: #a3a29d;
   --line: #353533;
   --line-2: #4a4a47;
-  --keep: #2f6bff;
+  --keep: #2d69ff;
+  --keep-text: #6f98ff;
   --keep-ink: #ffffff;
   --set-aside: #ff9d5c;
   --set-aside-fill: #ff7a1a;
@@ -47,6 +49,7 @@
     --muted: #a3a29d;
     --line: #353533;
     --line-2: #4a4a47;
+    --keep-text: #6f98ff;
     --set-aside: #ff9d5c;
     --focus: #8fb0ff;
     --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
