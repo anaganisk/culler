@@ -26,13 +26,15 @@ _TOKEN: Final = "{token}"
 
 class WebFiles:
     """The files the page may load, listed once. A path is only ever looked up in that list,
-    never joined to a folder, so no path can lead anywhere else."""
+    never joined to a folder, so no path can lead anywhere else. Nor can a link in the folder:
+    a file that is really somewhere else isn't listed."""
 
     def __init__(self, root: Path) -> None:
+        real_root = root.resolve()
         self._files = {
             path.relative_to(root).as_posix(): path
             for path in root.rglob("*")
-            if path.suffix in _TYPES and path.is_file()
+            if path.suffix in _TYPES and path.is_file() and path.resolve().is_relative_to(real_root)
         }
 
     def find(self, path: str) -> Path | None:

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, Response
 from starlette.types import ASGIApp
@@ -11,6 +14,8 @@ from culler.server import errors, routes_decide, routes_jobs, routes_read, route
 from culler.server.context import ServerContext
 from culler.server.guard import Guard
 from culler.server.page import WEB, WebFiles, render_page
+
+log = logging.getLogger(__name__)
 
 
 class _GuardedApp(FastAPI):
@@ -23,6 +28,7 @@ class _GuardedApp(FastAPI):
             docs_url=None,
             redoc_url=None,
             openapi_url=None,
+            redirect_slashes=False,  # an address is right or it is a 404
             # FastAPI can export traces, metrics and logs if environment variables ask for
             # it. Culler sends nothing anywhere (docs/CONTRIBUTING.md §3).
             telemetry={
@@ -52,14 +58,23 @@ def create_app(ctx: ServerContext) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:
-        return render_page(WEB, ctx.token, preferences.load(ctx.catalog).theme)
+        try:
+            theme = preferences.load(ctx.catalog).theme
+        except sqlite3.Error:  # the page can still say what is wrong
+            log.exception("can't read the preferences")
+            theme = preferences.Preferences.theme
+        return render_page(WEB, ctx.token, theme)
 
     @app.get("/app/{path:path}")
     def web_file(path: str) -> Response:
         found = web_files.find(path)
         if found is None:
             raise HTTPException(404)
+        try:
+            content = found.read_bytes()
+        except FileNotFoundError as exc:  # gone since the start
+            raise HTTPException(404) from exc
         headers = {"Cache-Control": "no-cache"}  # a new version of Culler has new files
-        return Response(found.read_bytes(), media_type=web_files.media_type(path), headers=headers)
+        return Response(content, media_type=web_files.media_type(path), headers=headers)
 
     return app

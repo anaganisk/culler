@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any, Final, get_args
 
 import pytest
+from PIL import ImageColor
 
 import culler
 from culler.catalog.db import Catalog
@@ -62,7 +64,6 @@ NOT_SERVED = [
     "fonts",
     "fonts/",
     "fonts/OFL.txt",
-    ".gitkeep",
     "nothing.js",
     "TOKENS.CSS",
     "tokens.css/",
@@ -116,6 +117,38 @@ def test_files_are_listed_once_at_the_start(tmp_path: Path) -> None:
         assert files.find(name) is None
 
 
+def test_a_file_that_is_really_elsewhere_is_not_listed(tmp_path: Path) -> None:
+    web = tmp_path / "web"
+    web.mkdir()
+    (tmp_path / "secret.js").write_text("x", encoding="utf-8")
+    (web / "a.js").write_text("x", encoding="utf-8")
+    try:
+        (web / "link.js").symlink_to(tmp_path / "secret.js")
+        (web / "inside.js").symlink_to(web / "a.js")
+    except OSError:
+        pytest.skip("links need extra rights on this computer")
+    files = WebFiles(web)
+    assert files.find("link.js") is None
+    assert files.find("a.js") == web / "a.js"
+    assert files.find("inside.js") == web / "inside.js"
+
+
+def test_a_file_that_has_gone_is_not_found(
+    catalog: Catalog, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.js").write_text("x", encoding="utf-8")
+    monkeypatch.setattr("culler.server.app.WEB", tmp_path)
+    http = client(make_ctx(catalog))
+    assert http.get("/app/a.js").status_code == 200
+    (tmp_path / "a.js").unlink()
+    _assert_error(http.get("/app/a.js"), 404, "not_found")
+
+
+def test_the_folder_itself_is_not_found(catalog: Catalog) -> None:
+    http = client(make_ctx(catalog))
+    _assert_error(http.get("/app", follow_redirects=False), 404, "not_found")
+
+
 # --- The page ------------------------------------------------------------------------
 
 
@@ -144,6 +177,21 @@ def test_page_follows_the_computer_until_a_theme_is_chosen(catalog: Catalog) -> 
     assert "data-theme" not in client(make_ctx(catalog)).get("/").text
 
 
+def test_page_loads_when_the_preferences_cannot_be_read(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(catalog: Catalog) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr("culler.catalog.preferences.load", fail)
+    response = client(make_ctx(catalog)).get("/")
+    assert response.status_code == 200
+    assert '<html lang="en">' in response.text
+    [record] = caplog.records
+    assert record.levelname == "ERROR"
+    assert record.exc_info is not None
+
+
 def test_token_is_escaped() -> None:
     page = render_page(WEB, "\"'><script>&", "dark")
     meta = '<meta name="culler-token" content="&quot;&#x27;&gt;&lt;script&gt;&amp;">'
@@ -158,12 +206,35 @@ def test_nothing_is_left_to_fill_in() -> None:
 
 # --- What the web files may never contain ----------------------------------------------
 
-COLOUR = re.compile(r"#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b|\brgba?\(", re.I)
-FONT_PX = re.compile(r"(?:font(?:-?size)?[\"']?\s*[:=]|--fs-[\w-]+\s*:)[^;}\n]*\dpx", re.I)
-OTHER_ORIGIN = re.compile(r"\b[a-z][a-z0-9+.-]*://|[\"'(=]\s*//", re.I)
+# Every name CSS has for a colour. `transparent` and `currentColor` are not among them.
+NAMED: Final = "|".join(ImageColor.colormap)
+UNIT: Final = r"\d(?:px|r?em|pt|pc|in|cm|mm|q|ex|ch|vw|vh|vmin|vmax|%)"
+COLOUR = re.compile(
+    r"#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b"
+    r"|(?<![\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\("
+    # A colour by name, in CSS, in an SVG attribute or set from a script.
+    r"|(?:(?<![a-z])(?:color|background|border|outline|shadow|fill|stroke)[a-z-]*|--[\w-]+)"
+    rf"[\"'`]?\s*[:=,][^;}}]*?(?<![\w/-])(?:{NAMED})(?![\w(-])",
+    re.I,
+)
+FONT_SIZE = re.compile(
+    # A size is always one of the tokens, so no other variable can bring one in.
+    r"font-?size[\"'`]?\s*[:=,]\s*(?![\s\"'`]*(?:var\(--fs-[\w-]+\)|inherit\b))"
+    rf"|(?<![\w-])font[\"'`]?\s*[:=,][^;}}]*?(?:{UNIT}|var\(--(?!fs-|fw-|lh-|font\)))"
+    r"|--fs-[\w-]+[\"'`]?\s*[:,]",
+    re.I,
+)
+OTHER_ORIGIN = re.compile(
+    # The name of SVG, which `createElementNS` needs. Nothing is ever loaded from it.
+    r"(?!(?-i:http://www\.w3\.org/2000/svg)[\"'`])\b[a-z][a-z0-9+.-]*://"
+    r"|[\"'`(=,]\s*//[^\s/]",
+    re.I,
+)
 UNSAFE = re.compile(
     r"innerHTML|outerHTML|insertAdjacentHTML|document\s*\.\s*write|\beval\b"
-    r"|<[^>]*\sstyle\s*=|setAttribute\(\s*[\"']style"
+    r"|HTMLUnsafe|createContextualFragment|DOMParser|\bFunction\s*\("
+    r"|setAttribute\(\s*[\"'`](?:style|on)"
+    r"|(?i:srcdoc|<style\b|<script\b(?![^>]*\ssrc\s*=)|<[a-z][^<>]*\s(?:style|on[a-z]+)\s*=)"
 )
 
 
@@ -178,7 +249,7 @@ def test_tokens_are_a_copy_of_the_design() -> None:
 
 def test_only_the_tokens_have_colours_and_font_sizes() -> None:
     assert [n for n in TEXTS if COLOUR.search(_text(n))] == ["tokens.css"]
-    assert [n for n in TEXTS if FONT_PX.search(_text(n))] == ["tokens.css"]
+    assert [n for n in TEXTS if FONT_SIZE.search(_text(n))] == ["tokens.css"]
 
 
 @pytest.mark.parametrize("name", TEXTS)
@@ -193,15 +264,46 @@ def test_no_other_origin_and_nothing_unsafe(name: str) -> None:
         (COLOUR, "color: #FFF;", 'location.hash = "#/home"'),
         (COLOUR, "color: #1f1f1d80;", "color: var(--ink);"),
         (COLOUR, "color: rgb(0 0 0);", "/* no. 12 */"),
-        (FONT_PX, "font-size: 14.5px;", "font-size: var(--fs-body);"),
-        (FONT_PX, "font: 700 13px/1.3 x;", "border: 1px solid var(--line);"),
-        (FONT_PX, 'el.style.fontSize = "13px";', "font-weight: 700; gap: 6px;"),
+        (COLOUR, "color: hsl(0 0% 0%);", "color: inherit;"),
+        (COLOUR, "color: oklch(40% 0.1 20);", "color: currentColor;"),
+        (COLOUR, "color: white;", "white-space: nowrap;"),
+        (COLOUR, "border-top: 1px solid\n  Red;", "border-top: 1px solid var(--line);"),
+        (COLOUR, "--mine: tomato;", "--mine: var(--keep);"),
+        (COLOUR, '<path fill="black"/>', '<path fill="none"/>'),
+        (COLOUR, 'el.style.color = "red";', 'el.textContent = "Hundred";'),
+        (FONT_SIZE, "font-size: 14.5px;", "font-size: var(--fs-body);"),
+        (FONT_SIZE, "font-size: 1rem;", "font-size: inherit;"),
+        (FONT_SIZE, "font-size: 11pt;", "padding: 11pt;"),
+        (FONT_SIZE, "font-size: var(--mine);", "gap: var(--mine);"),
+        (FONT_SIZE, "font-size: var(--fs-body, 13px);", "font-weight: 700; gap: 6px;"),
+        (FONT_SIZE, "font: 700 13px/1.3 x;", "border: 1px solid var(--line);"),
+        (FONT_SIZE, "font: 700\n  13px/1.3 x;", "font: 700\n  var(--fs-body)/1.3 var(--font);"),
+        (FONT_SIZE, "font: 700 var(--mine) x;", "font: inherit;\n  padding: 6px;"),
+        (FONT_SIZE, "--fs-mine: 1em;", "--mine: 1em;"),
+        (FONT_SIZE, 'el.style.fontSize = "13px";', 'el.style.fontSize = "var(--fs-body)";'),
+        (FONT_SIZE, "el.style.fontSize = size;", "const size = entries.length;"),
+        (FONT_SIZE, 'el.style.setProperty("font-size", x);', 'el.style.setProperty("width", x);'),
+        (FONT_SIZE, 'el.style.setProperty("--fs-body", x);', 'el.style.setProperty("--at", x);'),
         (OTHER_ORIGIN, "@import url(//example.com/a.css);", "// a comment"),
         (OTHER_ORIGIN, 'fetch("https://example.com")', 'fetch("/api/status")'),
+        (OTHER_ORIGIN, "fetch(`//example.com`)", "fetch(`/api/piles/${id}`)"),
+        (OTHER_ORIGIN, '<img srcset="/a.png 1x, //example.com/b.png 2x">', "go(a, // first\n b)"),
+        (OTHER_ORIGIN, "<img src=//example.com/a.png>", "const a = // a comment\n  1;"),
+        (OTHER_ORIGIN, '"http://www.w3.org/2000/svg/x"', '"http://www.w3.org/2000/svg"'),
+        (OTHER_ORIGIN, '"https://www.w3.org/2000/svg"', "'http://www.w3.org/2000/svg'"),
         (UNSAFE, "el.innerHTML = name;", "el.textContent = name;"),
         (UNSAFE, "document.write(name);", "document.body.append(name);"),
         (UNSAFE, "eval(name);", "evaluate(name);"),
+        (UNSAFE, "el.setHTMLUnsafe(name);", "el.setAttribute('title', name);"),
+        (UNSAFE, "range.createContextualFragment(name);", "document.createDocumentFragment();"),
+        (UNSAFE, "new DOMParser();", "new Parser();"),
+        (UNSAFE, "frame.srcdoc = name;", "frame.src = name;"),
+        (UNSAFE, "new Function(name);", "function (name) {}"),
+        (UNSAFE, "<style>", '<link rel="stylesheet" href="/app/app.css">'),
+        (UNSAFE, '<script type="module">', '<script type="module" src="/app/js/main.js">'),
         (UNSAFE, '<p class="a" style="color: red">', 'const style = "a";'),
+        (UNSAFE, '<img src="x"\n onerror="go()">', "if (i < n) { one = 1; }"),
+        (UNSAFE, 'el.setAttribute("onclick", name);', "button.onclick = close;"),
     ],
 )
 def test_the_rules_find_what_they_should(rule: re.Pattern[str], bad: str, fine: str) -> None:
