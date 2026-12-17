@@ -16,10 +16,10 @@ def set_flag(catalog: Catalog, photo_ids: Iterable[int], flag: int) -> int:
     """Set one flag on many photos. Returns how many rows changed."""
     if flag not in (KEEP, NONE, SET_ASIDE):
         raise ValueError(f"Not a flag: {flag}")
-    ids = [(flag, int(pid), flag) for pid in photo_ids]
+    rows = [(flag, int(pid), flag) for pid in photo_ids]
     changed = 0
     with catalog.write() as conn:
-        for params in ids:
+        for params in rows:
             changed += conn.execute(
                 "UPDATE photos SET flag = ? WHERE id = ? AND flag != ?", params
             ).rowcount

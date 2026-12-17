@@ -315,9 +315,19 @@ def test_held_photo_files_are_not_marked_missing(
     ]
     for rel in [*held_files, gone_rel]:
         (root / rel).unlink()
+    # A new file in the held photo's folder makes that folder dirty on the rescan.
+    (root / Path(held_rel).parent / "ZZ_new.jpg").write_bytes(b"new")
 
     scan_library(cat, lib)
     states = {str(r[0]): str(r[1]) for r in cat.conn.execute("SELECT rel_path, state FROM files")}
     assert all(states[rel] == "present" for rel in held_files)
     assert states[gone_rel] == "missing"
+    row = cat.conn.execute("SELECT status FROM photos WHERE id = ?", (held,)).fetchone()
+    assert row[0] == "present"
+    owner_of = {
+        r["rel_path"]: r["photo_id"]
+        for r in cat.conn.execute("SELECT rel_path, photo_id FROM files")
+    }
+    owners = {owner_of[rel] for rel in held_files}
+    assert owners == {held}
     cat.close()

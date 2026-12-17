@@ -165,7 +165,8 @@ def _pair_folder(conn: sqlite3.Connection, library_id: int, folder: str, names: 
     stale = [
         (r[0],)
         for r in conn.execute(
-            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ? AND status = 'present'",
+            "SELECT id, key FROM photos WHERE library_id = ? AND folder = ? AND status = 'present' "
+            "AND held_batch_id IS NULL",
             (library_id, folder),
         )
         if r[1] not in present
