@@ -65,13 +65,14 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 
 ### Phase 4: Safe removal (tests first)
 - [x] Everything in `docs/SAFETY.md`, with a test per rule written before the code
-- **Done when:** every rule has a failing-then-passing test, including the adversarial ones. (Met: `docs/SAFETY_TESTS.md` maps each rule to its tests. The local-server rules are Phase 5 and the cloud rule Phase 10, with no code yet. XMP sidecar writing doesn't exist yet, so it has no test.)
+- **Done when:** every rule has a failing-then-passing test, including the adversarial ones. (Met: `docs/SAFETY_TESTS.md` maps each rule to its tests. The local-server rules were built in Phase 5, with their tests; the cloud rule is Phase 10, with no code yet. XMP sidecar writing doesn't exist yet, so it has no test.)
 
 ### Phase 5: Local server
-- [ ] FastAPI on 127.0.0.1; Host-header check; per-launch token on every change
-- [ ] Endpoints: status, libraries, folder browser, items, stacks, mark, accept suggestions, plan/execute, holding, restore, empty, preferences
-- [ ] Background job runner with progress and stop
-- **Done when:** API tests cover each endpoint; a request without the token or with a foreign Host is refused.
+- [x] FastAPI on 127.0.0.1; Host-header check; per-launch token on every change
+- [x] Endpoints: status, libraries, folder browser, items, stacks, mark, accept suggestions, plan/execute, holding, restore, empty, preferences
+- [x] Background job runner with progress and stop
+- **Done when:** API tests cover each endpoint; a request without the token or with a foreign Host is refused. (Met on macOS: the API is complete, with no screens yet, only a plain page at `/`. `tests/test_server_e2e.py` drives a real `culler` from adding a folder to Put them back. Not verified: nothing has run on Windows or Linux, only type checks, because CI has never run.)
+- **Open:** questions and known limits are at the end of `docs/DECISIONS.md`.
 
 ### Phase 6: Interface (Friendly bento)
 Split into reviewable steps; each needs its own approval.
