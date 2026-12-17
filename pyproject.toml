@@ -5,12 +5,15 @@ description = "Local-first photo culling: copies, lookalikes, bursts and soft sh
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.168.1",  # the local server (culler/server only)
+    # The local server (culler/server only). Capped: quitting safely relies on how these run
+    # routes in threads (culler/server/work.py), so a newer one needs the tests run first.
+    "fastapi>=0.168.1,<0.169",
     "numpy>=2.5.5",
     "pillow>=13.0.0",
     "rawpy>=0.28.0",  # RAW previews and demosaic (LibRaw)
     "send2trash>=2.2.0",  # Send to Trash when emptying the holding area (SAFETY.md step 3)
-    "uvicorn>=0.58.0",  # runs the local server
+    "starlette>=1.10.0,<1.11",  # comes with fastapi, which sets no upper limit
+    "uvicorn>=0.58.0,<0.59",
 ]
 
 [project.optional-dependencies]
@@ -21,7 +24,7 @@ culler = "culler.cli:main"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",  # Starlette's TestClient
+    "httpx2>=2.0.0",  # Starlette's TestClient
     "mypy>=2.4.1",
     "pillow-heif>=1.9.0",
     "pre-commit>=4.7.0",

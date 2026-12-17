@@ -526,7 +526,7 @@ def test_folders_starts_at_home_and_ends_at_the_top(
     answer = empty.get("/api/folders").json()
     assert answer["path"] == str(home.resolve())
     assert [f["name"] for f in answer["folders"]] == ["Pictures"]
-    top = empty.get("/api/folders", params={"path": Path(tmp_path.anchor)}).json()
+    top = empty.get("/api/folders", params={"path": tmp_path.anchor}).json()
     assert (top["path"], top["parent"]) == (tmp_path.anchor, None)
 
 
