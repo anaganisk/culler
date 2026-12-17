@@ -1,0 +1,200 @@
+"""Only one Culler per data folder, enforced by an OS file lock.
+
+The lock is `<folder>/culler.lock`. The OS drops it when the holding process exits or dies, so
+a crash never leaves a stale lock. Inside one process it is re-entrant: holds are counted per
+lock file, keyed by the file's identity (device and inode), so a path spelt differently (case
+on macOS or Windows, relative or absolute, a link) is the same hold. A forked child inherits
+no holds: it must lock for itself, and while the parent holds the lock it is refused.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+LOCK_NAME: Final = "culler.lock"
+MESSAGE: Final = "Culler is already running. Use the window that's open, or quit it first."
+CANT_WRITE: Final = "Culler can't write to its data folder: {folder}"
+CANT_LOCK: Final = "Culler can't lock its data folder (the drive may not support it): {folder}"
+
+# What `msvcrt.locking(LK_NBLCK)` raises when another process has the byte locked.
+_WIN_BUSY: Final = frozenset({errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK)})
+_POSIX_BUSY: Final = frozenset({errno.EWOULDBLOCK, errno.EAGAIN})
+_POSIX_NO_LOCKS: Final = frozenset({errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK})
+
+
+class AlreadyRunning(RuntimeError):
+    """Another Culler process is using this data folder."""
+
+    def __init__(self) -> None:
+        super().__init__(MESSAGE)
+
+
+@dataclass(frozen=True)
+class Handle:
+    """One hold on a data folder's lock, from `acquire`; give it back to `release`."""
+
+    key: tuple[int, int]
+
+
+@dataclass
+class _Hold:
+    fd: int
+    count: int
+
+
+_holds: dict[tuple[int, int], _Hold] = {}
+_guard = threading.Lock()
+
+
+def _key(fd: int) -> tuple[int, int]:
+    st = os.fstat(fd)
+    return st.st_dev, st.st_ino
+
+
+def _lock_error(exc: OSError, folder: Path, *, windows: bool) -> Exception:
+    """What a failed non-blocking lock means: another Culler, or a folder we can't use."""
+    if windows:
+        if exc.errno in _WIN_BUSY:
+            return AlreadyRunning()
+    else:
+        if isinstance(exc, BlockingIOError) or exc.errno in _POSIX_BUSY:
+            return AlreadyRunning()
+        if exc.errno in _POSIX_NO_LOCKS:
+            return OSError(CANT_LOCK.format(folder=folder))
+    return OSError(CANT_WRITE.format(folder=folder))
+
+
+def _try_lock(fd: int, folder: Path) -> None:
+    """Take the OS lock without waiting. Raises AlreadyRunning or a data-folder OSError."""
+    try:
+        if sys.platform == "win32":
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        raise _lock_error(exc, folder, windows=sys.platform == "win32") from exc
+
+
+def _unlock(fd: int) -> None:
+    try:
+        if sys.platform == "win32":
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the descriptor drops the lock anyway
+    os.close(fd)
+
+
+def acquire(folder: Path) -> Handle:
+    """Take (or re-take) the lock for `folder`. Raises AlreadyRunning if another process
+    has it, or OSError with a plain message if the folder can't be used."""
+    folder = folder.absolute()
+    with _guard:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            fd = os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError as exc:
+            raise OSError(CANT_WRITE.format(folder=folder)) from exc
+        try:
+            key = _key(fd)
+        except OSError as exc:
+            os.close(fd)
+            raise OSError(CANT_WRITE.format(folder=folder)) from exc
+        hold = _holds.get(key)
+        if hold is not None:
+            os.close(fd)
+            hold.count += 1
+            return Handle(key)
+        try:
+            _try_lock(fd, folder)
+        except BaseException:
+            os.close(fd)
+            raise
+        try:  # the pid is informational only
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        except OSError:
+            pass
+        _holds[key] = _Hold(fd, 1)
+        return Handle(key)
+
+
+def release(handle: Handle) -> None:
+    """Give back one hold; the OS lock is dropped when the last one goes."""
+    with _guard:
+        hold = _holds.get(handle.key)
+        if hold is None:
+            return
+        hold.count -= 1
+        if hold.count <= 0:
+            del _holds[handle.key]
+            _unlock(hold.fd)
+
+
+@contextmanager
+def held(folder: Path) -> Iterator[Handle]:
+    handle = acquire(folder)
+    try:
+        yield handle
+    finally:
+        release(handle)
+
+
+def is_held(folder: Path) -> bool:
+    """True if this process holds the lock for `folder`."""
+    try:
+        fd = os.open(folder / LOCK_NAME, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        key = _key(fd)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    with _guard:
+        return key in _holds
+
+
+def _before_fork() -> None:
+    _guard.acquire()
+
+
+def _after_fork_in_parent() -> None:
+    _guard.release()
+
+
+def _after_fork_in_child() -> None:
+    """The child shares the parent's lock (same open file): close its copies, never unlock
+    them (that would free the parent's lock), and forget the holds."""
+    global _guard
+    for hold in _holds.values():
+        with suppress(OSError):
+            os.close(hold.fd)
+    _holds.clear()
+    _guard = threading.Lock()
+
+
+if sys.platform != "win32":
+    os.register_at_fork(
+        before=_before_fork,
+        after_in_parent=_after_fork_in_parent,
+        after_in_child=_after_fork_in_child,
+    )

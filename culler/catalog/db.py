@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from culler import instance
 from culler.catalog.migrations import LATEST, MIGRATIONS
 
 
@@ -18,12 +19,19 @@ class CatalogTooNewError(RuntimeError):
 class Catalog:
     def __init__(self, path: Path) -> None:
         self.path = path
+        # One Culler per data folder; released in close().
+        self._lock: instance.Handle | None = instance.acquire(path.parent)
+        self._closed = False
         self._local = threading.local()
         self._write_lock = threading.Lock()
         self._all: list[sqlite3.Connection] = []
         self._all_lock = threading.Lock()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._migrate()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._migrate()
+        except BaseException:
+            self.close()
+            raise
 
     def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(
@@ -41,6 +49,8 @@ class Catalog:
     @property
     def conn(self) -> sqlite3.Connection:
         """This thread's connection. Use it for reads; writes go through `write()`."""
+        if self._closed:
+            raise RuntimeError("This catalog is closed.")
         conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
         if conn is None:
             conn = self._open()
@@ -79,11 +89,17 @@ class Catalog:
                 conn.execute(f"PRAGMA user_version = {number}")
 
     def close(self) -> None:
+        """Close every connection and give back the data-folder lock. Using the catalog
+        afterwards raises RuntimeError; a second close does nothing."""
+        self._closed = True
         with self._all_lock:
             for conn in self._all:
                 conn.close()
             self._all.clear()
         self._local = threading.local()
+        lock, self._lock = self._lock, None
+        if lock is not None:
+            instance.release(lock)
 
 
 def _split(script: str) -> list[str]:

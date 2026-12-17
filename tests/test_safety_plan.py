@@ -6,6 +6,7 @@ import dataclasses
 import os
 import shutil
 import string
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -173,6 +174,26 @@ def test_missing_file_is_blocked(lib: Lib) -> None:
         Blocked(gone_in_catalog, Reasons.MISSING),
     ]
     assert Reasons.MISSING == "A file is missing."
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_permission_error_has_its_own_reason(lib: Lib) -> None:
+    """A folder Culler can't read: the photo is blocked as not readable, not as missing."""
+    assert_in_temp(lib.root)
+    pid = lib.photo_of(sidecar_photo(lib))
+    fine = lib.photo_of("paths/with spaces/My Photo 01.jpg")
+    locked = lib.path("sidecars")
+    locked.chmod(0)
+    try:
+        plan = make_plan(lib.cat, lib.lib, [pid, fine])
+    finally:
+        locked.chmod(0o755)
+    assert plan.blocked == [Blocked(pid, Reasons.NO_ACCESS)]
+    assert planned_ids(plan) == [fine]
+    assert Reasons.NO_ACCESS == "Culler isn't allowed to read a file."
 
 
 def _symlink_or_skip(link: Path, target: Path, is_dir: bool = False) -> None:
