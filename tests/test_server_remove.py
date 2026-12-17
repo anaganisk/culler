@@ -22,14 +22,15 @@ from culler.analyze import runner
 from culler.catalog import browse
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
+from culler.safety import move as safety_move
 from culler.safety.checks import HOLDING_DIR, Reasons
 from culler.safety.holding import NOT_IN_BATCH, empty_batch
-from culler.safety.move import holding_root
+from culler.safety.move import holding_root, recover_interrupted
 from culler.safety.plan import PLAN_TTL_S, PlanError, make_plan
 from culler.scan.scanner import add_library, scan_library
 from culler.server import routes_jobs, routes_remove
 from culler.server.guard import TOKEN_HEADER
-from culler.server.jobs import JobKind
+from culler.server.jobs import JobControl, JobKind
 from tests import test_safety_plan as tsp
 from tests import test_server_jobs
 from tests.fixtures import assert_in_temp
@@ -62,6 +63,7 @@ TYPE_EMPTY = 'Type "empty" to confirm.'
 PLAN_GONE = "This plan is out of date. Make a new one."
 PLAN_USED = "This plan was already used."
 NOTHING_TO_MOVE = "There's nothing to move."
+BATCH_CHANGED = "This batch changed. Look at it again."
 
 Files = dict[str, tuple[int, int, bytes]]  # path -> size, modified time, hash
 
@@ -108,9 +110,16 @@ class Remover:
         assert_in_temp(self.lib.root)
         return self.http.post(f"/api/batches/{batch}/put-back", json={"photo_ids": ids})
 
+    def shown(self, batch: int) -> int:
+        """How many photos the Holding area shows for this batch."""
+        rows = self.http.get(f"/api/libraries/{self.lib.lib}/holding").json()["batches"]
+        return sum(int(b["photo_count"]) for b in rows if b["id"] == batch)
+
     def empty(self, batch: int, typed: object = "empty", **more: object) -> Any:
+        """Empty a batch as shown now, unless `photo_count` says something else."""
         assert_in_temp(self.lib.root)
-        return self.http.post(f"/api/batches/{batch}/empty", json={"typed": typed, **more})
+        body = {"typed": typed, "photo_count": self.shown(batch), **more}
+        return self.http.post(f"/api/batches/{batch}/empty", json=body)
 
     def planned(self, ids: list[int] | None) -> Any:
         response = self.plan(ids)
@@ -668,6 +677,189 @@ def test_a_photo_emptied_in_part_keeps_its_name(api: Remover) -> None:
     assert set(api.held_files(batch)) == {"sidecars/IMG_0010.xmp"}
 
 
+# --- Empty deletes only what was shown -----------------------------------------------------
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_empty_never_deletes_a_photo_that_recovery_adds(
+    api: Remover, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    """The move was cut short after the third photo's files moved, but before Culler noted it.
+    The Holding area showed two photos, and recovery adds the third."""
+    ids = three(api.lib)
+    _cut_short(api, monkeypatch, ids, renames=sum(len(files_of(api.lib, i)) for i in ids))
+    [batch] = _moving(api)
+    assert api.shown(batch) == 2
+    held = api.held_files(batch)
+    answer = api.empty(batch, photo_count=2, permanent=permanent)
+    assert api.failure(answer, "empty") == BATCH_CHANGED
+    assert (api.held_files(batch), api.trash.paths) == (held, [])
+    assert (batch_state(api.lib, batch), api.shown(batch)) == ("held", 3)
+    # Looked at again, it can go.
+    result = api.result(api.empty(batch, photo_count=3, permanent=permanent), "empty")
+    assert result == {"emptied": sorted(ids), "refused": []}
+
+
+@pytest.mark.parametrize("permanent", [False, True])
+def test_empty_never_deletes_a_photo_that_only_the_second_recovery_adds(
+    api: Remover, monkeypatch: pytest.MonkeyPatch, permanent: bool
+) -> None:
+    """`empty_batch` recovers too. If a photo couldn't be settled a moment before, it might be
+    now, so nothing goes while one is still waiting."""
+    ids = three(api.lib)
+    _cut_short(api, monkeypatch, ids, renames=sum(len(files_of(api.lib, i)) for i in ids))
+    [batch] = _moving(api)
+    calls: list[int] = []
+
+    def locked_at_first(catalog: Catalog, library_id: int) -> list[int]:
+        calls.append(library_id)  # as when a virus scanner has the files open
+        return [ids[-1]]
+
+    monkeypatch.setattr(routes_remove, "recover_interrupted", locked_at_first)
+    held = api.held_files(batch)
+    answer = api.empty(batch, photo_count=2, permanent=permanent)
+    assert api.failure(answer, "empty") == REMOVAL_FAILED
+    assert calls == [api.lib.lib]
+    assert (api.held_files(batch), api.trash.paths) == (held, [])
+    assert recover_interrupted(api.lib.cat, api.lib.lib) == []
+
+
+@pytest.mark.parametrize("count", [0, 1, 3, -1, 10**30])
+def test_empty_with_a_wrong_count_does_nothing(api: Remover, count: int) -> None:
+    batch = api.hold(three(api.lib)[:2])
+    before, last = snapshot(api.lib.root), api.ctx.jobs.current()
+    _refused(api.empty(batch, photo_count=count), 409, "batch_changed", BATCH_CHANGED)
+    assert (snapshot(api.lib.root), api.ctx.jobs.current()) == (before, last)
+    assert api.trash.paths == []
+
+
+# --- A move cut short ----------------------------------------------------------------------
+
+
+class Killed(BaseException):
+    """Culler is gone: nothing after this runs."""
+
+
+def _cut_short(api: Remover, monkeypatch: pytest.MonkeyPatch, ids: list[int], renames: int) -> None:
+    """Confirm these photos. Culler dies right after this many files were renamed."""
+    real, count = safety_move.move_no_clobber, 0
+
+    def rename(src: Path, dst: Path) -> None:
+        nonlocal count
+        real(src, dst)
+        count += 1
+        if count == renames:
+            raise Killed
+
+    plan = api.planned(ids)["id"]
+    with monkeypatch.context() as patch:
+        patch.setattr(safety_move, "move_no_clobber", rename)
+        assert api.failure(api.confirm(plan, len(ids)), "move") == REMOVAL_FAILED
+    assert len(_moving(api)) == 1
+
+
+def _moving(api: Remover) -> list[int]:
+    rows = api.lib.cat.conn.execute("SELECT id FROM batches WHERE state = 'moving' ORDER BY id")
+    return [int(r[0]) for r in rows]
+
+
+def _everywhere(api: Remover) -> list[int]:
+    """Every photo of the library's list and of the Holding area."""
+    here = f"/api/libraries/{api.lib.lib}"
+    lists = [f"{here}/photos"]
+    lists += [
+        f"/api/batches/{b['id']}/photos" for b in api.http.get(f"{here}/holding").json()["batches"]
+    ]
+    out = []
+    for path in lists:
+        page = api.http.get(f"{path}?limit=500").json()
+        assert page["next"] is None
+        out += [p["id"] for p in page["photos"]]
+    return sorted(out)
+
+
+@pytest.mark.parametrize("renames", range(1, 6))
+def test_an_update_first_finishes_a_move_cut_short(
+    api: Remover, monkeypatch: pytest.MonkeyPatch, renames: int
+) -> None:
+    ids = three(api.lib)
+    everything, files = _everywhere(api), api.files()
+    _cut_short(api, monkeypatch, ids, renames)
+    [batch] = _moving(api)
+    removing: list[tuple[str, bool]] = []
+    real = JobControl.step
+
+    def step(self: JobControl, name: str) -> None:
+        real(self, name)
+        removing.append((name, api.ctx.jobs.removal_running()))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JobControl, "step", step)
+        api.update()
+    # Photos move in the first step, so marks and notices treat it as a removal.
+    assert removing == [("recover", True), ("scan", False), ("analyse", False), ("group", False)]
+    assert _moving(api) == []
+    assert {**api.files(), **api.held_files(batch)} == files
+    assert _everywhere(api) == everything
+    for pid in ids:  # whole, in one place
+        held = held_in(api.lib, pid) == batch
+        place = api.held_files(batch) if held else api.files()
+        assert set(files_of(api.lib, pid)) <= place.keys()
+
+
+def test_an_update_recovers_after_dropping_the_plans_and_before_the_scan(
+    api: Remover, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cut_short(api, monkeypatch, three(api.lib), 1)
+    api.planned([api.lib.photo_of(api.lib.m.no_exif[0])])
+    seen: list[str] = []
+    unused = "SELECT count(*) FROM removal_plans WHERE used_at IS NULL"
+
+    def recovering(catalog: Catalog, library_id: int) -> list[int]:
+        seen.append(f"recover, {catalog.conn.execute(unused).fetchone()[0]} plans")
+        return recover_interrupted(catalog, library_id)
+
+    def scanning(catalog: Catalog, library_id: int) -> Any:
+        seen.append("scan")
+        return scan_library(catalog, library_id)
+
+    monkeypatch.setattr(routes_jobs, "recover_interrupted", recovering)
+    monkeypatch.setattr(routes_jobs, "scan_library", scanning)
+    api.update()
+    assert seen == ["recover, 0 plans", "scan"]
+    api.update()  # nothing to recover now
+    assert seen == ["recover, 0 plans", "scan", "scan"]
+
+
+# --- The drive isn't connected -------------------------------------------------------------
+
+
+def test_removing_from_an_unplugged_drive_says_so(api: Remover) -> None:
+    pair, spaces, _ = three(api.lib)
+    batch = api.hold([pair])
+    plan = api.planned([spaces])["id"]
+    count = api.shown(batch)
+    last, away = api.ctx.jobs.current(), api.lib.root.with_name("unplugged")
+    api.lib.root.rename(away)
+    before = snapshot(away)
+    message = f"Culler can't reach {api.lib.root}. Connect the drive and try again."
+    for answer in (
+        api.plan(None),
+        api.plan([spaces]),
+        api.confirm(plan, 1),
+        api.put_back(batch),
+        api.put_back(batch, [pair]),
+        api.empty(batch, photo_count=count),
+        api.empty(batch, photo_count=count, permanent=True),
+    ):
+        _refused(answer, 409, "unreachable", message)
+    assert api.ctx.jobs.current() == last  # no job
+    assert (snapshot(away), api.trash.paths) == (before, [])
+    assert not plan_used(api.lib, plan)
+    away.rename(api.lib.root)
+    assert api.result(api.confirm(plan, 1), "move")["moved"] == [spaces]
+
+
 # --- Names ---------------------------------------------------------------------------------
 
 
@@ -744,12 +936,18 @@ def test_the_count_is_strict(api: Remover, body: object) -> None:
     "body",
     [
         {},
-        {"typed": None},
-        {"typed": ["empty"]},
-        {"typed": "empty", "permanent": "true"},
-        {"typed": "empty", "permanent": 1},
-        {"typed": "empty", "permanent": None},
-        {"typed": "empty", "permanently": True},
+        {"photo_count": 1},
+        {"photo_count": 1, "typed": None},
+        {"photo_count": 1, "typed": ["empty"]},
+        {"photo_count": 1, "typed": "empty", "permanent": "true"},
+        {"photo_count": 1, "typed": "empty", "permanent": 1},
+        {"photo_count": 1, "typed": "empty", "permanent": None},
+        {"photo_count": 1, "typed": "empty", "permanently": True},
+        {"typed": "empty"},
+        {"photo_count": None, "typed": "empty"},
+        {"photo_count": "1", "typed": "empty"},
+        {"photo_count": 1.0, "typed": "empty"},
+        {"photo_count": True, "typed": "empty"},
     ],
 )
 def test_empty_is_strict(api: Remover, body: object) -> None:

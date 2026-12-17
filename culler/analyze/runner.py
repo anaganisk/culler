@@ -3,7 +3,9 @@
 - Work is streamed from the catalog in pages and at most `4 x workers` tasks are in flight,
   so memory stays flat however big the library is.
 - Results are committed in batches; a stopped or crashed run resumes where it left off.
-- A file that can't be read gets an error recorded and the run carries on.
+- A picture that can't be opened gets an error recorded and the run carries on.
+- A file that the disk won't give gets one too, but stays queued: the next run tries again. If
+  that is because the library itself is gone (an unplugged drive), the run ends there.
 - Afterwards, files whose quick hashes collide get a full hash (copy candidates only).
 """
 
@@ -70,6 +72,26 @@ def source_file(catalog: Catalog, photo_id: int) -> tuple[int, Path, str] | None
     return row["id"], Path(root["root"]).joinpath(*row["rel_path"].split("/")), row["role"]
 
 
+class LibraryUnreachable(Exception):
+    """The library's folder isn't there: an unplugged drive, say. Plain words for the user."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(f"Culler can't reach {root}. Connect the drive and try again.")
+
+
+def reachable(root: Path) -> bool:
+    try:
+        return root.is_dir()
+    except OSError:
+        return False
+
+
+def check_reachable(root: Path) -> None:
+    """Raises LibraryUnreachable if the library's folder isn't there now."""
+    if not reachable(root):
+        raise LibraryUnreachable(root)
+
+
 @dataclass
 class AnalyzeReport:
     total: int = 0
@@ -115,8 +137,8 @@ def _save(catalog: Catalog, results: list[Result], report: AnalyzeReport) -> Non
                 )
                 continue  # stays queued: picked up once the extra is installed
             conn.execute(
-                "UPDATE files SET quick_hash = ?, needs_analysis = 0 WHERE id = ?",
-                (res.quick_hash, res.file_id),
+                "UPDATE files SET quick_hash = ?, needs_analysis = ? WHERE id = ?",
+                (res.quick_hash, res.unread, res.file_id),  # unread: stays queued too
             )
             if res.error:
                 report.errors += 1
@@ -143,6 +165,10 @@ def _save(catalog: Catalog, results: list[Result], report: AnalyzeReport) -> Non
                         res.thumb,
                         res.error,
                     ),
+                )
+            else:  # only hashed: an error from when it couldn't be read is out of date
+                conn.execute(
+                    "DELETE FROM analysis WHERE file_id = ? AND error IS NOT NULL", (res.file_id,)
                 )
 
 
@@ -196,10 +222,13 @@ def analyze_library(
     stop: threading.Event | None = None,
     progress: Progress | None = None,
 ) -> AnalyzeReport:
+    """Raises LibraryUnreachable if the library's folder isn't there, or goes away meanwhile.
+    What was read before that is saved, and the rest stays queued."""
     row = catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,)).fetchone()
     if row is None:
         raise KeyError(f"No library {library_id}")
     root = Path(row["root"])
+    check_reachable(root)
     cache = cache_dir()
     workers = default_workers() if workers is None else workers
     report = AnalyzeReport()
@@ -208,12 +237,15 @@ def analyze_library(
     pending: list[Result] = []
     in_flight: set[Future[Result]] = set()
     limit = max(1, workers) * 4
+    lost = False  # the library's folder is gone
 
     with _executor(workers) as pool:
         tasks = _tasks(catalog, library_id, root, cache)
         exhausted = False
         while True:
-            while not exhausted and len(in_flight) < limit and not (stop and stop.is_set()):
+            while (
+                not (exhausted or lost) and len(in_flight) < limit and not (stop and stop.is_set())
+            ):
                 task = next(tasks, None)
                 if task is None:
                     exhausted = True
@@ -225,14 +257,22 @@ def analyze_library(
             finished, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
             for fut in finished:
                 pending.append(fut.result())
+                # A file that can't be read may be the first sign of an unplugged drive.
+                lost = lost or (pending[-1].unread and not reachable(root))
+            if lost:  # nothing is wrong with these files
+                pending = [res for res in pending if not res.unread]
             done += len(finished)
             if len(pending) >= BATCH:
                 _save(catalog, pending, report)
                 pending = []
             if progress:
                 progress(done, report.total)
+        if any(res.unread for res in pending) and not reachable(root):  # gone since they failed
+            lost, pending = True, [res for res in pending if not res.unread]
         if pending:
             _save(catalog, pending, report)
+    if lost:
+        raise LibraryUnreachable(root)
     if not (stop and stop.is_set()):
         report.full_hashed = confirm_copies(catalog, library_id, stop=stop)
     report.stopped = bool(stop and stop.is_set())
@@ -246,6 +286,7 @@ def confirm_copies(
 
     Candidates are read and saved in pages, so thousands of copies never sit in memory at once.
     Once `stop` is set, the files already hashed are saved and the rest wait for the next run.
+    The same when the library's folder goes away, which raises LibraryUnreachable.
     """
     root = Path(
         catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,)).fetchone()[0]
@@ -285,3 +326,5 @@ def confirm_copies(
             last = rows[-1][0]
             if stop and stop.is_set():
                 return hashed
+            if any(h is None for h, _ in hashes):  # only this once for a whole page
+                check_reachable(root)

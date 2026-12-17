@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from culler import instance
-from culler.analyze import runner
+from culler.analyze import hashing, runner
 from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
 from culler.group.stacks import group_library
@@ -41,7 +41,7 @@ from tests.server_client import client, make_ctx
 from tests.test_server_run import FINISHING, _free_port, _running, _token
 
 BUSY = "Culler is busy with something else. Wait for it to finish, then try again."
-REMOVAL_KINDS: list[JobKind] = ["move", "put_back", "empty"]
+REMOVAL_KINDS: list[JobKind] = ["move", "put_back", "empty", "recover"]
 
 
 def _until[T](value: Callable[[], T | None], what: str) -> T:
@@ -728,6 +728,125 @@ def test_update_of_an_unknown_library(catalog: Catalog) -> None:
     assert ctx.jobs.current() is None
 
 
+# --- An unplugged drive --------------------------------------------------------------------
+
+
+class Drive:
+    """A library that can be unplugged, and what Culler says about it."""
+
+    def __init__(self, catalog: Catalog, root: Path) -> None:
+        assert_in_temp(root)
+        self.catalog = catalog
+        self.root = root
+        self.away = root.with_name("unplugged")
+        self.id = add_library(catalog, root)
+        self.ctx = make_ctx(catalog)
+        self.http = client(self.ctx)
+
+    def unplug(self) -> None:
+        if self.root.exists():
+            self.root.rename(self.away)
+
+    def plug_in(self) -> None:
+        self.away.rename(self.root)
+
+    def update(self) -> JobStatus:
+        assert self.http.post(f"/api/libraries/{self.id}/update").status_code == 202
+        return _ended(self.ctx.jobs)
+
+    def refused(self) -> None:
+        ended = self.update()
+        message = f"Culler can't reach {self.root}. Connect the drive and try again."
+        assert (ended.state, ended.error) == ("failed", message)
+
+    def unreadable(self) -> set[str]:
+        rows = self.catalog.conn.execute(
+            "SELECT f.rel_path FROM analysis a JOIN files f ON f.id = a.file_id "
+            "WHERE a.error IS NOT NULL"
+        )
+        return {str(r[0]) for r in rows}
+
+    def queued(self) -> int:
+        row = self.catalog.conn.execute(
+            "SELECT count(*) FROM files WHERE needs_analysis = 1 AND role != 'xmp' "
+            "AND state = 'present'"
+        ).fetchone()
+        return int(row[0])
+
+    def whole(self, m: Manifest) -> None:
+        """Everything is found, as if the drive had never been away."""
+        ended = self.update()
+        assert (ended.state, ended.error) == ("done", None)
+        assert (self.unreadable(), self.queued()) == (set(m.corrupt), 0)
+        here = f"/api/libraries/{self.id}"
+        photos = self.http.get(f"{here}/photos?limit=500").json()["photos"]
+        assert photos and all(p["has_thumb"] != (p["error"] is not None) for p in photos)
+        assert self.http.get(f"{here}/copies").json()["total"] == len(m.copy_sets)
+
+
+@pytest.fixture
+def drive(catalog: Catalog, library: Path, in_process: None) -> Iterator[Drive]:
+    drive = Drive(catalog, library)
+    yield drive
+    drive.ctx.jobs.shutdown()
+
+
+def test_an_update_of_an_unplugged_drive_marks_nothing_unreadable(
+    drive: Drive, synthetic_library: Manifest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def then_stop(catalog: Catalog, library_id: int) -> Any:
+        report = scan_library(catalog, library_id)
+        job = drive.ctx.jobs.current()
+        assert job is not None and drive.ctx.jobs.stop(job.id)
+        return report
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes_jobs, "scan_library", then_stop)
+        assert drive.update().state == "stopped"
+    waiting = drive.queued()
+    assert waiting > 0
+    drive.unplug()
+    for _ in range(2):
+        drive.refused()
+        assert (drive.unreadable(), drive.queued()) == (set(), waiting)
+    assert drive.catalog.conn.execute("SELECT count(*) FROM scans").fetchone()[0] == 1
+    drive.plug_in()
+    drive.whole(synthetic_library)
+
+
+@pytest.mark.parametrize("when", ["scan", "analyse", "copies"])
+def test_a_drive_unplugged_during_an_update(
+    drive: Drive, synthetic_library: Manifest, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    real_progress = JobControl.progress
+
+    def scan(catalog: Catalog, library_id: int) -> Any:
+        report = scan_library(catalog, library_id)
+        drive.unplug()
+        return report
+
+    def progress(self: JobControl, done: int, total: int) -> None:
+        if done == 10:
+            drive.unplug()
+        real_progress(self, done, total)
+
+    def full_hash(*args: Any) -> bytes:
+        drive.unplug()
+        return hashing.full_hash(*args)
+
+    with monkeypatch.context() as patch:
+        if when == "scan":
+            patch.setattr(routes_jobs, "scan_library", scan)
+        elif when == "analyse":
+            patch.setattr(JobControl, "progress", progress)
+        else:
+            patch.setattr(runner, "full_hash", full_hash)
+        drive.refused()
+    assert drive.unreadable() <= set(synthetic_library.corrupt)
+    drive.plug_in()
+    drive.whole(synthetic_library)
+
+
 # --- A real `culler`, stopped while a job runs ---------------------------------------------
 
 
@@ -854,7 +973,7 @@ def test_waiting_for_a_job_and_then_a_route_is_said_once(home: Path) -> None:
 # `culler` with two worker processes that saves often, and says how its job ended.
 WITH_TWO_WORKERS = """
 import sys
-from culler.analyze import runner
+from culler.analyze import hashing, runner
 from culler.cli import main
 from culler.server import run
 

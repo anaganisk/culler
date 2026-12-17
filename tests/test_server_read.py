@@ -980,7 +980,8 @@ def test_an_unreachable_library(api: Api, monkeypatch: pytest.MonkeyPatch) -> No
     assert api.http.post(f"/api/libraries/{api.lib.lib}/update").status_code == 202
     _until(lambda: api.get("/api/status")["job"]["state"] != "running", "the update to end")
     job = api.get("/api/status")["job"]
-    assert (job["state"], job["result"]["scan"]["missing"]) == ("done", 0)
+    unreachable = f"Culler can't reach {api.lib.root}. Connect the drive and try again."
+    assert (job["state"], job["error"]) == ("failed", unreachable)
     [row] = api.get("/api/libraries")["libraries"]
     assert (row["reachable"], row["photos"]) == (False, len(before))
     assert api.all("photos", "photos", limit=500) == before

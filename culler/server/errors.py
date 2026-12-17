@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from culler.analyze.runner import LibraryUnreachable
 from culler.safety.plan import PlanError
 from culler.server.jobs import JobBusy
 
@@ -57,6 +58,10 @@ async def _plan_error(request: Request, exc: Exception) -> JSONResponse:
     return error_response(409, "refused", str(exc))
 
 
+async def _unreachable(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(409, "unreachable", str(exc))
+
+
 async def _busy(request: Request, exc: Exception) -> JSONResponse:
     return error_response(409, "busy", str(exc))
 
@@ -80,6 +85,7 @@ async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
 def install(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _api_error)
     app.add_exception_handler(PlanError, _plan_error)
+    app.add_exception_handler(LibraryUnreachable, _unreachable)
     app.add_exception_handler(JobBusy, _busy)
     app.add_exception_handler(RequestValidationError, _invalid)
     app.add_exception_handler(HTTPException, _http_error)

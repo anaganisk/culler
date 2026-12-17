@@ -10,19 +10,22 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Annotated, Final
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
+from culler.analyze.runner import check_reachable
 from culler.catalog import browse
+from culler.catalog.db import Catalog
 from culler.safety.checks import Blocked
 from culler.safety.holding import empty_batch, put_back
-from culler.safety.move import confirm_and_move
+from culler.safety.move import confirm_and_move, recover_interrupted
 from culler.safety.plan import PLAN_TTL_S, PlanError, make_plan
 from culler.server.context import ServerContext
 from culler.server.errors import ApiError
-from culler.server.jobs import JobControl, JobStatus
+from culler.server.jobs import REMOVAL_FAILED, JobControl, JobStatus
 from culler.server.routes_decide import PhotoId
 from culler.server.routes_read import Id, Json
 
@@ -30,6 +33,7 @@ TYPE_EMPTY: Final = 'Type "empty" to confirm.'  # as `empty_batch` says it
 PLAN_GONE: Final = "This plan is out of date. Make a new one."
 PLAN_USED: Final = "This plan was already used."  # as `confirm_and_move` says it
 NOTHING_TO_MOVE: Final = "There's nothing to move."
+BATCH_CHANGED: Final = "This batch changed. Look at it again."
 
 
 class SomePhotos(BaseModel):
@@ -50,6 +54,7 @@ class EmptyConfirmation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     typed: StrictStr
+    photo_count: StrictInt  # how many photos the user saw in the batch
     permanent: StrictBool = False
 
 
@@ -90,9 +95,37 @@ def _batch_photos(conn: sqlite3.Connection, batch_id: int) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
+def _held(conn: sqlite3.Connection, batch_id: int) -> set[int]:
+    """The photos the Holding area shows for this batch, which are those Empty deletes."""
+    rows = conn.execute("SELECT id FROM photos WHERE held_batch_id = ?", (batch_id,))
+    return {int(r[0]) for r in rows}
+
+
+def _settle_as_shown(catalog: Catalog, library_id: int, batch_id: int, seen: int) -> None:
+    """Finish a move that was cut short, and refuse if the batch isn't what the user saw then.
+    `empty_batch` recovers too, but would go on to delete a photo that this adds."""
+    conn = catalog.conn
+    before = _held(conn, batch_id)
+    recover_interrupted(catalog, library_id)
+    if _held(conn, batch_id) != before or len(before) != seen:
+        raise PlanError(BATCH_CHANGED)
+    # A photo that still waits might be settled a moment later, by `empty_batch`.
+    waiting = conn.execute(
+        "SELECT 1 FROM batch_files WHERE batch_id = ? AND moved = 0 LIMIT 1", (batch_id,)
+    )
+    if waiting.fetchone() is not None:
+        raise PlanError(REMOVAL_FAILED)
+
+
 def router(ctx: ServerContext) -> APIRouter:
     api = APIRouter(prefix="/api")
     catalog = ctx.catalog
+
+    def needs_drive(library_id: int) -> None:
+        """Refuses (409) if the library's drive isn't connected, before anything starts. The
+        checks on each photo would only say that its files are missing or behind a link."""
+        row = catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,))
+        check_reachable(Path(str(row.fetchone()[0])))
 
     def library_of_plan(plan_id: str) -> int:
         """The plan's library. Refuses a plan that can't be confirmed (any more): an update
@@ -122,6 +155,7 @@ def router(ctx: ServerContext) -> APIRouter:
             browse.check_library(catalog.conn, library_id)
         except browse.NotFound as exc:
             raise HTTPException(404) from exc
+        needs_drive(library_id)
         with ctx.jobs.planning():
             made = make_plan(catalog, library_id, body.photo_ids)
             names = _names(catalog.conn, [b.photo_id for b in made.blocked])
@@ -157,6 +191,7 @@ def router(ctx: ServerContext) -> APIRouter:
             return library_of_plan(plan_id)  # again: a job may have run since the first look
 
         library_id = library_of_plan(plan_id)
+        needs_drive(library_id)
         return ctx.jobs.start("move", library_id, work, stoppable=False, check=check)
 
     @api.post("/batches/{batch_id}/put-back", status_code=202)
@@ -172,20 +207,27 @@ def router(ctx: ServerContext) -> APIRouter:
             return {"restored": done.restored, "not_restored": _why(done.not_restored, names)}
 
         library_id = library_of_batch(batch_id)
+        needs_drive(library_id)
         return ctx.jobs.start("put_back", library_id, work, stoppable=False)
 
     @api.post("/batches/{batch_id}/empty", status_code=202)
     def empty(batch_id: Id, body: EmptyConfirmation) -> JobStatus:
         def work(control: JobControl) -> Json:
+            _settle_as_shown(catalog, library_id, batch_id, body.photo_count)
             names = _names(catalog.conn, _batch_photos(catalog.conn, batch_id))
             done = empty_batch(
                 catalog, batch_id, body.typed, permanent=body.permanent, trash=ctx.trash
             )
             return {"emptied": done.emptied, "refused": _why(done.refused, names)}
 
+        def check() -> None:
+            if len(_held(catalog.conn, batch_id)) != body.photo_count:
+                raise ApiError(409, "batch_changed", BATCH_CHANGED)
+
         library_id = library_of_batch(batch_id)
         if body.typed != "empty":  # `empty_batch` checks it again
             raise PlanError(TYPE_EMPTY)
-        return ctx.jobs.start("empty", library_id, work, stoppable=False)
+        needs_drive(library_id)
+        return ctx.jobs.start("empty", library_id, work, stoppable=False, check=check)
 
     return api

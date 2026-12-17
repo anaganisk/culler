@@ -18,6 +18,7 @@ from culler import __version__
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import DecodeError
 from culler.analyze.preview import CacheError, cached_preview, preview_path
+from culler.analyze.runner import reachable
 from culler.catalog import browse
 from culler.catalog.browse import PhotoCard, PhotoPage, PileKind
 from culler.catalog.marks import KEEP, NONE, SET_ASIDE
@@ -61,13 +62,6 @@ def _found() -> Iterator[None]:
         yield
     except browse.NotFound as exc:
         raise HTTPException(404) from exc
-
-
-def _reachable(root: str) -> bool:
-    try:
-        return Path(root).is_dir()
-    except OSError:
-        return False
 
 
 def photo_json(card: PhotoCard) -> Json:
@@ -120,7 +114,7 @@ def router(ctx: ServerContext) -> APIRouter:
                 {
                     **asdict(row),
                     "name": Path(row.root).name or row.root,  # a whole drive has no name
-                    "reachable": _reachable(row.root),
+                    "reachable": reachable(Path(row.root)),
                 }
                 for row in browse.libraries(catalog.conn)
             ]

@@ -14,13 +14,15 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
+from culler.analyze.runner import LibraryUnreachable
 from culler.safety.plan import PlanError
 
 log = logging.getLogger(__name__)
 
-JobKind = Literal["update", "move", "put_back", "empty"]
+JobKind = Literal["update", "move", "put_back", "empty", "recover"]
 JobState = Literal["running", "stopping", "done", "stopped", "failed"]
-REMOVALS: Final = frozenset({"move", "put_back", "empty"})
+REMOVALS: Final = frozenset({"move", "put_back", "empty", "recover"})
+RECOVER: Final = "recover"  # the step of an update that moves photos, as a removal does
 
 BUSY: Final = "Culler is busy with something else. Wait for it to finish, then try again."
 UPDATE_FAILED: Final = "Culler couldn't finish this. Try again."
@@ -33,7 +35,7 @@ REMOVAL_FAILED: Final = (
 class JobStatus:
     id: int  # unique within one run of Culler
     kind: JobKind
-    library_id: int
+    library_id: int | None  # None: every library that needs it (`recover`)
     state: JobState
     step: str | None
     done: int
@@ -76,7 +78,7 @@ class JobRunner:
     def start(
         self,
         kind: JobKind,
-        library_id: int,
+        library_id: int | None,
         work: Callable[[JobControl], dict[str, object]],
         *,
         stoppable: bool,
@@ -192,7 +194,10 @@ class JobRunner:
         return self._status is not None and self._status.state in ("running", "stopping")
 
     def _removing(self) -> bool:
-        return self._running() and self._status is not None and self._status.kind in REMOVALS
+        status = self._status
+        return self._running() and (
+            status is not None and (status.kind in REMOVALS or status.step == RECOVER)
+        )
 
     def _ask_to_stop(self) -> bool:
         if self._status is None or self._control is None:
@@ -220,7 +225,7 @@ class JobRunner:
         error: str | None = None
         try:
             result = work(control)
-        except PlanError as exc:  # a refusal, in plain words
+        except (PlanError, LibraryUnreachable) as exc:  # a refusal, in plain words
             error = str(exc)
         except BaseException as exc:  # whatever it was, the job must not look running for ever
             log.error("The %s job failed", kind, exc_info=exc)

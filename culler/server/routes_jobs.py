@@ -1,24 +1,29 @@
-"""Update a library in the background, and watch or stop the running job."""
+"""Update a library in the background, finish moves that were cut short, and watch or stop the
+running job."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import asdict
-from typing import Annotated, Final
+from pathlib import Path
+from typing import Final
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, HTTPException
 
-from culler.analyze.runner import AnalyzeReport, analyze_library
+from culler.analyze.runner import AnalyzeReport, analyze_library, check_reachable
 from culler.catalog.db import Catalog
 from culler.group.stacks import GroupReport, group_library
+from culler.safety.move import recover_interrupted
 from culler.scan.scanner import ScanReport, scan_library
 from culler.server.context import ServerContext
 from culler.server.errors import ApiError
-from culler.server.jobs import JobControl, JobStatus
+from culler.server.jobs import RECOVER, JobControl, JobStatus
+from culler.server.routes_read import Id
+
+log = logging.getLogger(__name__)
 
 CANT_STOP: Final = "This can't be stopped partway. It will finish soon."
-
-Id = Annotated[int, Path(ge=1, le=2**63 - 1)]  # what SQLite can hold
 
 
 def _counts(report: ScanReport | AnalyzeReport | GroupReport) -> dict[str, object]:
@@ -36,14 +41,65 @@ def _drop_plans(catalog: Catalog, library_id: int) -> None:
         )
 
 
+def _interrupted(catalog: Catalog) -> list[int]:
+    """The libraries with a batch whose move, or way back, was cut short."""
+    rows = catalog.conn.execute(
+        "SELECT DISTINCT library_id FROM batches WHERE state = 'moving' ORDER BY library_id"
+    )
+    return [int(r[0]) for r in rows]
+
+
+def recover_work(
+    catalog: Catalog, library_ids: list[int]
+) -> Callable[[JobControl], dict[str, object]]:
+    """Finish or undo what was cut short in these libraries. A library that can't be reached
+    waits, and its notice says so."""
+
+    def work(control: JobControl) -> dict[str, object]:
+        unsettled: list[int] = []
+        failed: Exception | None = None
+        for library_id in library_ids:
+            try:
+                unsettled += recover_interrupted(catalog, library_id)
+            except Exception as exc:  # the other libraries still get their turn
+                log.error("Recovering library %s failed", library_id, exc_info=exc)
+                failed = exc
+        if failed is not None:
+            raise failed
+        return {"unsettled": unsettled}
+
+    return work
+
+
+def start_recovery(ctx: ServerContext) -> None:
+    """Called once when Culler starts: a job in the background, if a move was cut short. Until
+    it is finished or undone, its photos can be missing from every list. Never raises, because
+    Culler must start whatever state a library is in."""
+    try:
+        library_ids = _interrupted(ctx.catalog)
+        if library_ids:
+            ctx.jobs.start("recover", None, recover_work(ctx.catalog, library_ids), stoppable=False)
+    except Exception as exc:
+        log.error("Can't finish the moves that were cut short", exc_info=exc)
+
+
 def update_work(catalog: Catalog, library_id: int) -> Callable[[JobControl], dict[str, object]]:
     """Scan, analyse and group a library. A step that stopping left out is None in the
     result; what was saved before that stays saved, and the next update goes on from there.
-    Removal plans go first, however the update ends."""
+    Removal plans go first, however the update ends. Then moves that were cut short are
+    finished or undone, or the scan would miss those photos. Fails with LibraryUnreachable
+    if the library's drive isn't there, or goes away meanwhile."""
 
     def work(control: JobControl) -> dict[str, object]:
         result: dict[str, object] = {"scan": None, "analyse": None, "group": None}
         _drop_plans(catalog, library_id)
+        if library_id in _interrupted(catalog):
+            control.step(RECOVER)
+            recover_interrupted(catalog, library_id)
+            if control.stop.is_set():
+                return result
+        row = catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,))
+        check_reachable(Path(str(row.fetchone()[0])))
         control.step("scan")
         result["scan"] = _counts(scan_library(catalog, library_id))
         if control.stop.is_set():

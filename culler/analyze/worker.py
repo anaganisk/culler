@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,7 +12,6 @@ from PIL import Image
 from culler.analyze.cache import cache_rel, write_jpeg
 from culler.analyze.decode import (
     THUMB_EDGE,
-    DecodeError,
     DecoderMissing,
     UnsupportedFormat,
     decode,
@@ -48,6 +48,43 @@ class Result:
     thumb: str | None = None
     error: str | None = None
     decoder_missing: bool = False
+    unread: bool = False  # the disk refused: nothing is known about the picture itself
+
+
+_CHUNK = 1024 * 1024
+
+
+def _read_error(path: Path, *, whole: bool = True) -> OSError | None:
+    """Why the disk won't give this file (or only its first 1 MB), or None if it does."""
+    try:
+        with path.open("rb") as fh:
+            while fh.read(_CHUNK) and whole:
+                pass
+    except OSError as exc:
+        return exc
+    return None
+
+
+def _refusal(path: Path, exc: Exception) -> OSError | None:
+    """The disk's own error if that is why this photo couldn't be opened, else None: then the
+    picture is damaged, or of a kind Culler can't read.
+
+    The exception alone doesn't tell. Pillow raises OSError for damaged pictures too: without
+    an error number, but a wrong position inside the file gives EINVAL. LibRaw says
+    "Input/output error" for both. So when in doubt the file is read once from start to end.
+    A damaged picture isn't queued again, so that happens once for each."""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, OSError) and cause.errno not in (None, errno.EINVAL):
+            return cause
+        cause = cause.__cause__
+    # A RAW of an unknown kind is recognised by its start, and there can be thousands.
+    return _read_error(path, whole=not isinstance(exc, UnsupportedFormat))
+
+
+def _unread(task: Task, quick: bytes | None, exc: OSError) -> Result:
+    error = f"Couldn't read the file: {exc.strerror or exc}"
+    return Result(task.file_id, quick, error=error, unread=True)
 
 
 def run(task: Task) -> Result:
@@ -55,19 +92,26 @@ def run(task: Task) -> Result:
     try:
         qh = quick_hash(path)
     except OSError as exc:
-        return Result(task.file_id, None, error=f"Couldn't read the file: {exc.strerror or exc}")
+        return _unread(task, None, exc)
     if not task.analyse:
         return Result(task.file_id, qh)
     try:
         d = decode(path, task.role)
     except DecoderMissing as exc:
         return Result(task.file_id, qh, error=str(exc), decoder_missing=True)
-    except UnsupportedFormat as exc:  # already a whole sentence
-        return Result(task.file_id, qh, analysed=True, error=str(exc))
-    except DecodeError as exc:
-        return Result(task.file_id, qh, analysed=True, error=f"Couldn't open the photo: {exc}")
     except Exception as exc:  # one bad photo must never stop the run
-        return Result(task.file_id, qh, analysed=True, error=f"Couldn't open the photo: {exc}")
+        refused = _refusal(path, exc)
+        if refused is not None:
+            return _unread(task, qh, refused)
+        whole_sentence = isinstance(exc, UnsupportedFormat)
+        error = str(exc) if whole_sentence else f"Couldn't open the photo: {exc}"
+        return Result(task.file_id, qh, analysed=True, error=error)
+    if d.source != "image":
+        # Reading a RAW's header never fails, it only finds nothing. If the drive went away
+        # just then, the capture time would be missing for good.
+        refused = _read_error(path, whole=False)
+        if refused is not None:
+            return _unread(task, qh, refused)
     if min(d.image.size) < 16:
         return Result(task.file_id, qh, analysed=True, error="The photo is too small to judge")
     try:

@@ -6,6 +6,7 @@ import asyncio
 import errno
 import functools
 import logging
+import os
 import secrets
 import signal
 import socket
@@ -27,6 +28,7 @@ from culler.server import errors
 from culler.server.app import create_app
 from culler.server.context import ServerContext
 from culler.server.jobs import JobRunner
+from culler.server.routes_jobs import start_recovery
 from culler.server.work import Work
 
 DEFAULT_PORT: Final = 4680
@@ -96,16 +98,21 @@ def quiet(record: logging.LogRecord) -> bool:
 
 
 class _Signals:
-    """Ctrl+C and SIGTERM for as long as `serve` runs. While Culler starts, either one is a
-    KeyboardInterrupt. Uvicorn handles them while it runs, then raises them again for us.
-    From then on they do nothing: Culler is quitting already, and must close in order."""
+    """Ctrl+C, SIGTERM and a closed terminal (SIGHUP) for as long as `serve` runs. While Culler
+    starts, each is a KeyboardInterrupt. Once there is a server, they ask it to stop: uvicorn
+    handles the first two itself while it runs, then raises them again for us, and never sees
+    SIGHUP. After that they do nothing: Culler is quitting already, and must close in order."""
 
     def __init__(self) -> None:
         self.ignored = False
+        self.server: uvicorn.Server | None = None
 
     def _handle(self, number: int, frame: FrameType | None) -> None:
-        if not self.ignored:
+        if self.ignored:
+            return
+        if self.server is None:
             raise KeyboardInterrupt
+        self.server.should_exit = True
 
     @contextmanager
     def handled(self) -> Iterator[None]:
@@ -115,6 +122,8 @@ class _Signals:
         signals = [signal.SIGINT, signal.SIGTERM]
         if sys.platform == "win32":
             signals.append(signal.SIGBREAK)
+        elif signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # `nohup culler` goes on
+            signals.append(signal.SIGHUP)
         before = {sig: signal.signal(sig, self._handle) for sig in signals}
         try:
             yield
@@ -136,7 +145,8 @@ class _Server(uvicorn.Server):
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets=sockets)
-        self._on_started()
+        if not self.should_exit:
+            self._on_started()
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         self._on_stopping()  # before uvicorn waits for the open requests
@@ -144,9 +154,9 @@ class _Server(uvicorn.Server):
 
 
 def serve(port: int | None, *, open_browser: bool) -> int:
-    """Run Culler until Ctrl+C and return the exit code. Raises OSError with a plain message
-    if the port or the catalog can't be used. The caller holds the data-folder lock and
-    releases it after this returns."""
+    """Run Culler until Ctrl+C, or until its terminal closes, and return the exit code. Raises
+    OSError with a plain message if the port or the catalog can't be used. The caller holds the
+    data-folder lock and releases it after this returns."""
     signals = _Signals()
     work = Work()
     jobs = JobRunner()
@@ -169,12 +179,31 @@ def serve(port: int | None, *, open_browser: bool) -> int:
                 work.finish(say_once)
     except KeyboardInterrupt:  # Ctrl+C while starting
         pass
+    finally:
+        _let_go_of_the_terminal()
     return 0
 
 
+def _say(text: str) -> None:
+    with suppress(OSError, ValueError):  # the terminal may be gone; Culler goes on
+        print(text, flush=True)
+
+
 def _say_finishing() -> None:
-    with suppress(OSError, ValueError):  # the terminal may be gone; the wait goes on
-        print("Culler is finishing up. It will close in a moment.", flush=True)
+    _say("Culler is finishing up. It will close in a moment.")
+
+
+def _let_go_of_the_terminal() -> None:
+    """Drop what can't be printed because the terminal is gone. Python would try once more at
+    the very end, and turn the exit code into 120."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            with suppress(OSError, ValueError), Path(os.devnull).open("wb") as nowhere:
+                os.dup2(nowhere.fileno(), stream.fileno())
+        except AttributeError:  # no terminal from the start
+            pass
 
 
 def _run(
@@ -194,8 +223,7 @@ def _run(
     url = f"http://{HOST}:{ctx.port}"
 
     def started() -> None:
-        signals.ignored = True  # uvicorn has them now, and gives them back when it stops
-        print(f"Culler is running at {url}. Press Ctrl+C to quit.", flush=True)
+        _say(f"Culler is running at {url}. Press Ctrl+C to quit.")
         if open_browser:  # on its own thread: some browsers block until they close
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
 
@@ -210,7 +238,10 @@ def _run(
         log_level="warning",
     )
     logging.getLogger("uvicorn.error").addFilter(quiet)  # adding it again does nothing
+    server = _Server(config, started, ctx.previews.close)
+    signals.server = server  # first: a job must never start half, with a KeyboardInterrupt
+    start_recovery(ctx)  # before any request, so nothing else is running yet
     try:
-        _Server(config, started, ctx.previews.close).run(sockets=[sock])
+        server.run(sockets=[sock])
     finally:
         ctx.previews.close()  # however it ended

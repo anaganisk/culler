@@ -16,6 +16,9 @@ import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
+
+import pytest
 
 from culler import instance
 from culler.safety.checks import HOLDING_DIR
@@ -67,6 +70,17 @@ def _files(root: Path) -> Files:
     }
 
 
+def _empties(path: str) -> bool:
+    """Whether the server would take this for the empty route, however it is written."""
+    return "empty" in unquote(urlsplit(path).path).casefold().split("/")
+
+
+@pytest.mark.parametrize("end", ["empty", "empty/", "empty?x=1", "empty#x", "%65mpty", "empty/?"])
+def test_the_guard_for_the_trash(end: str) -> None:
+    assert _empties(f"/api/batches/1/{end}")
+    assert not _empties("/api/batches/1/put-back?then=/empty")
+
+
 class Page:
     """Talks to a running Culler as its page does, with the token from `/`."""
 
@@ -77,7 +91,7 @@ class Page:
     def ask(
         self, method: str, path: str, body: object = None, *, token: bool = True
     ) -> tuple[int, Any]:
-        assert not path.endswith("/empty"), "this process would use the real Trash"
+        assert not _empties(path), "this process would use the real Trash"
         headers = {"Content-Type": "application/json"}
         if token:
             headers[TOKEN_HEADER] = self.token

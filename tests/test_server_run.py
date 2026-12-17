@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import builtins
 import http.client
+import json
 import logging
 import os
 import queue
 import re
+import select
 import signal
 import socket
 import sqlite3
@@ -16,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
@@ -28,11 +30,19 @@ from culler import instance
 from culler.catalog.db import Catalog, CatalogTooNewError
 from culler.cli import main
 from culler.paths import catalog_path
+from culler.safety import move
+from culler.safety.checks import HOLDING_DIR
+from culler.safety.plan import make_plan
 from culler.scan.scanner import add_library, scan_library
-from culler.server import errors, run
+from culler.server import errors, routes_jobs, run
 from culler.server.context import ServerContext
+from culler.server.jobs import JobControl
 from culler.server.run import bind, serve
-from tests.fixtures.images import encode_jpeg, scene
+from tests.fixtures import assert_in_temp
+from tests.fixtures.images import encode_jpeg, fake_raw, scene
+
+if sys.platform != "win32":
+    import pty
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -369,9 +379,11 @@ raise SystemExit(main(["--no-browser", "--port", sys.argv[1]]))
 
 
 @contextmanager
-def _running(home: Path, port: int, script: str | None = None) -> Iterator[subprocess.Popen[str]]:
+def _running(
+    home: Path, port: int, script: str | None = None, *more: str
+) -> Iterator[subprocess.Popen[str]]:
     """A real `culler`, once it says it is running. Always stopped at the end."""
-    command = [sys.executable, "-c", script, str(port)] if script else None
+    command = [sys.executable, "-c", script, str(port), *more] if script else None
     proc = subprocess.Popen(
         command or _culler("--port", str(port)),
         cwd=REPO,
@@ -681,3 +693,350 @@ def test_quitting_during_many_writes_never_crashes(tmp_path: Path) -> None:
     count = 16
     with ThreadPoolExecutor(8) as pool:
         assert list(pool.map(quit_once, range(count))) == [(0, "last", "")] * count
+
+
+# --- A move cut short, or a closed terminal ------------------------------------------------
+
+# `culler` that says which file it has just moved, then waits for "go on" in its data folder.
+# `sys.argv[2]` is the file it waits after. It also says when Culler tells of a recovery.
+WITH_A_SLOW_MOVE = """
+import os, signal, sys, time
+from culler.cli import main
+from culler.paths import data_dir
+from culler.safety import move
+
+if "nohup" in sys.argv:
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+if "terminal" in sys.argv:  # one of our own: closing it sends SIGHUP, and printing fails
+    import fcntl, termios
+    tty = os.open(os.environ["TEST_TTY"], os.O_RDWR)
+    fcntl.ioctl(tty, termios.TIOCSCTTY, 0)
+    sys.stdout.flush()
+    for fd in (0, 1, 2):
+        os.dup2(tty, fd)
+    os.close(tty)
+
+real, count = move.move_no_clobber, 0
+
+def rename(src, dst):
+    global count
+    real(src, dst)
+    count += 1
+    if count == int(sys.argv[2]):
+        (data_dir() / "moved").touch()
+        end = time.monotonic() + 60
+        while not (data_dir() / "go on").exists() and time.monotonic() < end:
+            time.sleep(0.01)
+
+move.move_no_clobber = rename
+raise SystemExit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
+
+
+class Removal:
+    """Four RAW+JPEG photos, and a plan for three of them that a real `culler` will confirm."""
+
+    def __init__(self, home: Path, root: Path) -> None:
+        assert_in_temp(home)
+        assert_in_temp(root)
+        self.home, self.root = home, root
+        (root / "trip").mkdir(parents=True)
+        for n in range(4):
+            (root / "trip" / f"{n}.jpg").write_bytes(encode_jpeg(scene(n + 1, 160, 128)))
+            (root / "trip" / f"{n}.cr3").write_bytes(fake_raw("cr3", seed=n))
+        with closing(Catalog(catalog_path())) as catalog:
+            self.library = add_library(catalog, root)
+            scan_library(catalog, self.library)
+            self.photos = [int(r[0]) for r in catalog.conn.execute("SELECT id FROM photos")]
+            self.plan = make_plan(catalog, self.library, sorted(self.photos)[:3]).id
+        self.before = self.files()
+
+    def files(self) -> dict[str, tuple[int, int, bytes]]:
+        """Every file, wherever it is now, by its original path."""
+        out: dict[str, tuple[int, int, bytes]] = {}
+        for p in self.root.rglob("*"):
+            if p.is_file():
+                parts = p.relative_to(self.root).parts
+                rel = "/".join(parts[2:] if parts[0] == HOLDING_DIR else parts)
+                assert rel not in out, f"{rel} is in two places"
+                out[rel] = (p.stat().st_size, p.stat().st_mtime_ns, p.read_bytes())
+        return out
+
+    def in_holding(self) -> int:
+        return sum(p.is_file() for p in (self.root / HOLDING_DIR).rglob("*"))
+
+    def confirm(self, port: int) -> None:
+        """Confirm the plan, and wait until the move has got as far as it goes for now."""
+        token = _token(port)
+        _api(port, f"/api/plans/{self.plan}/confirm", {"typed_count": 3}, token)
+        self.until((self.home / "moved").exists, "the move to get going")
+
+    def until(self, done: Callable[[], object], what: str) -> None:
+        deadline = time.monotonic() + 60
+        while not done():
+            assert time.monotonic() < deadline, f"gave up waiting for {what}"
+            time.sleep(0.01)
+
+    def whole(self, port: int) -> set[int]:
+        """Every photo is in one list, with all its files in one place. Returns those held."""
+        assert self.files() == self.before
+        here = f"/api/libraries/{self.library}"
+        listed = [p["id"] for p in _api(port, f"{here}/photos")["photos"]]
+        held: list[int] = []
+        for batch in _api(port, f"{here}/holding")["batches"]:
+            assert batch["state"] == "held"
+            held += [p["id"] for p in _api(port, f"/api/batches/{batch['id']}/photos")["photos"]]
+        assert sorted(listed + held) == sorted(self.photos)
+        for photo in self.photos:
+            for file in _api(port, f"/api/photos/{photo}")["files"]:
+                assert self.root.joinpath(file["rel_path"]).exists() is (photo in listed)
+        assert self.in_holding() == 2 * len(held)
+        return set(held)
+
+
+def _api(port: int, path: str, body: object = None, token: str = "") -> Any:
+    assert "empty" not in path, "this process would use the real Trash"
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
+        if body is None:
+            conn.request("GET", path)
+        else:
+            headers = {"X-Culler-Token": token, "Content-Type": "application/json"}
+            conn.request("POST", path, json.dumps(body), headers)
+        answer = conn.getresponse()
+        data = json.loads(answer.read())
+        assert answer.status < 300, data
+        return data
+
+
+def _recovered(port: int) -> Any:
+    """The job Culler started by itself, once it has ended."""
+    deadline = time.monotonic() + 60
+    while (job := _api(port, "/api/job")["job"])["state"] == "running":
+        assert time.monotonic() < deadline, "the recovery never ended"
+        time.sleep(0.01)
+    assert (job["kind"], job["stoppable"], job["library_id"]) == ("recover", False, None)
+    return job
+
+
+@pytest.fixture
+def removal(home: Path, tmp_path: Path) -> Removal:
+    return Removal(home, tmp_path / "My Phötos")
+
+
+@pytest.mark.parametrize("files", [1, 2, 3, 6])
+def test_a_killed_move_is_made_whole_at_the_next_start(removal: Removal, files: int) -> None:
+    """Killed in the first photo, between two photos, in the second, and after the last."""
+    port = _free_port()
+    with _running(removal.home, port, WITH_A_SLOW_MOVE, str(files)) as proc:
+        removal.confirm(port)
+        proc.kill()  # SIGKILL: nothing of it runs any more
+        proc.wait(timeout=30)
+    assert removal.in_holding() == files
+    port = _free_port()
+    with _running(removal.home, port):  # and no browser opens
+        job = _recovered(port)
+        assert (job["state"], job["result"]) == ("done", {"unsettled": []})
+        assert len(removal.whole(port)) == files // 2
+        assert _api(port, f"/api/libraries/{removal.library}/notices")["notices"] == []
+
+
+def test_a_start_with_nothing_to_recover_has_no_job(removal: Removal) -> None:
+    port = _free_port()
+    with _running(removal.home, port):
+        assert _api(port, "/api/job") == {"job": None}
+
+
+def _cut_short(removal: Removal, files: int) -> None:
+    """As `test_a_killed_move...`, in this process."""
+
+    class Killed(BaseException):
+        pass
+
+    real, count = move.move_no_clobber, 0
+
+    def rename(src: Path, dst: Path) -> None:
+        nonlocal count
+        real(src, dst)
+        count += 1
+        if count == files:
+            raise Killed
+
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        closing(Catalog(catalog_path())) as catalog,
+        pytest.raises(Killed),
+    ):
+        patch.setattr(move, "move_no_clobber", rename)
+        move.confirm_and_move(catalog, removal.plan, 3)
+
+
+def test_a_move_that_cannot_be_settled_is_shown(removal: Removal) -> None:
+    _cut_short(removal, 1)
+    for path in (*removal.root.rglob("0.jpg"), *removal.root.rglob("0.cr3")):
+        path.unlink()  # by hand: now nobody can tell what to do
+    port = _free_port()
+    with _running(removal.home, port):
+        job = _recovered(port)
+        assert (job["state"], job["result"]) == ("done", {"unsettled": removal.photos[:1]})
+        [notice] = _api(port, f"/api/libraries/{removal.library}/notices")["notices"]
+        assert (notice["kind"], notice["photo_ids"]) == ("waiting", removal.photos[:1])
+
+
+def test_recovery_waits_for_an_unplugged_drive(removal: Removal) -> None:
+    _cut_short(removal, 3)
+    away = removal.root.with_name("unplugged")
+    removal.root.rename(away)
+    port = _free_port()
+    with _running(removal.home, port):
+        assert _recovered(port)["state"] == "done"
+        [notice] = _api(port, f"/api/libraries/{removal.library}/notices")["notices"]
+        assert notice["kind"] == "waiting"
+    away.rename(removal.root)
+    port = _free_port()
+    with _running(removal.home, port):
+        assert _recovered(port)["result"] == {"unsettled": []}
+        assert len(removal.whole(port)) == 1
+
+
+@pytest.mark.parametrize("fails", ["recover_interrupted", "_interrupted"])
+def test_culler_starts_even_if_recovery_fails(
+    removal: Removal, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: str
+) -> None:
+    _cut_short(removal, 1)
+
+    def broken(*args: object) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(routes_jobs, fails, broken)
+    port = _free_port()
+    answers: list[object] = []
+
+    def ask_and_quit(url: str) -> bool:
+        try:
+            answers.append(_get(port)[0])
+        finally:
+            signal.raise_signal(signal.SIGINT)
+        return True
+
+    monkeypatch.setattr("webbrowser.open", ask_and_quit)
+    assert serve(port, open_browser=True) == 0
+    assert answers == [200]
+    assert "disk I/O error" in caplog.text
+
+
+def test_one_library_that_fails_does_not_keep_the_others_waiting(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried: list[int] = []
+
+    def recover(catalog: Catalog, library_id: int) -> list[int]:
+        tried.append(library_id)
+        if library_id == 1:
+            raise OSError("broken")
+        return []
+
+    monkeypatch.setattr(routes_jobs, "recover_interrupted", recover)
+    with closing(Catalog(catalog_path())) as catalog:
+        control = JobControl(lambda **changes: None)
+        with pytest.raises(OSError, match="broken"):
+            routes_jobs.recover_work(catalog, [1, 2])(control)
+    assert tried == [1, 2]
+
+
+if sys.platform != "win32":
+
+    @pytest.mark.parametrize("again", [False, True], ids=["once", "and again"])
+    def test_closing_the_terminal_lets_a_move_finish(removal: Removal, again: bool) -> None:
+        port = _free_port()
+        with _running(removal.home, port, WITH_A_SLOW_MOVE, "3") as proc:
+            assert proc.stdout is not None
+            removal.confirm(port)
+            proc.send_signal(signal.SIGHUP)
+            assert FINISHING in proc.stdout.readline()  # it waits for the move
+            if again:
+                for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGHUP):
+                    proc.send_signal(sig)
+                    time.sleep(0.2)
+            with pytest.raises(instance.AlreadyRunning):
+                instance.acquire(removal.home)
+            (removal.home / "go on").touch()
+            assert proc.wait(timeout=30) == 0
+            assert proc.stdout.read() == ""  # no traceback
+        _all_moved(removal)
+
+    def _all_moved(removal: Removal) -> None:
+        instance.release(instance.acquire(removal.home))  # the lock is free
+        assert not catalog_path().with_name("catalog.sqlite-wal").exists()  # closed properly
+        with closing(Catalog(catalog_path())) as catalog:
+            [state] = [r[0] for r in catalog.conn.execute("SELECT state FROM batches")]
+            held = "SELECT count(*) FROM photos WHERE held_batch_id IS NOT NULL"
+            assert (state, catalog.conn.execute(held).fetchone()[0]) == ("held", 3)
+        assert (removal.in_holding(), removal.files()) == (6, removal.before)
+
+    def test_a_terminal_that_is_really_gone(removal: Removal) -> None:
+        """The system sends SIGHUP, and from then on nothing can be printed."""
+        screen, tty = pty.openpty()
+        port = _free_port()
+        env = {**_env(removal.home), "TEST_TTY": os.ttyname(tty)}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", WITH_A_SLOW_MOVE, str(port), "3", "terminal"],
+            cwd=REPO,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            shown = b""
+            while b"Press Ctrl+C to quit." not in shown:
+                assert select.select([screen], [], [], 30)[0], f"culler never started: {shown!r}"
+                shown += os.read(screen, 1000)
+            os.close(tty)
+            removal.confirm(port)
+            os.close(screen)
+            screen = -1
+            time.sleep(2)  # long enough for the line that says it is finishing
+            assert proc.poll() is None
+            (removal.home / "go on").touch()
+            assert proc.wait(timeout=30) == 0
+        finally:
+            with suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+            if screen >= 0:
+                os.close(screen)
+        _all_moved(removal)
+
+    def test_with_nohup_closing_the_terminal_changes_nothing(removal: Removal) -> None:
+        port = _free_port()
+        with _running(removal.home, port, WITH_A_SLOW_MOVE, "3", "nohup") as proc:
+            removal.confirm(port)
+            for _ in range(3):
+                proc.send_signal(signal.SIGHUP)
+                time.sleep(0.3)
+            assert proc.poll() is None
+            (removal.home / "go on").touch()
+            removal.until(
+                lambda: _api(port, "/api/job")["job"]["state"] == "done", "the move to finish"
+            )
+            assert len(removal.whole(port)) == 3
+            proc.send_signal(signal.SIGHUP)
+            time.sleep(0.3)
+            assert _get(port)[0] == 200
+            proc.send_signal(signal.SIGTERM)  # this one still works
+            assert proc.wait(timeout=30) == 0
+
+    def test_sighup_while_starting_is_quiet(
+        home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def closed(*args: object) -> None:
+            signal.raise_signal(signal.SIGHUP)
+
+        before = signal.getsignal(signal.SIGHUP)
+        monkeypatch.setattr(run, "create_app", closed)
+        assert serve(_free_port(), open_browser=False) == 0
+        assert signal.getsignal(signal.SIGHUP) == before
+        assert capsys.readouterr() == ("", "")
+        assert not instance.is_held(home)

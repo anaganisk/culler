@@ -185,6 +185,43 @@ def test_upgrade_from_v4_keeps_marks_and_the_holding_area(tmp_path: Path) -> Non
     cat.close()
 
 
+def test_upgrade_to_v5_queues_files_that_could_not_be_read(tmp_path: Path) -> None:
+    """An unplugged drive marked them as unreadable for good. Damaged pictures stay as they are."""
+    errors = {
+        "gone.jpg": "Couldn't read the file: No such file or directory",
+        "refused.jpg": "Couldn't open the photo: [Errno 5] Input/output error",
+        "windows.jpg": "Couldn't open the photo: [WinError 21] The device is not ready: 'E:'",
+        "libraw.dng": "Couldn't open the photo: Input/output error",
+        "cut.jpg": "Couldn't open the photo: image file is truncated (3 bytes not processed)",
+        "other.cr3": "Culler can't read this kind of RAW file yet",
+        "fine.jpg": None,
+    }
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:4]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (id, root, added_at) VALUES (1, '/x', 1.0)")
+    for number, (name, error) in enumerate(errors.items(), 1):
+        raw.execute(
+            "INSERT INTO files (id, library_id, rel_path, role, size, mtime_ns, needs_analysis) "
+            "VALUES (?, 1, ?, 'jpeg', 5, 6, 0)",
+            (number, name),
+        )
+        raw.execute(
+            "INSERT INTO analysis (file_id, error, analyzed_at) VALUES (?, ?, 1.0)",
+            (number, error),
+        )
+    raw.execute("PRAGMA user_version = 4")
+    raw.commit()
+    raw.close()
+    cat = Catalog(path)
+    queued = cat.conn.execute("SELECT rel_path FROM files WHERE needs_analysis = 1 ORDER BY id")
+    assert [r[0] for r in queued] == ["gone.jpg", "refused.jpg", "windows.jpg", "libraw.dng"]
+    kept = cat.conn.execute("SELECT error FROM analysis ORDER BY file_id")
+    assert [r[0] for r in kept] == list(errors.values())
+    cat.close()
+
+
 def test_the_files_of_a_held_photo_are_found_by_index(catalog: Catalog) -> None:
     """Notices, Put them back and Empty ask for one photo at a time."""
     plan = catalog.conn.execute(
