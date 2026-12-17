@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from culler.catalog import preferences
 from culler.catalog.db import Catalog, CatalogTooNewError
 from culler.catalog.migrations import LATEST, MIGRATIONS
 
@@ -45,10 +47,10 @@ def test_newer_catalog_is_left_alone(tmp_path: Path) -> None:
 
 
 def test_one_connection_per_thread(catalog: Catalog) -> None:
-    ids: list[int] = []
+    opened: list[sqlite3.Connection] = []  # kept, so that no id is used twice
 
     def grab() -> None:
-        ids.append(id(catalog.conn))
+        opened.append(catalog.conn)
         assert catalog.conn is catalog.conn
 
     threads = [threading.Thread(target=grab) for _ in range(4)]
@@ -56,7 +58,7 @@ def test_one_connection_per_thread(catalog: Catalog) -> None:
         t.start()
     for t in threads:
         t.join()
-    assert len(set(ids)) == 4
+    assert len({id(conn) for conn in opened}) == 4
 
 
 def test_concurrent_writers_serialise(catalog: Catalog) -> None:
@@ -102,7 +104,7 @@ def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) 
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 4
+    assert cat.version == LATEST == 5
     row = cat.conn.execute(
         "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
     ).fetchone()
@@ -122,12 +124,12 @@ def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == 4
+    assert cat.version == 5
     assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
     cat.close()
 
 
-def test_v3_catalog_upgrades_to_v4_and_keeps_data(tmp_path: Path) -> None:
+def test_upgrade_from_v3_keeps_data(tmp_path: Path) -> None:
     path = tmp_path / "c.sqlite"
     raw = sqlite3.connect(path)
     for script in MIGRATIONS[:3]:
@@ -138,9 +140,194 @@ def test_v3_catalog_upgrades_to_v4_and_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 4
+    assert cat.version == LATEST == 5
     row = cat.conn.execute("SELECT key, flag, held_batch_id FROM photos").fetchone()
     assert tuple(row) == ("a", 0, None)
     for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
         assert cat.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
     cat.close()
+
+
+def test_upgrade_from_v4_keeps_marks_and_the_holding_area(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:4]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
+    raw.execute(
+        "INSERT INTO batches (id, library_id, folder, created_at, state) "
+        "VALUES (7, 1, 'b', 2.0, 'held')"
+    )
+    raw.executemany(
+        "INSERT INTO photos (id, library_id, folder, key, flag, held_batch_id) "
+        "VALUES (?, 1, '', ?, ?, ?)",
+        [(1, "a", 1, None), (2, "b", 0, None), (3, "c", -1, None), (4, "d", -1, 7)],
+    )
+    raw.execute(
+        "INSERT INTO files (id, library_id, photo_id, rel_path, role, size, mtime_ns) "
+        "VALUES (9, 1, 4, 'd.jpg', 'jpeg', 5, 6)"
+    )
+    raw.execute("INSERT INTO batch_files VALUES (7, 4, 9, 'd.jpg', 5, 6, 1)")
+    raw.execute("PRAGMA user_version = 4")
+    raw.commit()
+    tables = [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+
+    def rows(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
+        return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in tables}
+
+    before = rows(raw)
+    raw.close()
+    cat = Catalog(path)
+    assert cat.version == LATEST == 5
+    assert rows(cat.conn) == before
+    assert [r[0] for r in cat.conn.execute("SELECT flag FROM photos ORDER BY id")] == [1, 0, -1, -1]
+    assert preferences.load(cat) == preferences.Preferences()
+    cat.close()
+
+
+def test_upgrade_to_v5_queues_files_that_could_not_be_read(tmp_path: Path) -> None:
+    """An unplugged drive marked them as unreadable for good. Damaged pictures stay as they are."""
+    errors = {
+        "gone.jpg": "Couldn't read the file: No such file or directory",
+        "refused.jpg": "Couldn't open the photo: [Errno 5] Input/output error",
+        "windows.jpg": "Couldn't open the photo: [WinError 21] The device is not ready: 'E:'",
+        "libraw.dng": "Couldn't open the photo: Input/output error",
+        "cut.jpg": "Couldn't open the photo: image file is truncated (3 bytes not processed)",
+        "other.cr3": "Culler can't read this kind of RAW file yet",
+        "fine.jpg": None,
+    }
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:4]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (id, root, added_at) VALUES (1, '/x', 1.0)")
+    for number, (name, error) in enumerate(errors.items(), 1):
+        raw.execute(
+            "INSERT INTO files (id, library_id, rel_path, role, size, mtime_ns, needs_analysis) "
+            "VALUES (?, 1, ?, 'jpeg', 5, 6, 0)",
+            (number, name),
+        )
+        raw.execute(
+            "INSERT INTO analysis (file_id, error, analyzed_at) VALUES (?, ?, 1.0)",
+            (number, error),
+        )
+    raw.execute("PRAGMA user_version = 4")
+    raw.commit()
+    raw.close()
+    cat = Catalog(path)
+    queued = cat.conn.execute("SELECT rel_path FROM files WHERE needs_analysis = 1 ORDER BY id")
+    assert [r[0] for r in queued] == ["gone.jpg", "refused.jpg", "windows.jpg", "libraw.dng"]
+    kept = cat.conn.execute("SELECT error FROM analysis ORDER BY file_id")
+    assert [r[0] for r in kept] == list(errors.values())
+    cat.close()
+
+
+def test_the_files_of_a_held_photo_are_found_by_index(catalog: Catalog) -> None:
+    """Notices, Put them back and Empty ask for one photo at a time."""
+    plan = catalog.conn.execute(
+        "EXPLAIN QUERY PLAN SELECT file_id FROM batch_files WHERE batch_id = ? AND photo_id = ?",
+        (1, 1),
+    ).fetchone()
+    assert "batch_files_photo (batch_id=? AND photo_id=?)" in plan["detail"]
+
+
+# --- Preferences ----------------------------------------------------------------------------
+
+
+def test_preferences_are_kept(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    cat = Catalog(path)
+    assert preferences.load(cat) == preferences.Preferences(theme="system")
+    preferences.save(cat, preferences.Preferences(theme="light"))
+    preferences.save(cat, preferences.Preferences(theme="dark"))
+    cat.close()
+    cat = Catalog(path)
+    assert preferences.load(cat) == preferences.Preferences(theme="dark")
+    cat.close()
+
+
+@pytest.mark.parametrize("value", ["", "Dark", "sepia"])
+def test_an_unknown_preference_is_the_default(catalog: Catalog, value: str) -> None:
+    """A newer Culler may have saved it."""
+    with catalog.write() as conn:
+        conn.execute("INSERT INTO preferences VALUES ('theme', ?), ('later', 'x')", (value,))
+    assert preferences.load(catalog) == preferences.Preferences()
+    preferences.save(catalog, preferences.Preferences(theme="light"))
+    assert preferences.load(catalog) == preferences.Preferences(theme="light")
+    kept = catalog.conn.execute("SELECT value FROM preferences WHERE key = 'later'").fetchone()
+    assert kept[0] == "x"
+
+
+@pytest.mark.parametrize("stored", ["CAST(x'ff' AS TEXT)", "x'ff'", "5"])
+def test_a_preference_that_isnt_text_is_the_default(catalog: Catalog, stored: str) -> None:
+    with catalog.write() as conn:
+        conn.execute(f"INSERT INTO preferences VALUES ('theme', {stored})")
+    assert preferences.load(catalog) == preferences.Preferences()
+
+
+# --- Connections of threads that have ended -------------------------------------------------
+
+
+def _in_thread(call: Callable[[], object]) -> None:
+    thread = threading.Thread(target=call)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive()
+
+
+def test_connections_stay_few_over_many_short_threads(catalog: Catalog) -> None:
+    opened: list[sqlite3.Connection] = []
+    most = 0
+    for _ in range(50):
+        _in_thread(lambda: opened.append(catalog.conn))
+        most = max(most, len(catalog._all))
+    assert most <= 2  # this thread's, and that of the last one to end
+    for conn in opened[:-1]:  # closed, not just forgotten
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+    assert catalog.conn.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_a_live_threads_connection_is_never_closed(catalog: Catalog) -> None:
+    opened, finish = threading.Event(), threading.Event()
+    answers: list[int] = []
+
+    def live() -> None:
+        conn = catalog.conn
+        opened.set()
+        assert finish.wait(30)
+        assert catalog.conn is conn
+        answers.append(conn.execute("SELECT 1").fetchone()[0])
+
+    thread = threading.Thread(target=live)
+    thread.start()
+    assert opened.wait(30)
+    for _ in range(5):
+        _in_thread(lambda: catalog.conn)
+    finish.set()
+    thread.join(30)
+    assert answers == [1]
+
+
+def test_threads_may_open_at_once_while_others_end(catalog: Catalog) -> None:
+    errors: list[BaseException] = []
+    count = 12
+
+    def use(together: threading.Barrier) -> None:
+        try:
+            together.wait(30)
+            for _ in range(5):
+                assert catalog.conn.execute("SELECT count(*) FROM libraries").fetchone()[0] == 0
+        except BaseException as exc:
+            errors.append(exc)
+
+    for _ in range(10):
+        together = threading.Barrier(count)
+        threads = [threading.Thread(target=use, args=(together,)) for _ in range(count)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+    assert errors == []
+    _in_thread(lambda: catalog.conn)
+    assert len(catalog._all) <= 2

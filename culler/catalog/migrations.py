@@ -131,6 +131,21 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (plan_id, photo_id)
     );
     """,
+    # 5: preferences, and finding the files of one held photo without reading its whole batch.
+    # Files that couldn't be read are queued again: before, an unplugged drive marked them as
+    # unreadable for good. LibRaw says "Input/output error" for damaged files too; looking at
+    # those once more does no harm.
+    """
+    CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE INDEX batch_files_photo ON batch_files(batch_id, photo_id);
+    UPDATE files SET needs_analysis = 1 WHERE id IN (
+        SELECT file_id FROM analysis
+        WHERE error LIKE 'Couldn''t read the file: %'
+           OR error LIKE 'Couldn''t open the photo: [Errno %'
+           OR error LIKE 'Couldn''t open the photo: [WinError %'
+           OR error = 'Couldn''t open the photo: Input/output error'
+    );
+    """,
 )
 
 LATEST = len(MIGRATIONS)

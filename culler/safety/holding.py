@@ -1,9 +1,9 @@
 """The holding area after a move: Put them back, and empty it (SAFETY.md step 3, Undo).
 
-Both act only on a batch's own journal (`batch_files`), never on today's `files` rows: a
-same-named file that turned up at a held photo's old place may have been linked to it by
-a rescan, and it must never be moved or removed for that. Emptying is the only code in
-Culler that destroys photos; it touches nothing but regular files inside
+Both act only on a batch's own journal (`batch_files`), never on today's `files` rows: a held
+photo may have given up its names there to new files at its old place
+(`culler/catalog/names.py`), and those must never be moved or removed. Emptying is the only
+code in Culler that destroys photos; it touches nothing but regular files inside
 `<library>/.culler-holding/<batch>/`.
 
 Lock order: `MOVE_LOCK` first, then short `catalog.write()` transactions. Disk work
@@ -24,6 +24,7 @@ from culler.paths import extended
 from culler.safety.checks import (
     Blocked,
     Reasons,
+    back_by_hand,
     gone_from_holding,
     held_no_access,
     held_path,
@@ -42,6 +43,7 @@ from culler.safety.move import (
     recover_interrupted,
 )
 from culler.safety.plan import PlanError
+from culler.safety.returned import pair, release
 
 UNSETTLED = "Culler couldn't finish an earlier move for it. Nothing of it was changed."
 NOT_IN_BATCH = "It isn't in this batch of the holding area."
@@ -79,6 +81,8 @@ class EmptyResult:
 class _Row:
     file_id: int
     rel_path: str
+    size: int
+    mtime_ns: int
     moved: bool
 
 
@@ -158,9 +162,9 @@ def _held_ids(catalog: Catalog, batch_id: int) -> list[int]:
 
 def _rows(catalog: Catalog, batch_id: int, photo_id: int) -> list[_Row]:
     return [
-        _Row(int(r[0]), str(r[1]), bool(r[2]))
+        _Row(int(r[0]), str(r[1]), int(r[2]), int(r[3]), bool(r[4]))
         for r in catalog.conn.execute(
-            "SELECT file_id, rel_path, moved FROM batch_files "
+            "SELECT file_id, rel_path, size, mtime_ns, moved FROM batch_files "
             "WHERE batch_id = ? AND photo_id = ? ORDER BY rel_path",
             (batch_id, photo_id),
         )
@@ -178,8 +182,13 @@ def put_back(
     `photo_ids=None` means every photo the batch still holds. Per photo, all or nothing:
     if anything sits at one of its original paths, or a check or rename fails, the photo
     stays held (any of its files already returned go back) with a reason. Restored photos
-    leave the holding area; their flags (Keep, Set aside) and journal rows stay. The batch
-    becomes `restored` when it holds no photo.
+    leave the holding area; their flags (Keep, Set aside) and journal rows stay, except that a
+    photo joined with files that are there by then gets the mark R24 gives. The batch becomes
+    `restored` when it holds no photo.
+
+    A photo whose files were all moved back by hand, unchanged, counts as restored and no
+    file is touched (R23). If new files had taken a photo's names in the catalog, it gets
+    them back (R22).
 
     Any exception other than PlanError means the batch needs recovery: it is left
     `moving` for `recover_interrupted`, which the next confirm, put back or empty runs.
@@ -210,16 +219,15 @@ def put_back(
             with catalog.write() as w:
                 w.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (batch_id,))
             for pid in wanted:
-                reason = _put_back_photo(info, _rows(catalog, batch_id, pid))
+                rows = _rows(catalog, batch_id, pid)
+                reason = _put_back_photo(info, rows)
                 if reason is not None:
                     reasons[pid] = reason
                     continue
                 with catalog.write() as w:
-                    w.execute(
-                        "UPDATE photos SET held_batch_id = NULL WHERE id = ? AND held_batch_id = ?",
-                        (pid, batch_id),
-                    )
+                    release(w, batch_id, pid, {r.file_id: r.rel_path for r in rows})
                 restored.append(pid)
+            pair(catalog, info.root, info.library_id, keep_rows=True)
             if was != "moving":
                 _settle(catalog, batch_id, "restored")
 
@@ -254,7 +262,8 @@ def _make_parents(root: Path, rel_path: str) -> bool:
 
 
 def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
-    """Move one held photo's files back, all or nothing. Returns why not, or None.
+    """Move one held photo's files back, all or nothing. Returns why not, or None. If they
+    were all moved back by hand already, unchanged, there is nothing to do.
 
     Raises NeedsRecovery if a rename fails and returning the files already moved back
     fails too.
@@ -268,6 +277,8 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
         if dst is None:
             return f"Couldn't put it back ({_PLACE_UNSAFE})."
         if lexists(extended(dst)):
+            if all(back_by_hand(root, folder, f.rel_path, f.size, f.mtime_ns) for f in rows):
+                return None
             name = r.rel_path.rsplit("/", 1)[-1]
             return f"Something named {name} is already where it was."
     if any(gone_from_holding(root, folder, r.rel_path) for r in rows):
@@ -330,10 +341,10 @@ def empty_batch(
     instead and ignores `trash`. Only files of photos this batch still holds, each a
     regular file safely inside `<root>/.culler-holding/<batch>/`; a photo with any file
     that isn't is refused and none of its files are touched. Emptied photos become
-    missing and leave the holding area. If removing one file of a photo fails, the files
-    already removed stay removed (that can't be undone) and the photo stays held with the
-    rest. The batch becomes `emptied` when it holds no photo; its now-empty folders are
-    then removed (never a tree delete).
+    missing, lose their mark (R25) and leave the holding area. If removing one file of a
+    photo fails, the files already removed stay removed (that can't be undone) and the photo
+    stays held with the rest. The batch becomes `emptied` when it holds no photo; its
+    now-empty folders are then removed (never a tree delete).
 
     Any exception other than PlanError means the batch needs recovery.
     """
@@ -356,7 +367,7 @@ def empty_batch(
                 w.executemany("UPDATE files SET state = 'missing' WHERE id = ?", gone_ids)
                 if reason is None:
                     w.execute(
-                        "UPDATE photos SET status = 'missing', held_batch_id = NULL "
+                        "UPDATE photos SET status = 'missing', flag = 0, held_batch_id = NULL "
                         "WHERE id = ? AND held_batch_id = ?",
                         (pid, batch_id),
                     )

@@ -35,8 +35,16 @@ def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().out.strip() == f"culler {culler.__version__}"
 
 
-def test_cli_no_args() -> None:
+def test_cli_no_args(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int | None, bool]] = []
+
+    def fake_serve(port: int | None, *, open_browser: bool) -> int:
+        calls.append((port, open_browser))
+        return 0
+
+    monkeypatch.setattr("culler.server.run.serve", fake_serve)
     assert main([]) == 0
+    assert calls == [(None, True)]
 
 
 def test_engine_has_no_web_imports() -> None:

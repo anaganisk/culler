@@ -1,22 +1,38 @@
 from __future__ import annotations
 
+import errno
+import os
+import signal
+import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 from PIL import Image
 
+from culler.analyze import runner
 from culler.analyze.cache import cache_dir, write_jpeg
-from culler.analyze.hashing import CHUNK, full_hash, quick_hash
+from culler.analyze.decode import DecodeError, DecoderMissing, decode
+from culler.analyze.hashing import CHUNK, HashStopped, full_hash, quick_hash
 from culler.analyze.metrics import hamming
-from culler.analyze.runner import AnalyzeReport, analyze_library, unsigned64
+from culler.analyze.rawmeta import read_raw_metadata
+from culler.analyze.runner import (
+    AnalyzeReport,
+    analyze_library,
+    confirm_copies,
+    unsigned64,
+)
 from culler.analyze.worker import Task, run
 from culler.catalog.db import Catalog
+from culler.paths import LibraryUnreachable
 from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
+from tests.fixtures.dng import make_dng
 from tests.fixtures.images import encode_jpeg, fake_raw, scene
 from tests.fixtures.library import Manifest, build_library
 
@@ -228,6 +244,120 @@ def test_stop_and_resume(tmp_path: Path) -> None:
     cat.close()
 
 
+class _Midway(threading.Event):
+    """Not set the first time it is asked, then sets `stop`: a stop in the middle of a file."""
+
+    def __init__(self, stop: threading.Event) -> None:
+        super().__init__()
+        self.real = stop
+        self.asked = 0
+
+    def is_set(self) -> bool:
+        self.asked += 1
+        if self.asked > 1:
+            self.real.set()
+        return self.real.is_set()
+
+
+def test_stop_in_the_middle_of_a_full_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    assert_in_temp(root)
+    small, big = encode_jpeg(scene(1)), encode_jpeg(scene(2)) + bytes(8 * 1024 * 1024)
+    for name, data in (("a1", small), ("a2", small), ("b1", big), ("b2", big)):
+        (root / f"{name}.jpg").write_bytes(data)
+    stop = threading.Event()
+    finished = threading.Semaphore(0)
+    midway: list[_Midway] = []
+
+    def watched(path: Path, given: threading.Event | None = None) -> bytes:
+        assert given is stop
+        if path.name.startswith("a"):
+            digest = full_hash(path, given)
+            finished.release()
+            return digest
+        for _ in range(2):  # both small ones are done
+            assert finished.acquire(timeout=30)
+            finished.release()
+        midway.append(_Midway(stop))
+        return full_hash(path, midway[-1])
+
+    with closing(Catalog(tmp_path / "catalog.sqlite")) as cat:
+        lib = add_library(cat, root)
+        scan_library(cat, lib)
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "full_hash", watched)
+            report = analyze_library(cat, lib, workers=0, stop=stop)
+        assert max(m.asked for m in midway) == 2  # really in the middle of one
+        assert (report.stopped, report.full_hashed) == (True, 2)
+        hashes = {k: v["full_hash"] for k, v in file_rows(cat).items()}
+        assert hashes["a1.jpg"] == hashes["a2.jpg"] == full_hash(root / "a1.jpg")
+        assert hashes["b1.jpg"] is hashes["b2.jpg"] is None
+        report = analyze_library(cat, lib, workers=0, stop=threading.Event())
+        assert (report.stopped, report.full_hashed) == (False, 2)
+        assert file_rows(cat)["b2.jpg"]["full_hash"] == full_hash(root / "b2.jpg")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs sparse files")
+def test_stopping_huge_full_hashes_is_quick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "lib"
+    root.mkdir()
+    assert_in_temp(root)
+    for name in ("a.jpg", "b.jpg"):
+        with (root / name).open("wb") as fh:
+            fh.truncate(64 * 1024**3)  # takes no room, but a minute to hash
+    stop = threading.Event()
+
+    def watched(path: Path, given: threading.Event | None = None) -> bytes:
+        threading.Timer(0.2, stop.set).start()
+        return full_hash(path, given)
+
+    monkeypatch.setattr(runner, "full_hash", watched)
+    with closing(Catalog(tmp_path / "catalog.sqlite")) as cat:
+        lib = add_library(cat, root)
+        scan_library(cat, lib)
+        with cat.write() as conn:
+            conn.execute("UPDATE files SET quick_hash = x'01'")
+        start = time.monotonic()
+        assert confirm_copies(cat, lib, stop=stop) == 0
+        assert time.monotonic() - start < 10
+        assert all(row["full_hash"] is None for row in file_rows(cat).values())
+
+
+def test_full_hash_with_stop(tmp_path: Path) -> None:
+    path = tmp_path / "a"
+    path.write_bytes(b"x" * 3_000_000)
+    stop = threading.Event()
+    assert full_hash(path, stop) == full_hash(path)
+    stop.set()
+    with pytest.raises(HashStopped):
+        full_hash(path, stop)
+
+
+if sys.platform != "win32":  # it has no signal masks
+
+    def test_ctrl_c_is_never_left_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+        real = signal.pthread_sigmask
+        before = real(signal.SIG_BLOCK, ())
+        assert signal.SIGINT not in before
+
+        def interrupted(how: int, mask: Any) -> Any:
+            old = real(how, mask)
+            if how == signal.SIG_BLOCK and signal.SIGINT in mask:
+                raise KeyboardInterrupt  # arrives just after the block took hold
+            return old
+
+        monkeypatch.setattr(signal, "pthread_sigmask", interrupted)
+        try:
+            with pytest.raises(KeyboardInterrupt), runner._terminal_signals_blocked():
+                pytest.fail("not reached")
+            assert real(signal.SIG_BLOCK, ()) == before
+        finally:
+            real(signal.SIG_SETMASK, before)
+
+
 def test_process_pool_matches_in_process(tmp_path: Path) -> None:
     _, cat, lib = _fresh(tmp_path)
     analyze_library(cat, lib, workers=2)
@@ -376,3 +506,340 @@ def test_concurrent_cache_writes_of_one_key(tmp_path: Path) -> None:
     with Image.open(folder / "1-abcd.jpg") as img:
         img.load()
         assert img.size[1] == 300
+
+
+# --- The disk refuses, or the picture is damaged -------------------------------------------------
+
+
+def _small(tmp_path: Path, files: dict[str, bytes]) -> tuple[Path, Catalog, int]:
+    """A scanned library of these files."""
+    root = tmp_path / "lib"
+    assert_in_temp(root)
+    root.mkdir()
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    cat = Catalog(tmp_path / "catalog.sqlite")
+    lib = add_library(cat, root)
+    scan_library(cat, lib)
+    return root, cat, lib
+
+
+def _queued(cat: Catalog) -> set[str]:
+    rows = cat.conn.execute(
+        "SELECT rel_path FROM files WHERE needs_analysis = 1 AND role != 'xmp' "
+        "AND state = 'present'"
+    )
+    return {str(r[0]) for r in rows}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX permissions")
+def test_files_without_permission_are_read_once_it_is_back(tmp_path: Path) -> None:
+    """A photo, a RAW on its own, and the RAW half of a pair, which is only hashed."""
+    pair = encode_jpeg(scene(1))
+    files = {
+        "alone.jpg": encode_jpeg(scene(2)),
+        "fine.jpg": encode_jpeg(scene(3)),
+        "pair.jpg": pair,
+        "pair.cr3": fake_raw("cr3", seed=1),
+        "raw.dng": make_dng(seed=2),
+    }
+    root, cat, lib = _small(tmp_path, files)
+    closed = {"alone.jpg", "pair.cr3", "raw.dng"}
+    with closing(cat):
+        for name in closed:
+            (root / name).chmod(0)
+        if os.access(root / "alone.jpg", os.R_OK):
+            pytest.skip("this user may read everything")
+        for _ in range(2):
+            report = analyze_library(cat, lib, workers=0)
+            assert (report.errors, _queued(cat)) == (3, closed)
+            a = analysis(cat)
+            for name in closed:
+                assert a[name]["error"] == "Couldn't read the file: Permission denied"
+        assert a["fine.jpg"]["error"] is None
+        for name in closed:
+            (root / name).chmod(0o644)
+        report = analyze_library(cat, lib, workers=0)
+        assert (report.total, report.hashed, _queued(cat)) == (3, 3, set())
+        a = analysis(cat)
+        assert a["alone.jpg"]["error"] is None and a["alone.jpg"]["thumb"]
+        assert "pair.cr3" not in a  # or the error would show if its JPEG went away
+        (root / "pair.jpg").unlink()
+        scan_library(cat, lib)
+        analyze_library(cat, lib, workers=0)
+        assert analysis(cat)["pair.cr3"]["error"] != "Couldn't read the file: Permission denied"
+
+
+def test_damaged_pictures_are_not_queued_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The disk gives every byte of them. Pillow and LibRaw still say OSError and "Input/output
+    error" for some, and a wrong position in the file even comes with an error number."""
+    good = encode_jpeg(scene(1, 1200, 800))
+    files = {
+        "cut.jpg": good[: len(good) // 2],
+        "empty.jpg": b"",
+        "not a picture.jpg": b"hello " * 1000,
+        "seeks back.jpg": good,
+        "cut.dng": b"II*\0" + bytes(50),
+        "other.cr3": fake_raw("cr3", seed=1),
+        "cut.tif": b"II*\0\x08\0\0\0" + b"\xff" * 64,
+    }
+    _, cat, lib = _small(tmp_path, files)
+    real = Image.open
+
+    def opened(path: Any, *args: Any) -> Any:
+        if isinstance(path, Path) and path.name == "seeks back.jpg":
+            with path.open("rb") as fh:
+                fh.seek(-5)
+        return real(path, *args)
+
+    monkeypatch.setattr(Image, "open", opened)
+    with closing(cat):
+        report = analyze_library(cat, lib, workers=0)
+        assert (report.errors, _queued(cat)) == (len(files), set())
+        a = analysis(cat)
+        assert "Invalid argument" in a["seeks back.jpg"]["error"]
+        assert a["cut.dng"]["error"] == "Couldn't open the photo: Input/output error"
+        assert analyze_library(cat, lib, workers=0).total == 0
+
+
+@pytest.mark.parametrize("name", ["a.jpg", "a.dng", "a.tif"])
+@pytest.mark.parametrize("how", ["error", "gone"])
+def test_a_disk_that_refuses_partway_leaves_the_photo_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, how: str
+) -> None:
+    """The quick hash could still be read. Then the disk gives up, or the file isn't there."""
+    import culler.analyze.worker as worker_mod
+
+    data = make_dng(seed=1) if name.endswith("dng") else encode_jpeg(scene(1))
+    root, cat, lib = _small(tmp_path, {name: data})
+    real = decode
+
+    def failing(path: Path, role: str) -> Any:
+        if how == "error":
+            refused = OSError(errno.EIO, os.strerror(errno.EIO))
+            raise DecodeError(str(refused)) from refused
+        path.rename(root / "away")
+        return real(path, role)
+
+    with closing(cat):
+        with monkeypatch.context() as patch:
+            patch.setattr(worker_mod, "decode", failing)
+            report = analyze_library(cat, lib, workers=0)
+        assert (report.analysed, report.errors, _queued(cat)) == (0, 1, {name})
+        number = errno.EIO if how == "error" else errno.ENOENT
+        assert analysis(cat)[name]["error"] == f"Couldn't read the file: {os.strerror(number)}"
+        if how == "gone":
+            (root / "away").rename(root / name)
+        analyze_library(cat, lib, workers=0)
+        assert (_queued(cat), analysis(cat)[name]["error"]) == (set(), None)
+
+
+def test_a_raw_that_goes_away_before_its_header_is_read_stays_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its capture time and camera would be missing for good otherwise."""
+    import culler.analyze.decode as decode_mod
+
+    root, cat, lib = _small(tmp_path, {"a.dng": make_dng(seed=1)})
+    real = read_raw_metadata
+
+    def late(path: Path) -> Any:
+        path.rename(root / "away")
+        return real(path)
+
+    with closing(cat):
+        with monkeypatch.context() as patch:
+            patch.setattr(decode_mod, "read_raw_metadata", late)
+            analyze_library(cat, lib, workers=0)
+        assert _queued(cat) == {"a.dng"}
+
+
+def test_a_raw_culler_cannot_open_is_not_read_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A library can hold thousands of them, each of 50 MB."""
+    path = tmp_path / "a.cr3"
+    path.write_bytes(fake_raw("cr3", seed=1) + bytes(8_000_000))
+    read = 0
+    real = Path.open
+
+    class Counting:
+        def __init__(self, fh: Any) -> None:
+            self.fh = fh
+
+        def __enter__(self) -> Counting:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.fh.close()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.fh, name)
+
+        def read(self, *args: Any) -> Any:
+            nonlocal read
+            data = self.fh.read(*args)
+            read += len(data)
+            return data
+
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: Counting(real(self, *a, **k)))
+    result = run(Task(1, str(path), "raw", True, str(tmp_path / "cache")))
+    assert (result.unread, result.error) == (False, "Culler can't read this kind of RAW file yet")
+    assert 0 < read < 1_500_000
+
+
+def test_an_unreachable_library_is_not_analysed(tmp_path: Path) -> None:
+    root, cat, lib = _small(tmp_path, {"a.jpg": encode_jpeg(scene(1))})
+    with closing(cat):
+        root.rename(tmp_path / "unplugged")
+        with pytest.raises(LibraryUnreachable) as info:
+            analyze_library(cat, lib, workers=0)
+        assert str(info.value) == (f"Culler can't reach {root}. Connect the drive and try again.")
+        assert (analysis(cat), _queued(cat)) == ({}, {"a.jpg"})
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_a_drive_unplugged_during_analysis(tmp_path: Path, workers: int) -> None:
+    count = 60
+    files = {f"{n:02}.jpg": encode_jpeg(scene(n + 1)) for n in range(count)}
+    root, cat, lib = _small(tmp_path, files)
+    away = tmp_path / "unplugged"
+
+    def unplug(done: int, total: int) -> None:
+        if done >= 5 and root.exists():
+            root.rename(away)
+
+    with closing(cat):
+        with pytest.raises(LibraryUnreachable):
+            analyze_library(cat, lib, workers=workers, progress=unplug)
+        a = analysis(cat)
+        assert 5 <= len(a) < count  # what was read before is saved
+        assert all(row["error"] is None and row["thumb"] for row in a.values())
+        assert _queued(cat) == files.keys() - a.keys()
+        away.rename(root)
+        analyze_library(cat, lib, workers=0)
+        a = analysis(cat)
+        assert (set(a), _queued(cat)) == (set(files), set())
+        assert all(row["error"] is None and row["thumb"] for row in a.values())
+
+
+def test_reads_that_fail_just_before_the_drive_is_gone_leave_no_error(tmp_path: Path) -> None:
+    """For a moment the files fail while the folder still seems to be there."""
+    files = {f"{n}.jpg": encode_jpeg(scene(n + 1)) for n in range(6)}
+    root, cat, lib = _small(tmp_path, files)
+    for name in files:
+        (root / name).rename(tmp_path / name)
+
+    def unplug(done: int, total: int) -> None:
+        if done == len(files):
+            root.rename(tmp_path / "unplugged")
+
+    with closing(cat):
+        with pytest.raises(LibraryUnreachable):
+            analyze_library(cat, lib, workers=0, progress=unplug)
+        assert (analysis(cat), _queued(cat)) == ({}, set(files))
+
+
+def test_a_drive_unplugged_while_copies_are_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, cat, lib = _small(tmp_path, {f"{n}.jpg": encode_jpeg(scene(1)) for n in range(3)})
+    away = tmp_path / "unplugged"
+
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        with cat.write() as conn:
+            conn.execute("UPDATE files SET full_hash = NULL")
+        real = full_hash
+
+        def going(path: Path, stop: threading.Event | None = None) -> bytes:
+            if root.exists():
+                root.rename(away)
+            return real(path, stop)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "full_hash", going)
+            with pytest.raises(LibraryUnreachable):
+                analyze_library(cat, lib, workers=0)
+        away.rename(root)
+        assert analyze_library(cat, lib, workers=0).full_hashed == 3
+
+
+def test_an_old_read_error_goes_when_only_the_decoder_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.worker as worker_mod
+
+    root, cat, lib = _small(tmp_path, {"a.heic": b"heic" * 100})
+    (root / "a.heic").rename(root / "away")
+
+    def missing(path: Path, role: str) -> Any:
+        raise DecoderMissing("needs the extra")
+
+    monkeypatch.setattr(worker_mod, "decode", missing)
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        assert str(analysis(cat)["a.heic"]["error"]).startswith("Couldn't read the file: ")
+        (root / "away").rename(root / "a.heic")
+        assert analyze_library(cat, lib, workers=0).decoder_missing == 1
+        assert (analysis(cat), _queued(cat)) == ({}, {"a.heic"})
+
+
+def test_a_thumbnail_that_cannot_be_saved_leaves_the_photo_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is wrong with the photo: Culler's own disk is full."""
+    import culler.analyze.worker as worker_mod
+
+    _, cat, lib = _small(tmp_path, {"a.jpg": encode_jpeg(scene(1))})
+
+    def full(*args: Any) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with closing(cat):
+        with monkeypatch.context() as patch:
+            patch.setattr(worker_mod, "write_jpeg", full)
+            report = analyze_library(cat, lib, workers=0)
+        assert (report.analysed, report.errors, _queued(cat)) == (0, 1, {"a.jpg"})
+        error = analysis(cat)["a.jpg"]["error"]
+        assert (
+            error == f"Couldn't analyse the photo: [Errno {errno.ENOSPC}] No space left on device"
+        )
+        analyze_library(cat, lib, workers=0)
+        row = analysis(cat)["a.jpg"]
+        assert (row["error"], bool(row["thumb"]), _queued(cat)) == (None, True, set())
+
+
+if sys.platform != "win32":
+
+    def test_a_thumbnail_the_disk_really_refuses(tmp_path: Path) -> None:
+        """Writing straight to the file, Pillow cut the picture short here without an error."""
+        import resource
+
+        path = tmp_path / "a.jpg"
+        path.write_bytes(encode_jpeg(scene(1)))
+        before = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (2000, before[1]))  # bytes in one file
+        try:
+            result = run(Task(1, str(path), "jpeg", True, str(tmp_path / "cache")))
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, before)
+        assert (result.unread, result.analysed) == (True, False)
+        assert result.error and result.error.startswith("Couldn't analyse the photo: [Errno ")
+
+
+def test_a_photo_that_cannot_be_measured_is_not_queued_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.worker as worker_mod
+
+    def broken(*args: Any) -> Any:
+        raise OSError("encoder error -2 when writing image file")  # no error number
+
+    monkeypatch.setattr(worker_mod, "write_jpeg", broken)
+    _, cat, lib = _small(tmp_path, {"a.jpg": encode_jpeg(scene(1))})
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        assert (bool(analysis(cat)["a.jpg"]["error"]), _queued(cat)) == (True, set())

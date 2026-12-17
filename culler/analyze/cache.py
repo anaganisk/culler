@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 from pathlib import Path
@@ -21,14 +22,18 @@ def cache_rel(kind: str, file_id: int, quick_hash: bytes) -> str:
 
 
 def write_jpeg(root: Path, rel: str, img: Image.Image, quality: int = 85) -> None:
-    """Write atomically, so a crash never leaves half a thumbnail behind."""
+    """Write atomically, so a crash never leaves half a thumbnail behind. Raises the system's
+    OSError if it can't be saved whole. Pillow isn't given the file itself: on a disk that fills
+    up it can cut the picture short without an error."""
+    data = io.BytesIO()
+    img.save(data, "JPEG", quality=quality, optimize=True)
     target = root.joinpath(*rel.split("/"))
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     tmp = Path(name)
     try:
         with os.fdopen(fd, "wb") as f:
-            img.save(f, "JPEG", quality=quality, optimize=True)
+            f.write(data.getbuffer())
         tmp.replace(target)
     except BaseException:
         tmp.unlink(missing_ok=True)

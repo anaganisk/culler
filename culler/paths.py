@@ -40,3 +40,23 @@ def extended(path: Path) -> Path:
     if s.startswith("\\\\"):  # UNC share: \\server\share -> \\?\UNC\server\share
         return Path("\\\\?\\UNC\\" + s[2:])
     return Path("\\\\?\\" + s)
+
+
+class LibraryUnreachable(Exception):
+    """The library's folder isn't there: an unplugged drive, say. Plain words for the user."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(f"Culler can't reach {root}. Connect the drive and try again.")
+
+
+def reachable(root: Path) -> bool:
+    try:
+        return root.is_dir()
+    except OSError:
+        return False
+
+
+def check_reachable(root: Path) -> None:
+    """Raises LibraryUnreachable if the library's folder isn't there now."""
+    if not reachable(root):
+        raise LibraryUnreachable(root)

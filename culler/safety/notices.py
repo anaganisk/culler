@@ -16,6 +16,7 @@ from culler.catalog.db import Catalog
 from culler.paths import extended
 from culler.safety.checks import (
     HOLDING_DIR,
+    back_by_hand,
     gone_from_holding,
     is_link,
     lexists,
@@ -59,6 +60,8 @@ class _Row:
     rel_path: str
     moved: bool
     role: str | None
+    size: int
+    mtime_ns: int
 
 
 def notices(catalog: Catalog, library_id: int) -> list[Notice]:
@@ -68,8 +71,9 @@ def notices(catalog: Catalog, library_id: int) -> list[Notice]:
       One per batch: its folder can't be reached, or it (or the Holding area folder, or
       the library folder) is a link, or some photos are part in each place or in neither.
     - For each photo a `held` batch holds, at most one, first match wins:
-      `all_back` (every file gone from the Holding area and back at its old place: Put
-      them back and Empty both refuse it), `partly_back` (files gone from the Holding area
+      `all_back` (every file gone from the Holding area and back at its old place: Empty
+      refuses it; Put them back accepts it if every file is unchanged, and the text says
+      which), `partly_back` (files gone from the Holding area
       and one's old place taken: both refuse it; names the first such file by path),
       `files_gone` (files gone from the Holding area, nothing back, the rest fine; Empty
       finishes it, and when every file is gone the text says so), `name_taken` (every
@@ -162,9 +166,9 @@ def _held(conn: sqlite3.Connection, root: Path, batch_id: int, folder: str) -> l
     ]
     for pid in held:
         rows = [
-            _Row(str(r[0]), bool(r[1]), None if r[2] is None else str(r[2]))
+            _Row(str(r[0]), bool(r[1]), None if r[2] is None else str(r[2]), int(r[3]), int(r[4]))
             for r in conn.execute(
-                "SELECT b.rel_path, b.moved, f.role FROM batch_files b "
+                "SELECT b.rel_path, b.moved, f.role, b.size, b.mtime_ns FROM batch_files b "
                 "LEFT JOIN files f ON f.id = b.file_id "
                 "WHERE b.batch_id = ? AND b.photo_id = ? ORDER BY b.rel_path",
                 (batch_id, pid),
@@ -180,7 +184,12 @@ def _held(conn: sqlite3.Connection, root: Path, batch_id: int, folder: str) -> l
             continue
         kind, taken = found
         photo = _main_name(rows)
-        if kind == "all_back":
+        if kind == "all_back" and taken:
+            message = (
+                f"All of {photo} is back where it was. Choose Put them back to clear it from "
+                "the Holding area."
+            )
+        elif kind == "all_back":
             message = (
                 f"All of {photo} is back where it was. Culler can't Put it back or Send to "
                 "Trash it; this will be sorted out in a later version."
@@ -214,7 +223,8 @@ def _held_state(root: Path, folder: str, rows: list[_Row]) -> tuple[Kind, str] |
     """(kind, detail) for a held photo, or None. May raise OSError.
 
     The detail is the name of the first taken file (`name_taken`, `partly_back`), "all"
-    for `files_gone` when every file is gone, else empty.
+    for `files_gone` when every file is gone and for `all_back` when Put them back accepts
+    the photo, else empty.
     """
     gone = [r.rel_path for r in rows if gone_from_holding(root, folder, r.rel_path)]
     if gone:
@@ -226,7 +236,7 @@ def _held_state(root: Path, folder: str, rows: list[_Row]) -> tuple[Kind, str] |
                 back.append(rel)
         if back:
             if len(back) == len(rows) and all(safe_path(root, r) is not None for r in back):
-                return "all_back", ""
+                return "all_back", "all" if _unchanged(root, folder, rows) else ""
             return "partly_back", back[0].rsplit("/", 1)[-1]
         rest = [r for r in rows if r.rel_path not in gone]
         if all(regular_in_holding(root, folder, r.rel_path) is not None for r in rest):
@@ -238,8 +248,15 @@ def _held_state(root: Path, folder: str, rows: list[_Row]) -> tuple[Kind, str] |
         if dst is None:
             return None
         if lexists(extended(dst)):
+            if _unchanged(root, folder, rows):  # and the batch folder itself is gone
+                return "all_back", "all"
             return "name_taken", r.rel_path.rsplit("/", 1)[-1]
     return None
+
+
+def _unchanged(root: Path, folder: str, rows: list[_Row]) -> bool:
+    """Every file was moved back by hand, as Put them back checks it."""
+    return all(back_by_hand(root, folder, r.rel_path, r.size, r.mtime_ns) for r in rows)
 
 
 def _main_name(rows: list[_Row]) -> str:

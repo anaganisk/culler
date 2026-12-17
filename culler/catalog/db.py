@@ -24,7 +24,7 @@ class Catalog:
         self._closed = False
         self._local = threading.local()
         self._write_lock = threading.Lock()
-        self._all: list[sqlite3.Connection] = []
+        self._all: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._all_lock = threading.Lock()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -34,6 +34,7 @@ class Catalog:
             raise
 
     def _open(self) -> sqlite3.Connection:
+        self._close_ended()
         conn = sqlite3.connect(
             self.path, timeout=30.0, isolation_level=None, check_same_thread=False
         )
@@ -43,8 +44,20 @@ class Catalog:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 30000")
         with self._all_lock:
-            self._all.append(conn)
+            self._all.append((threading.current_thread(), conn))
         return conn
+
+    def _close_ended(self) -> None:
+        """Close the connections of threads that have ended. Jobs and web requests run on
+        threads that come and go, and open files are limited (256 by default on macOS)."""
+        with self._all_lock:
+            alive = []
+            for thread, conn in self._all:
+                if thread.is_alive():
+                    alive.append((thread, conn))
+                else:
+                    conn.close()
+            self._all = alive
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -93,7 +106,7 @@ class Catalog:
         afterwards raises RuntimeError; a second close does nothing."""
         self._closed = True
         with self._all_lock:
-            for conn in self._all:
+            for _, conn in self._all:
                 conn.close()
             self._all.clear()
         self._local = threading.local()

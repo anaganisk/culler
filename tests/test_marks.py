@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from culler.catalog import marks
+from culler.catalog.browse import NotFound
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, NONE, SET_ASIDE, set_aside_ids, set_flag
+from tests import test_browse
+from tests.test_browse import Rows
+
+rows = test_browse.rows
 
 
 def seed(cat: Catalog, n: int = 4) -> int:
@@ -56,3 +65,163 @@ def test_set_aside_ids_skips_missing_and_held(catalog: Catalog) -> None:
         )
         conn.execute("UPDATE photos SET held_batch_id = 1 WHERE id = 3")
     assert set_aside_ids(catalog.conn, lib) == [1, 4, 5]
+
+
+# --- Marking what the user sees -------------------------------------------------------------
+
+
+def test_mark_photos(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c = (rows.photo(library) for _ in range(3))
+    assert marks.mark_photos(rows.catalog, [a, b, a], KEEP) == 2
+    assert marks.mark_photos(rows.catalog, [b, c], KEEP) == 1  # only those that changed
+    assert marks.mark_photos(rows.catalog, [b], SET_ASIDE) == 1
+    assert marks.mark_photos(rows.catalog, [c], NONE) == 1
+    assert flags(rows.catalog) == [KEEP, SET_ASIDE, NONE]
+    with pytest.raises(ValueError):
+        marks.mark_photos(rows.catalog, [a], 2)
+
+
+def test_mark_photos_is_all_or_nothing(rows: Rows) -> None:
+    library = rows.library()
+    here, held = rows.photo(library), rows.photo(library, flag=SET_ASIDE)
+    gone = rows.photo(library, missing=True)
+    rows.hold(library, held)
+    for other in (held, gone, 99):
+        for ids in ([here, other], [other, here]):
+            with pytest.raises(NotFound):
+                marks.mark_photos(rows.catalog, ids, KEEP)
+    assert flags(rows.catalog) == [NONE, SET_ASIDE, NONE]
+
+
+# --- Keep our pick --------------------------------------------------------------------------
+
+
+def make_pile(rows: Rows, *given: int) -> tuple[int, list[int]]:
+    """A pile with these marks, best first. Its first photo is Our pick."""
+    library = rows.library()
+    photos = [rows.photo(library, flag=flag) for flag in given]
+    return rows.pile(library, {p: 1.0 - i / 10 for i, p in enumerate(photos)}, photos[0]), photos
+
+
+def test_keep_pick_keeps_it_and_sets_the_rest_aside(rows: Rows) -> None:
+    pile, photos = make_pile(rows, NONE, NONE, NONE)
+    rows.photo(1)  # not in the pile
+    result = marks.keep_pick(rows.catalog, pile, photos[0], photos[::-1])  # in any order
+    assert result == marks.KeepPickResult(kept=photos[:1], set_aside=photos[1:])
+    assert flags(rows.catalog) == [KEEP, SET_ASIDE, SET_ASIDE, NONE]
+    assert marks.keep_pick(rows.catalog, pile, photos[0], photos) == marks.KeepPickResult([], [])
+
+
+def test_keep_pick_leaves_earlier_marks(rows: Rows) -> None:
+    pile, photos = make_pile(rows, NONE, KEEP, SET_ASIDE, NONE)
+    result = marks.keep_pick(rows.catalog, pile, photos[0], photos)
+    assert result == marks.KeepPickResult(kept=[photos[0]], set_aside=[photos[3]])
+    assert flags(rows.catalog) == [KEEP, KEEP, SET_ASIDE, SET_ASIDE]
+
+
+def test_keep_pick_when_it_was_kept_already(rows: Rows) -> None:
+    pile, photos = make_pile(rows, KEEP, NONE)
+    result = marks.keep_pick(rows.catalog, pile, photos[0], photos)
+    assert result == marks.KeepPickResult(kept=[], set_aside=[photos[1]])
+
+
+def test_keep_pick_refuses_a_pick_that_was_set_aside(rows: Rows) -> None:
+    pile, photos = make_pile(rows, SET_ASIDE, NONE, KEEP)
+    with pytest.raises(marks.PickSetAside):
+        marks.keep_pick(rows.catalog, pile, photos[0], photos)
+    assert flags(rows.catalog) == [SET_ASIDE, NONE, KEEP]
+
+
+def test_keep_pick_refuses_anything_but_the_pile_as_it_is(rows: Rows) -> None:
+    pile, photos = make_pile(rows, NONE, NONE, NONE)
+    stranger = rows.photo(1)
+    a, b, c = photos
+    for pile_id, pick, ids in (
+        (pile + 1, a, photos),  # no such pile
+        (pile, b, photos),  # another pick
+        (pile, stranger, [*photos, stranger]),
+        (pile, a, [a, b]),  # one more has joined
+        (pile, a, [*photos, stranger]),  # one has left
+        (pile, a, [a, b, stranger]),
+        (pile, a, [a, b, b]),
+        (pile, a, [a, b, c, c]),
+        (pile, a, []),
+    ):
+        with pytest.raises(marks.PileChanged):
+            marks.keep_pick(rows.catalog, pile_id, pick, ids)
+    assert flags(rows.catalog) == [NONE] * 4
+
+
+def test_keep_pick_goes_by_the_pile_as_it_is_shown(rows: Rows) -> None:
+    """Without the photos that are held or gone. The best one left takes the pick's place."""
+    pile, photos = make_pile(rows, NONE, NONE, NONE, NONE)
+    pick, best, gone, last = photos
+    rows.hold(1, pick)
+    rows.conn.execute("UPDATE photos SET status = 'missing' WHERE id = ?", (gone,))
+    for wrong_pick, ids in ((pick, photos), (pick, [best, last]), (best, photos)):
+        with pytest.raises(marks.PileChanged):
+            marks.keep_pick(rows.catalog, pile, wrong_pick, ids)
+    result = marks.keep_pick(rows.catalog, pile, best, [best, last])
+    assert result == marks.KeepPickResult(kept=[best], set_aside=[last])
+    assert flags(rows.catalog) == [NONE, KEEP, NONE, SET_ASIDE]
+    rows.hold(1, last)  # one photo is no pile
+    with pytest.raises(marks.PileChanged):
+        marks.keep_pick(rows.catalog, pile, best, [best])
+
+
+def _while_waiting(
+    catalog: Catalog, change: str, args: tuple[int, ...], mark: Callable[[], object]
+) -> None:
+    """Make a change that `mark` only finds out about once it has the write lock."""
+    entered = threading.Event()
+
+    def call() -> object:
+        assert catalog.conn  # opened before it has to be quick
+        entered.set()
+        return mark()
+
+    with ThreadPoolExecutor(1) as pool:
+        with catalog.write() as conn:
+            conn.execute(change, args)
+            waiting = pool.submit(call)
+            assert entered.wait(30)
+            with pytest.raises(TimeoutError):
+                waiting.result(0.2)
+        waiting.result(30)
+
+
+def test_a_pile_is_compared_in_the_transaction_that_marks_it(rows: Rows) -> None:
+    pile, photos = make_pile(rows, NONE, NONE, NONE)
+    with pytest.raises(marks.PileChanged):
+        _while_waiting(
+            rows.catalog,
+            "UPDATE stacks SET pick_photo_id = ?",
+            (photos[1],),
+            lambda: marks.keep_pick(rows.catalog, pile, photos[0], photos),
+        )
+    assert flags(rows.catalog) == [NONE] * 3
+
+
+def test_a_mark_saved_meanwhile_survives_keep_pick(rows: Rows) -> None:
+    pile, photos = make_pile(rows, NONE, NONE, NONE)
+    _while_waiting(
+        rows.catalog,
+        "UPDATE photos SET flag = 1 WHERE id = ?",
+        (photos[2],),
+        lambda: marks.keep_pick(rows.catalog, pile, photos[0], photos),
+    )
+    assert flags(rows.catalog) == [KEEP, SET_ASIDE, KEEP]
+
+
+def test_photos_are_looked_up_in_the_transaction_that_marks_them(rows: Rows) -> None:
+    library = rows.library()
+    photos = [rows.photo(library) for _ in range(2)]
+    with pytest.raises(NotFound):
+        _while_waiting(
+            rows.catalog,
+            "UPDATE photos SET status = 'missing' WHERE id = ?",
+            (photos[1],),
+            lambda: marks.mark_photos(rows.catalog, photos, KEEP),
+        )
+    assert flags(rows.catalog) == [NONE, NONE]
