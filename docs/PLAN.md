@@ -64,8 +64,8 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 - **Open before release:** metric definitions changed (sharpness is now noise-corrected, see `docs/DECISIONS.md`), so catalogs analysed before that change need re-analysis. Nothing triggers it yet: add a metrics/analyzer version that does.
 
 ### Phase 4: Safe removal (tests first)
-- [ ] Everything in `docs/SAFETY.md`, with a test per rule written before the code
-- **Done when:** every rule has a failing-then-passing test, including the adversarial ones.
+- [x] Everything in `docs/SAFETY.md`, with a test per rule written before the code
+- **Done when:** every rule has a failing-then-passing test, including the adversarial ones. (Met: `docs/SAFETY_TESTS.md` maps each rule to its tests. The local-server rules are Phase 5 and the cloud rule Phase 10, with no code yet. XMP sidecar writing doesn't exist yet, so it has no test.)
 
 ### Phase 5: Local server
 - [ ] FastAPI on 127.0.0.1; Host-header check; per-launch token on every change
