@@ -5,13 +5,15 @@ A file goes by its path and a photo by its folder and pairing key, and no two ca
 While a photo is held, new files may turn up at its old place. So a photo is in one of these
 states, which its folder in the catalog shows:
 
-- `<folder>`: in its place, or held while nobody else wants its names.
-  Held, and a new file wants one: `give_up`. No picture file left there: `retire`.
+- `<folder>`: in its place, missing from it, or held while nobody else wants its names.
+  Held, and a new file wants one: `give_up`. Put back, or returned by recovery: `take_back`.
+  No picture file of it left there: `retire`.
 - `.culler-holding/<batch>/<folder>`: held, its names given up.
-  Put back, or returned by recovery: `take_back`.
+  Put back, or returned by recovery: `take_back`. Emptied: missing, and it stays there.
 - `.culler-back/<id>/<folder>`: back, with its files' real names, not paired yet. It lasts until
   the end of Put them back or recovery. If that was cut short, the next recovery or scan goes on.
-  `pair_again`, which puts it in its place or retires it. Held again and unwanted: `give_up`.
+  `pair_again`, which puts it in its place or retires it. Held again, and a new file wants a name:
+  `give_up`.
 - `.culler-gone/<id>/<folder>`: missing, with no file at its place. It stays there.
 
 The last three are hidden: no scan can match them. Their key ends with the photo's own id, and
