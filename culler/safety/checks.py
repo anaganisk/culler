@@ -122,7 +122,8 @@ def photo_files(conn: sqlite3.Connection, photo_id: int) -> list[PhotoFile]:
     ]
 
 
-def _check_file(root: Path, f: PhotoFile, state: str) -> str | None:
+def check_file(root: Path, f: PhotoFile, state: str) -> str | None:
+    """Why this one file may not move now (missing, a link or outside, changed), or None."""
     if state != "present":
         return Reasons.MISSING
     path = safe_path(root, f.rel_path)
@@ -171,7 +172,7 @@ def check_photo(conn: sqlite3.Connection, root: Path, library_id: int, photo_id:
         if int(r[6]) != library_id:
             return Reasons.NOT_IN_LIBRARY
         f = PhotoFile(int(r[0]), str(r[1]), int(r[2]), int(r[3]), str(r[4]))
-        reason = _check_file(root, f, str(r[5]))
+        reason = check_file(root, f, str(r[5]))
         if reason is not None:
             return reason
     return None

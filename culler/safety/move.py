@@ -27,6 +27,7 @@ from culler.safety.checks import (
     Blocked,
     PhotoFile,
     Reasons,
+    check_file,
     check_photo,
     held_path,
     last_in_stack,
@@ -82,66 +83,127 @@ def _library_root(conn: sqlite3.Connection, library_id: int) -> Path | None:
     return None if row is None else Path(str(row[0]))
 
 
-def recover_interrupted(catalog: Catalog, library_id: int) -> None:
-    """Finish any batch of this library left in `moving` (S9).
+def recover_interrupted(catalog: Catalog, library_id: int) -> list[int]:
+    """Finish any batch of this library left in `moving` (S9). Returns the photos it
+    couldn't settle; their batch stays `moving` and is tried again next time.
 
-    Per photo: if every file reached the holding area, the photo counts as held. Otherwise
-    its files that reached holding go back to their original paths; if any original path
-    is taken (or unsafe), nothing of that photo goes back and it counts as held, so nothing
-    is lost or overwritten. The batch ends `held` if any photo is held, else `restored`.
+    Nothing happens to a batch unless the library root and the batch folder are there
+    and are real folders. Per photo, each file is in holding, at its original path, or
+    in neither place:
+    - all in holding: the photo is held;
+    - all at their original paths: it never moved, its journal rows go;
+    - some of each: its held files go back, all or nothing (P6). If one can't (its place
+      is taken, or a rename fails), the rest of the photo moves forward into holding
+      instead, so a held photo always has every file in holding;
+    - any file in neither place: nothing is guessed; the photo is left as journalled.
+    The batch ends `held` if any photo is held, else `restored`.
     """
     with MOVE_LOCK:
         conn = catalog.conn
         root = _library_root(conn, library_id)
         if root is None:
-            return
+            return []
         batches = conn.execute(
             "SELECT id, folder FROM batches WHERE library_id = ? AND state = 'moving' ORDER BY id",
             (library_id,),
         ).fetchall()
+        unresolved: list[int] = []
         for batch in batches:
-            _recover_batch(catalog, root, int(batch[0]), str(batch[1]))
+            unresolved += _recover_batch(catalog, root, int(batch[0]), str(batch[1]))
+        return unresolved
 
 
-def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> None:
+def _is_real_dir(p: Path) -> bool:
+    try:
+        return p.is_dir() and not p.is_symlink() and not p.is_junction()
+    except OSError:
+        return False
+
+
+def _holding_reachable(root: Path, folder: str) -> bool:
+    """The library root and `.culler-holding/<folder>` are there, real folders, unmoved."""
+    try:
+        if not _is_real_dir(root) or root.resolve() != root:
+            return False
+    except (OSError, RuntimeError):
+        return False
+    hold = holding_root(root)
+    return _is_real_dir(hold) and _is_real_dir(hold / folder)
+
+
+class _Stuck(Exception):
+    """A rename failed and so did undoing it. Files are half-moved; the batch stays `moving`."""
+
+
+def _move_all(pairs: list[tuple[Path, Path]]) -> bool:
+    """Rename each (src, dst), all or nothing. False if one failed and all were undone.
+
+    Raises the undo's OSError if undoing fails too.
+    """
+    done: list[tuple[Path, Path]] = []
+    try:
+        for src, dst in pairs:
+            move_no_clobber(src, dst)
+            done.append((src, dst))
+    except OSError:
+        for src, dst in reversed(done):
+            move_no_clobber(dst, src)
+        return False
+    return True
+
+
+def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> list[int]:
     conn = catalog.conn
     rows = conn.execute(
-        "SELECT photo_id, file_id, rel_path FROM batch_files WHERE batch_id = ? "
-        "ORDER BY photo_id, rel_path",
+        "SELECT photo_id, file_id, rel_path, size, mtime_ns FROM batch_files "
+        "WHERE batch_id = ? ORDER BY photo_id, rel_path",
         (batch_id,),
     ).fetchall()
-    by_photo: dict[int, list[tuple[int, str, Path]]] = {}
+    by_photo: dict[int, list[PhotoFile]] = {}
     for r in rows:
-        held = held_path(root, folder, str(r[2]))
-        if held is None:
-            # The holding area isn't safe to read (a link, or a moved library). Leave the
-            # batch `moving` rather than guess where its files are.
-            return
-        by_photo.setdefault(int(r[0]), []).append((int(r[1]), str(r[2]), held))
+        by_photo.setdefault(int(r[0]), []).append(
+            PhotoFile(int(r[1]), str(r[2]), int(r[3]), int(r[4]), "")
+        )
+    if not _holding_reachable(root, folder):
+        # A drive unplugged, a folder renamed: don't conclude anything from absent files.
+        return list(by_photo)
 
+    unresolved: list[int] = []
     for pid, files in by_photo.items():
-        in_hold = [(fid, rel, held) for fid, rel, held in files if _lexists(extended(held))]
-        held_ids = [fid for fid, _, _ in in_hold]
-        if len(in_hold) < len(files):
-            back = [(safe_path(root, rel), held) for _, rel, held in in_hold]
-            if all(orig is not None and not _lexists(extended(orig)) for orig, _ in back):
-                returned: list[int] = []
-                try:
-                    for (orig, held), (fid, _, _) in zip(back, in_hold, strict=True):
-                        assert orig is not None
-                        move_no_clobber(held, orig)
-                        returned.append(fid)
-                except OSError:
-                    held_ids = [fid for fid in held_ids if fid not in returned]
-                else:
-                    held_ids = []
+        in_hold: list[tuple[PhotoFile, Path, Path | None]] = []
+        at_orig: list[tuple[PhotoFile, Path, Path]] = []
+        for f in files:
+            held = held_path(root, folder, f.rel_path)
+            orig = safe_path(root, f.rel_path)
+            if held is not None and _lexists(extended(held)):
+                in_hold.append((f, held, orig))
+            elif orig is not None and held is not None and _lexists(extended(orig)):
+                at_orig.append((f, orig, held))
+            else:
+                break
+        if len(in_hold) + len(at_orig) < len(files):
+            unresolved.append(pid)  # a file in neither place (or an unsafe path): wait
+            continue
+
+        held_now = True
+        if not in_hold:
+            held_now = False
+        elif at_orig:
+            back = [(h, o) for _, h, o in in_hold if o is not None and not _lexists(extended(o))]
+            if len(back) == len(in_hold) and _move_all(back):
+                held_now = False
+            else:
+                # Can't put it all back: move the rest forward, if each file is unchanged.
+                fwd = [(o, h) for f, o, h in at_orig if check_file(root, f, "present") is None]
+                if len(fwd) < len(at_orig) or not _move_all(fwd):
+                    unresolved.append(pid)
+                    continue
+
         with catalog.write() as w:
-            if held_ids:
-                # Held (fully, or partly because a file couldn't go back). moved=1 marks
-                # exactly the files that are in the holding area.
-                w.executemany(
-                    "UPDATE batch_files SET moved = 1 WHERE batch_id = ? AND file_id = ?",
-                    [(batch_id, fid) for fid in held_ids],
+            if held_now:
+                w.execute(
+                    "UPDATE batch_files SET moved = 1 WHERE batch_id = ? AND photo_id = ?",
+                    (batch_id, pid),
                 )
                 w.execute("UPDATE photos SET held_batch_id = ? WHERE id = ?", (batch_id, pid))
             else:
@@ -154,6 +216,8 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
                     (pid, batch_id),
                 )
 
+    if unresolved:
+        return unresolved
     with catalog.write() as w:
         any_held = w.execute(
             "SELECT 1 FROM photos WHERE held_batch_id = ? LIMIT 1", (batch_id,)
@@ -162,6 +226,7 @@ def _recover_batch(catalog: Catalog, root: Path, batch_id: int, folder: str) -> 
             "UPDATE batches SET state = ?, finished_at = ? WHERE id = ?",
             ("held" if any_held else "restored", time.time(), batch_id),
         )
+    return []
 
 
 def _check_plan(catalog: Catalog, plan_id: str, typed_count: int, at: float) -> int:
@@ -312,7 +377,7 @@ def confirm_and_move(
 
         started = now()
         folder = new_batch_folder(started)
-        batch_dir = _make_batch_dir(root, folder)
+        _make_batch_dir(root, folder)
 
         # Journal "before": the batch and every file about to move.
         with catalog.write() as w:
@@ -335,7 +400,7 @@ def confirm_and_move(
 
         moved: list[int] = []
         for pid in to_move:
-            failure = _move_photo(root, batch_dir, files[pid])
+            failure = _move_photo(root, folder, files[pid])
             with catalog.write() as w:
                 if failure is None:
                     w.execute(
@@ -363,21 +428,35 @@ def confirm_and_move(
     return MoveResult(batch_id, folder, moved, skipped)
 
 
-def _move_photo(root: Path, batch_dir: Path, files: list[PhotoFile]) -> str | None:
-    """Move one photo's files, all or nothing. Returns why it failed, or None.
+def _move_photo(root: Path, folder: str, files: list[PhotoFile]) -> str | None:
+    """Move one photo's files, all or nothing. Returns why it didn't move, or None.
 
-    If a rename fails, the files already moved are renamed back. If renaming one back
-    fails too, this raises: the batch stays `moving` for `recover_interrupted`.
+    Right before each rename the file is checked again (missing, a link or outside the
+    library, changed) and so is its place in the batch folder: time passes between the
+    re-checks and here (copies are re-hashed, other photos move). If anything fails, the
+    files already moved are renamed back. If renaming one back fails too, this raises:
+    the batch stays `moving` for `recover_interrupted`.
     """
     done: list[tuple[Path, Path]] = []
+    reason: str | None = None
     try:
         for f in files:
-            parts = f.rel_path.split("/")
-            src, dst = root.joinpath(*parts), batch_dir.joinpath(*parts)
+            reason = check_file(root, f, "present")
+            dst = held_path(root, folder, f.rel_path)
+            if reason is None and dst is None:
+                reason = Reasons.LINK
+            if reason is not None:
+                break
+            assert dst is not None
+            src = root.joinpath(*f.rel_path.split("/"))
             move_no_clobber(src, dst)
             done.append((src, dst))
     except OSError as exc:
+        reason = f"Couldn't move it ({exc.strerror or exc}). Nothing of it was moved."
+    if reason is not None:
         for src, dst in reversed(done):
+            if safe_path(root, src.relative_to(root).as_posix()) is None:
+                # Its folder turned into a link meanwhile: don't follow it out of the library.
+                raise _Stuck(f"Couldn't put {src} back safely.")
             move_no_clobber(dst, src)
-        return f"Couldn't move it ({exc.strerror or exc}). Nothing of it was moved."
-    return None
+    return reason

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from culler.catalog.db import Catalog
+from culler.catalog.marks import KEEP, set_flag
 from culler.safety import move
 from culler.safety.checks import HOLDING_DIR, Blocked, Reasons
 from culler.safety.move import (
@@ -668,12 +669,16 @@ def test_recover_leaves_a_file_in_holding_when_its_place_is_taken(
     assert in_holding(lib, folder, rels[0]).read_bytes() == held_bytes
     assert lib.path(rels[0]).read_bytes() == b"a new file with the same name"
     assert held_in(lib, second) == batch
-    assert journal(lib, batch)[rels[0]] == (second, 1)
+    # P6: a held photo has every file in holding, so the rest of it is moved forward.
+    for r in rels[1:]:
+        assert in_holding(lib, folder, r).is_file() and not lib.path(r).exists()
+    assert {journal(lib, batch)[r] for r in rels} == {(second, 1)}
     assert batch_state(lib, batch) == "held"
 
 
 def test_recover_with_nothing_held_marks_the_batch_restored(lib: Lib) -> None:
     assert_in_temp(lib.root)
+    (holding_root(lib.root) / FIXED).mkdir(parents=True, exist_ok=True)
     pid = lib.photo_of(SPACES)
     with lib.cat.write() as conn:
         cur = conn.execute(
@@ -776,7 +781,8 @@ def test_recover_leaves_a_batch_alone_when_holding_is_a_link(
 def test_recover_puts_back_all_or_nothing_of_a_photo(
     lib: Lib, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two files reached holding; the second one's place is taken. Neither goes back."""
+    """Two files reached holding; the second one's place is taken. Neither goes back;
+    the third is moved forward so the held photo is whole (P6)."""
     assert_in_temp(lib.root)
     batch, _, second, rels = _interrupted(lib, monkeypatch, stop_at=2)
     folder = str(
@@ -788,8 +794,8 @@ def test_recover_puts_back_all_or_nothing_of_a_photo(
     assert in_holding(lib, folder, rels[0]).is_file() and not lib.path(rels[0]).exists()
     assert lib.path(rels[1]).read_bytes() == b"taken"
     assert held_in(lib, second) == batch
-    j = journal(lib, batch)
-    assert (j[rels[0]], j[rels[1]], j[rels[2]]) == ((second, 1), (second, 1), (second, 0))
+    assert in_holding(lib, folder, rels[2]).is_file() and not lib.path(rels[2]).exists()
+    assert {journal(lib, batch)[r] for r in rels} == {(second, 1)}
 
 
 def test_failed_put_back_stops_the_batch_for_recovery(
@@ -836,3 +842,260 @@ def test_failed_put_back_stops_the_batch_for_recovery(
     assert held_in(lib, before) == batch and held_in(lib, pid) is None
     assert all(lib.path(r).is_file() for r in files_of(lib, pid))
     assert set(journal(lib, batch)) == set(files_of(lib, before))
+
+
+def _folder_of(lib: Lib, batch: int) -> str:
+    return str(
+        lib.cat.conn.execute("SELECT folder FROM batches WHERE id = ?", (batch,)).fetchone()[0]
+    )
+
+
+def _held_ids(lib: Lib) -> dict[int, int | None]:
+    return {
+        int(r[0]): (None if r[1] is None else int(r[1]))
+        for r in lib.cat.conn.execute("SELECT id, held_batch_id FROM photos")
+    }
+
+
+@pytest.mark.parametrize("how", ["batch folder deleted", "batch folder renamed", "library moved"])
+def test_recover_never_forgets_when_the_library_is_unreachable(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str
+) -> None:
+    """A drive unplugged or a folder renamed: recovery changes nothing and waits."""
+    assert_in_temp(lib.root)
+    batch, first, second, _ = _interrupted(lib, monkeypatch)
+    batch_dir = holding_root(lib.root) / _folder_of(lib, batch)
+    assert_in_temp(batch_dir)
+    if how == "batch folder deleted":
+        shutil.rmtree(batch_dir)
+    elif how == "batch folder renamed":
+        batch_dir.rename(batch_dir.with_name("renamed"))
+    else:
+        lib.root.rename(tmp_path / "Photos elsewhere")
+    before_journal, before_held = journal(lib, batch), _held_ids(lib)
+
+    unresolved = recover_interrupted(lib.cat, lib.lib)
+
+    assert journal(lib, batch) == before_journal
+    assert _held_ids(lib) == before_held
+    assert held_in(lib, first) == batch
+    assert batch_state(lib, batch) == "moving"
+    assert sorted(unresolved) == sorted([first, second])
+
+
+def test_recover_waits_when_a_file_is_in_neither_place(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert_in_temp(lib.root)
+    batch, first, second, rels = _interrupted(lib, monkeypatch)
+    folder = _folder_of(lib, batch)
+    lib.path(rels[1]).unlink()  # neither at its original path nor in holding
+    before = journal(lib, batch)
+
+    unresolved = recover_interrupted(lib.cat, lib.lib)
+
+    assert unresolved == [second]
+    assert {r: v for r, v in journal(lib, batch).items() if v[0] == second} == {
+        r: v for r, v in before.items() if v[0] == second
+    }
+    assert held_in(lib, second) is None and held_in(lib, first) == batch
+    assert in_holding(lib, folder, rels[0]).is_file()  # not guessed back
+    assert lib.path(rels[2]).is_file()
+    assert batch_state(lib, batch) == "moving"
+
+
+def test_recover_rolls_a_failed_put_back_into_holding(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P6: if putting a file back fails partway, the ones returned go back into holding."""
+    assert_in_temp(lib.root)
+    batch, _, second, rels = _interrupted(lib, monkeypatch, stop_at=2)
+    folder = _folder_of(lib, batch)
+    stuck = in_holding(lib, folder, rels[1])
+    patch_rename(
+        monkeypatch,
+        lambda src: (
+            PermissionError(errno.EACCES, os.strerror(errno.EACCES)) if src == stuck else None
+        ),
+    )
+
+    recover_interrupted(lib.cat, lib.lib)
+
+    for r in rels:
+        assert in_holding(lib, folder, r).is_file() and not lib.path(r).exists()
+    assert held_in(lib, second) == batch
+    assert {journal(lib, batch)[r] for r in rels} == {(second, 1)}
+    assert batch_state(lib, batch) == "held"
+
+
+def _swap_for_link(folder: Path, away: Path) -> None:
+    assert_in_temp(folder)
+    assert_in_temp(away)
+    folder.rename(away)
+    symlink_or_skip(folder, away, is_dir=True)
+
+
+def test_folder_swapped_for_link_just_before_its_rename_is_skipped(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The swap lands after the re-checks (here: while copies are being re-hashed)."""
+    assert_in_temp(lib.root)
+    ids = three(lib)
+    plan_id = planned(lib, ids)
+    away = tmp_path / "away"
+    real_copy_reason = move._copy_reason
+    snap: dict[str, dict[str, tuple[int, int, bytes]]] = {}
+
+    def swap_then_check(*args: object, **kwargs: object) -> str | None:
+        if not snap:
+            _swap_for_link(lib.path("paths/with spaces"), away)
+            snap["away"] = file_snapshot(away, set())
+        return real_copy_reason(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(move, "_copy_reason", swap_then_check)
+
+    result = confirm(lib, plan_id)
+
+    assert result.skipped == [Blocked(ids[1], Reasons.LINK)]
+    assert sorted(result.moved) == sorted([ids[0], ids[2]])
+    assert file_snapshot(away, set()) == snap["away"]
+    assert not in_holding(lib, result.folder, SPACES).exists()
+    assert held_in(lib, ids[1]) is None and SPACES not in journal(lib, result.batch_id)
+
+
+def test_file_edited_just_before_its_rename_is_skipped(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert_in_temp(lib.root)
+    ids = three(lib)
+    plan_id = planned(lib, ids)
+    real_copy_reason = move._copy_reason
+    done: list[bool] = []
+
+    def edit_then_check(*args: object, **kwargs: object) -> str | None:
+        if not done:
+            with lib.path(SPACES).open("ab") as f:
+                f.write(b"\0")
+            done.append(True)
+        return real_copy_reason(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(move, "_copy_reason", edit_then_check)
+
+    result = confirm(lib, plan_id)
+
+    assert result.skipped == [Blocked(ids[1], Reasons.CHANGED)]
+    assert lib.path(SPACES).is_file() and not in_holding(lib, result.folder, SPACES).exists()
+
+
+def test_second_file_changed_mid_photo_puts_the_first_back(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The check runs before every file, not once per photo."""
+    assert_in_temp(lib.root)
+    ids = three(lib)
+    pid = ids[0]
+    first, second, third = files_of(lib, pid)
+    plan_id = planned(lib, ids)
+
+    def edit_second(src: Path) -> BaseException | None:
+        if src == lib.path(first):
+            with lib.path(second).open("ab") as f:
+                f.write(b"\0")
+        return None
+
+    patch_rename(monkeypatch, edit_second)
+    result = confirm(lib, plan_id)
+    assert result.skipped == [Blocked(pid, Reasons.CHANGED)]
+    for r in (first, second, third):
+        assert lib.path(r).is_file() and not in_holding(lib, result.folder, r).exists()
+
+
+def test_batch_folder_swapped_for_link_before_a_rename_moves_nothing_out(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert_in_temp(lib.root)
+    ids = three(lib)
+    plan_id = planned(lib, ids)
+    monkeypatch.setattr(move, "new_batch_folder", lambda now: FIXED)
+    outside = tmp_path / "outside"
+    real_move_photo = move._move_photo
+    swapped: list[bool] = []
+
+    def swap_then_move(*args: object, **kwargs: object) -> str | None:
+        if not swapped:
+            _swap_for_link(holding_root(lib.root) / FIXED, outside)
+            swapped.append(True)
+        return real_move_photo(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(move, "_move_photo", swap_then_move)
+    before = file_snapshot(lib.root, set())
+
+    result = confirm(lib, plan_id)
+
+    assert result.moved == []
+    assert {b.reason for b in result.skipped} == {Reasons.LINK}
+    assert list(outside.iterdir()) == []
+    assert file_snapshot(lib.root, set()) == before
+
+
+def test_put_back_never_follows_a_folder_turned_link(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mid-photo, its folder becomes a link to outside and a rename fails: the moved file
+    is not "put back" through the link. The batch waits for recovery instead."""
+    assert_in_temp(lib.root)
+    pid = lib.photo_of(sidecar_photo(lib))
+    first, second, _ = files_of(lib, pid)
+    plan_id = planned(lib, [pid])
+    away = tmp_path / "away"
+
+    def swap_and_fail(src: Path) -> BaseException | None:
+        if src == lib.path(second):
+            _swap_for_link(lib.path("sidecars"), away)
+            return OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+        return None
+
+    patch_rename(monkeypatch, swap_and_fail)
+    listing = sorted(p.name for p in lib.path("sidecars").iterdir())
+    with pytest.raises(move._Stuck):
+        confirm(lib, plan_id)
+    monkeypatch.undo()
+    # Only the first file left (into holding); nothing came out through the link.
+    assert sorted(p.name for p in away.iterdir()) == [
+        n for n in listing if n != lib.path(first).name
+    ]
+    batch = int(lib.cat.conn.execute("SELECT id FROM batches").fetchone()[0])
+    assert in_holding(lib, _folder_of(lib, batch), first).is_file()
+    assert batch_state(lib, batch) == "moving"
+    assert recover_interrupted(lib.cat, lib.lib) == [pid]  # its folder is a link: wait
+    assert batch_state(lib, batch) == "moving"
+
+
+def test_recover_doesnt_move_a_changed_file_forward(
+    lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The held file's place is taken and the rest of the photo changed: wait, don't guess."""
+    assert_in_temp(lib.root)
+    batch, _, second, rels = _interrupted(lib, monkeypatch)
+    folder = _folder_of(lib, batch)
+    lib.path(rels[0]).write_bytes(b"a new file with the same name")
+    with lib.path(rels[1]).open("ab") as f:
+        f.write(b"\0")
+    assert recover_interrupted(lib.cat, lib.lib) == [second]
+    assert lib.path(rels[1]).is_file() and not in_holding(lib, folder, rels[1]).exists()
+    assert in_holding(lib, folder, rels[0]).is_file()
+    assert batch_state(lib, batch) == "moving" and held_in(lib, second) is None
+
+
+def test_marked_keep_or_held_after_plan_is_skipped(lib: Lib) -> None:
+    assert_in_temp(lib.root)
+    ids = three(lib)
+    plan_id = planned(lib, ids)
+    set_flag(lib.cat, [ids[0]], KEEP)
+    lib.hold(ids[1])
+    result = confirm(lib, plan_id)
+    assert result.skipped == sorted(
+        [Blocked(ids[0], Reasons.KEPT), Blocked(ids[1], Reasons.HELD)], key=lambda b: b.photo_id
+    )
+    assert result.moved == [ids[2]]
+    assert all(lib.path(r).is_file() for p in ids[:2] for r in files_of(lib, p))
