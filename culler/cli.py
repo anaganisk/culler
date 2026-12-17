@@ -23,15 +23,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     build_parser().parse_args(argv)
+    folder = data_dir()
     try:
-        instance.acquire(data_dir())
-    except instance.AlreadyRunning as exc:
+        handle = instance.acquire(folder)
+    except instance.AlreadyRunning as exc:  # a RuntimeError, not an OSError
         print(exc, file=sys.stderr)
         return 3
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     try:
         return 0
     finally:
-        instance.release(data_dir())
+        instance.release(handle)
 
 
 if __name__ == "__main__":

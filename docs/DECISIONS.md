@@ -86,3 +86,9 @@ Newest at the bottom. Format: date, decision, why.
 - **2026-12-17** Resolved: the move lock is per process. Only one Culler process can use a data folder (and so its catalog) now.
 - **2026-12-17** Resolved: a batch left waiting for recovery has a plain message for the UI (`notices()`); the UI shows it in Phase 5/6.
 - **2026-12-17** Resolved: a permission error reading a file is no longer reported as missing.
+- **2026-12-17** Lock holds inside one process are keyed by the lock file's identity (its device and inode), not by the folder's path. A folder spelt differently (upper or lower case on macOS or Windows, relative or absolute) is the same hold, and `acquire` returns a handle that `release` takes back, so changing the working folder can't leave a hold behind.
+- **2026-12-17** A closed catalog refuses use: `conn` and `write()` raise "This catalog is closed." instead of quietly reopening the database without the lock.
+- **2026-12-17** A forked child inherits no holds. It closes its copies of the lock (without unlocking, which would free the parent's) and must lock for itself; while the parent holds the lock it is refused.
+- **2026-12-17** CLI exit codes: 3 = Culler is already running; 1 = Culler can't use its data folder (can't write to it, or the drive can't lock files: "Culler can't lock its data folder (the drive may not support it): {path}").
+- **2026-12-17** The local server (Phase 5) must hold the data-folder lock for its whole life, not per request.
+- **2026-12-17** Known gap: the lock is untested on Windows until CI runs.
