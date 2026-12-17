@@ -1,0 +1,15 @@
+/* The app's styles. Every colour, size and duration comes from tokens.css. */
+
+@font-face {
+  font-family: "Nunito Sans";
+  src: url("/app/fonts/NunitoSans.woff2") format("woff2");
+  font-weight: 200 1000;
+  font-style: normal;
+  font-display: swap;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+}

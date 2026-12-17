@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import MutableMapping
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from fastapi import FastAPI
@@ -239,7 +240,11 @@ def _send(app: FastAPI, scope: dict[str, Any]) -> list[MutableMapping[str, Any]]
 
 
 def asyncio_call(
-    app: FastAPI, *, method: str = "GET", headers: list[tuple[bytes, bytes]] | None = None
+    app: FastAPI,
+    *,
+    method: str = "GET",
+    path: str = "/api/probe",
+    headers: list[tuple[bytes, bytes]] | None = None,
 ) -> RawResponse:
     if headers is None:
         headers = [(b"host", OWN.encode())]
@@ -249,8 +254,8 @@ def asyncio_call(
         "http_version": "1.1",
         "method": method,
         "scheme": "http",
-        "path": "/api/probe",
-        "raw_path": b"/api/probe",
+        "path": path,
+        "raw_path": quote(path).encode(),
         "query_string": b"",
         "root_path": "",
         "headers": headers,
@@ -363,9 +368,7 @@ def test_page(probe: Probe) -> None:
     assert response.headers["cache-control"] == "no-store"
     _assert_safe_headers(response)
     assert f'<meta name="culler-token" content="{TOKEN}">' in response.text
-    assert "<title>Culler is running</title>" in response.text
-    assert "<h1>Culler is running</h1>" in response.text
-    assert "The screens come next. Nothing is deleted until you say so." in response.text
+    assert "<title>Culler</title>" in response.text
 
 
 def test_good_responses_have_the_safe_headers(probe: Probe) -> None:

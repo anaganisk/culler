@@ -2,31 +2,15 @@
 
 from __future__ import annotations
 
-import html
-from typing import Final
-
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse, Response
 from starlette.types import ASGIApp
 
+from culler.catalog import preferences
 from culler.server import errors, routes_decide, routes_jobs, routes_read, routes_remove
 from culler.server.context import ServerContext
 from culler.server.guard import Guard
-
-# A stand-in until the real screens (Phase 6a). The page holds the launch token.
-_PAGE: Final = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="culler-token" content="{token}">
-<title>Culler is running</title>
-</head>
-<body>
-<h1>Culler is running</h1>
-<p>The screens come next. Nothing is deleted until you say so.</p>
-</body>
-</html>
-"""
+from culler.server.page import WEB, WebFiles, render_page
 
 
 class _GuardedApp(FastAPI):
@@ -64,8 +48,18 @@ def create_app(ctx: ServerContext) -> FastAPI:
     app.include_router(routes_decide.router(ctx))
     app.include_router(routes_remove.router(ctx))
 
+    web_files = WebFiles(WEB)
+
     @app.get("/", response_class=HTMLResponse)
     def page() -> str:
-        return _PAGE.format(token=html.escape(ctx.token))
+        return render_page(WEB, ctx.token, preferences.load(ctx.catalog).theme)
+
+    @app.get("/app/{path:path}")
+    def web_file(path: str) -> Response:
+        found = web_files.find(path)
+        if found is None:
+            raise HTTPException(404)
+        headers = {"Cache-Control": "no-cache"}  # a new version of Culler has new files
+        return Response(found.read_bytes(), media_type=web_files.media_type(path), headers=headers)
 
     return app
