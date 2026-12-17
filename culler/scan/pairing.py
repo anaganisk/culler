@@ -84,8 +84,9 @@ def role_of(name: str) -> str | None:
     return None
 
 
-def _key(stem: str) -> str:
-    return unicodedata.normalize("NFC", stem).casefold()
+def fold(name: str) -> str:
+    """The same for names that differ only in upper and lower case or in Unicode form."""
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _stem(name: str) -> str:
@@ -106,7 +107,7 @@ def group_folder(names: list[str]) -> FolderPhotos:
         if role_of(name) == "xmp":
             sidecars.append(name)
         else:
-            by_stem.setdefault(_key(_stem(name)), []).append(name)
+            by_stem.setdefault(fold(_stem(name)), []).append(name)
 
     result = FolderPhotos()
     file_to_key: dict[str, str] = {}
@@ -125,10 +126,10 @@ def group_folder(names: list[str]) -> FolderPhotos:
 
     lowered: dict[str, str | None] = {}
     for f in file_to_key:
-        lowered[_key(f)] = None if _key(f) in lowered else f  # None: two names differ only in case
+        lowered[fold(f)] = None if fold(f) in lowered else f  # None: two names differ only in case
     for xmp in sidecars:
         target = _stem(xmp)
-        target_key = _key(target)
+        target_key = fold(target)
         if target_key in result.photos and target_key not in ambiguous:
             result.photos[target_key].append(xmp)  # IMG.xmp
         elif role_of(target) not in (None, "xmp") and (match := lowered.get(target_key)):

@@ -71,6 +71,13 @@ def partly_back(photo: str, file: str) -> str:
 
 def all_back(photo: str) -> str:
     return (
+        f"All of {photo} is back where it was. Choose Put them back to clear it from the "
+        "Holding area."
+    )
+
+
+def all_back_but_changed(photo: str) -> str:
+    return (
         f"All of {photo} is back where it was. Culler can't Put it back or Send to Trash "
         "it; this will be sorted out in a later version."
     )
@@ -263,14 +270,49 @@ def test_all_back_notice(lib: Lib) -> None:
         in_holding(lib, result.folder, r).rename(lib.path(r))
 
     assert notes(lib) == [Notice("all_back", result.batch_id, [side], all_back("IMG_0010.JPG"))]
-    # Neither action works on it (left as is for a later version).
+    # Empty still refuses it, and Put them back does what the notice says.
+    out = do_empty(lib, result.batch_id, never_trash, permanent=True)
+    assert out.emptied == []
+    assert out.refused == [Blocked(side, PARTLY_BACK)]
+    assert do_put_back(lib, result.batch_id).restored == [side]
+    assert all(lib.path(r).exists() for r in rels)
+    assert notes(lib) == []
+
+
+def test_all_back_notice_without_the_batch_folder(lib: Lib) -> None:
+    """The user also deleted the folders that were left empty."""
+    pid = lib.photo_of(SPACES)
+    result = moved(lib, [pid])
+    in_holding(lib, result.folder, SPACES).rename(lib.path(SPACES))
+    batch_dir = holding_root(lib.root) / result.folder
+    assert_in_temp(batch_dir)
+    for folder in sorted(batch_dir.rglob("*"), reverse=True):
+        folder.rmdir()
+    batch_dir.rmdir()
+    assert notes(lib) == [
+        Notice("all_back", result.batch_id, [pid], all_back(name_of(SPACES))),
+    ]
+    assert do_put_back(lib, result.batch_id).restored == [pid]
+
+
+def test_all_back_notice_when_a_file_changed(lib: Lib) -> None:
+    side = lib.photo_of(sidecar_photo(lib))
+    result = moved(lib, [side])
+    rels = files_of(lib, side)
+    for r in rels:
+        in_holding(lib, result.folder, r).rename(lib.path(r))
+    lib.path(rels[2]).write_bytes(b"edited since")
+
+    assert notes(lib) == [
+        Notice("all_back", result.batch_id, [side], all_back_but_changed("IMG_0010.JPG"))
+    ]
+    # Neither action works on it.
     back = do_put_back(lib, result.batch_id)
     assert back.restored == []
     assert back.not_restored == [
         Blocked(side, f"Something named {name_of(rels[0])} is already where it was.")
     ]
     out = do_empty(lib, result.batch_id, never_trash, permanent=True)
-    assert out.emptied == []
     assert out.refused == [Blocked(side, PARTLY_BACK)]
     assert all(lib.path(r).exists() for r in rels)  # nothing touched
 

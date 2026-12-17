@@ -251,6 +251,23 @@ def test_a_held_photo_shows_what_was_moved(rows: Rows) -> None:
     assert browse.thumb(rows.conn, photo) == page.photos[0].thumb
 
 
+@pytest.mark.parametrize("folder", ["a/b", ""])
+def test_a_held_photo_shows_its_folder_after_giving_it_up(rows: Rows, folder: str) -> None:
+    """A new file took its name, so the catalog has it under the Holding area (R22)."""
+    library = rows.library()
+    photo = rows.photo(library, "IMG.jpg", folder=folder)
+    batch = rows.hold(library, photo)
+    before = browse.photo(rows.conn, photo)
+    where = f".culler-holding/some batch/{folder}".rstrip("/")
+    rows.conn.execute("UPDATE photos SET folder = ? WHERE id = ?", (where, photo))
+    rows.conn.execute(
+        "UPDATE files SET rel_path = ? WHERE photo_id = ?", (f"{where}/IMG.jpg", photo)
+    )
+    assert before.photo.folder == folder
+    assert browse.photo(rows.conn, photo) == before
+    assert browse.batch_photos_page(rows.conn, batch, limit=9).photos == (before.photo,)
+
+
 def test_held_photos_are_in_the_order_of_the_times_they_show(rows: Rows) -> None:
     """Not the time of a newer file that now sits at the old place of one of them."""
     library = rows.library()

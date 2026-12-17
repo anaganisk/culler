@@ -173,6 +173,31 @@ def partly_back(root: Path, gone_rel_paths: Sequence[str]) -> bool:
     return False
 
 
+def back_by_hand(root: Path, folder: str, rel_path: str, size: int, mtime_ns: int) -> bool:
+    """This file of batch `folder` was moved back to its old place by hand: it is there, a
+    regular file with the journal's size and modified time, and no longer in the holding area.
+
+    Where the batch folder itself is gone, its files aren't in the holding area either.
+    """
+    orig = safe_path(root, rel_path)
+    held = held_path(root, folder, rel_path)
+    if orig is None or held is None:
+        return False
+    try:
+        st = extended(orig).lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or (st.st_size, st.st_mtime_ns) != (size, mtime_ns):
+        return False
+    try:
+        extended(held).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:  # can't look, so it may still be there
+        return False
+    return False
+
+
 def held_no_access(root: Path, folder: str, rel_path: str) -> bool:
     """Culler isn't allowed to look at this file of batch `folder` in the holding area."""
     if _plain_parts(folder) != [folder]:

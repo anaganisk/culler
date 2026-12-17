@@ -77,6 +77,7 @@ class WalkResult:
     skipped_links: list[str] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (rel path, message)
     unreadable_dirs: list[str] = field(default_factory=list)
+    unreadable_files: set[str] = field(default_factory=set)  # listed, but couldn't be looked at
 
 
 def _join(folder: str, name: str) -> str:
@@ -97,6 +98,7 @@ def walk(root: Path) -> WalkResult:
             continue
         for entry in entries:
             rel = _join(folder, entry.name)
+            is_file = False
             try:
                 attrs = _win_attrs(entry) if on_windows else 0
                 if entry.is_symlink() or entry.is_junction() or attrs & _WIN_REPARSE:
@@ -111,8 +113,13 @@ def walk(root: Path) -> WalkResult:
                     and not entry.name.startswith(".")
                     and role_of(entry.name) is not None
                 ):
+                    is_file = True
                     st = entry.stat(follow_symlinks=False)
                     result.files.append(Found(folder, entry.name, st.st_size, st.st_mtime_ns))
             except OSError as exc:
                 result.errors.append((rel, exc.strerror or str(exc)))
+                if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                    result.unreadable_files.add(rel)
+                    if not is_file:  # it may be a folder
+                        result.unreadable_dirs.append(rel)
     return result

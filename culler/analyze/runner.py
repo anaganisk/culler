@@ -51,9 +51,13 @@ IS_SOURCE_SQL = f"""NOT EXISTS (
 _SOURCE_FILE = f"""
     SELECT f.id, f.rel_path, f.role FROM files f
     WHERE f.photo_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {IS_SOURCE_SQL}"""
-# Files of a photo in the holding area aren't at their paths: they wait until put back.
+# Files of a photo in the holding area aren't at their paths: they wait until put back. Those of
+# a photo whose move was cut short may not be either: they wait until that is settled.
 _NOT_HELD = """NOT EXISTS (
-    SELECT 1 FROM photos hp WHERE hp.id = f.photo_id AND hp.held_batch_id IS NOT NULL)"""
+    SELECT 1 FROM photos hp WHERE hp.id = f.photo_id AND hp.held_batch_id IS NOT NULL)
+    AND (f.photo_id IS NULL OR f.photo_id NOT IN (
+        SELECT b.photo_id FROM batches t JOIN batch_files b ON b.batch_id = t.id
+        WHERE t.state = 'moving' AND b.moved = 0))"""
 _TODO = f"""
     FROM files f
     WHERE f.library_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {_NOT_HELD}

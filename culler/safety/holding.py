@@ -1,9 +1,9 @@
 """The holding area after a move: Put them back, and empty it (SAFETY.md step 3, Undo).
 
-Both act only on a batch's own journal (`batch_files`), never on today's `files` rows: a
-same-named file that turned up at a held photo's old place may have been linked to it by
-a rescan, and it must never be moved or removed for that. Emptying is the only code in
-Culler that destroys photos; it touches nothing but regular files inside
+Both act only on a batch's own journal (`batch_files`), never on today's `files` rows: a held
+photo may have given up its names there to new files at its old place
+(`culler/catalog/names.py`), and those must never be moved or removed. Emptying is the only
+code in Culler that destroys photos; it touches nothing but regular files inside
 `<library>/.culler-holding/<batch>/`.
 
 Lock order: `MOVE_LOCK` first, then short `catalog.write()` transactions. Disk work
@@ -12,6 +12,7 @@ happens outside write transactions.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -19,11 +20,13 @@ from pathlib import Path
 
 import send2trash
 
+from culler.catalog import names
 from culler.catalog.db import Catalog
 from culler.paths import extended
 from culler.safety.checks import (
     Blocked,
     Reasons,
+    back_by_hand,
     gone_from_holding,
     held_no_access,
     held_path,
@@ -79,6 +82,8 @@ class EmptyResult:
 class _Row:
     file_id: int
     rel_path: str
+    size: int
+    mtime_ns: int
     moved: bool
 
 
@@ -158,9 +163,9 @@ def _held_ids(catalog: Catalog, batch_id: int) -> list[int]:
 
 def _rows(catalog: Catalog, batch_id: int, photo_id: int) -> list[_Row]:
     return [
-        _Row(int(r[0]), str(r[1]), bool(r[2]))
+        _Row(int(r[0]), str(r[1]), int(r[2]), int(r[3]), bool(r[4]))
         for r in catalog.conn.execute(
-            "SELECT file_id, rel_path, moved FROM batch_files "
+            "SELECT file_id, rel_path, size, mtime_ns, moved FROM batch_files "
             "WHERE batch_id = ? AND photo_id = ? ORDER BY rel_path",
             (batch_id, photo_id),
         )
@@ -180,6 +185,10 @@ def put_back(
     stays held (any of its files already returned go back) with a reason. Restored photos
     leave the holding area; their flags (Keep, Set aside) and journal rows stay. The batch
     becomes `restored` when it holds no photo.
+
+    A photo whose files were all moved back by hand, unchanged, counts as restored and no
+    file is touched (R23). If new files had taken a photo's names in the catalog, it gets
+    them back (R22).
 
     Any exception other than PlanError means the batch needs recovery: it is left
     `moving` for `recover_interrupted`, which the next confirm, put back or empty runs.
@@ -210,15 +219,24 @@ def put_back(
             with catalog.write() as w:
                 w.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (batch_id,))
             for pid in wanted:
-                reason = _put_back_photo(info, _rows(catalog, batch_id, pid))
+                rows = _rows(catalog, batch_id, pid)
+                reason = _put_back_photo(info, rows)
                 if reason is not None:
                     reasons[pid] = reason
                     continue
+                paths = {r.file_id: r.rel_path for r in rows}
+                renamed = names.gave_up(catalog.conn, pid)
+                there: set[str] = set()
+                if renamed:
+                    rivals = names.rival_files(catalog.conn, pid, paths)
+                    there = _others_there(info.root, rivals, paths.values())
                 with catalog.write() as w:
                     w.execute(
                         "UPDATE photos SET held_batch_id = NULL WHERE id = ? AND held_batch_id = ?",
                         (pid, batch_id),
                     )
+                    if renamed:
+                        names.take_back(w, pid, paths, there)
                 restored.append(pid)
             if was != "moving":
                 _settle(catalog, batch_id, "restored")
@@ -240,6 +258,42 @@ def _settle(catalog: Catalog, batch_id: int, done: str) -> None:
         )
 
 
+def _others_there(root: Path, rel_paths: Iterable[str], mine: Iterable[str]) -> set[str]:
+    """Which of these files are on the disk. One of `mine` (the files just put back) that
+    answers to another spelling of its name isn't one of them. If Culler can't look, it is."""
+
+    def look(rel_path: str) -> os.stat_result | None:
+        path = safe_path(root, rel_path)
+        if path is None:
+            raise OSError(f"Not a safe path: {rel_path}")
+        try:
+            return extended(path).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    own: list[os.stat_result] = []
+    for rel in mine:
+        try:
+            st = look(rel)
+        except OSError:
+            continue
+        if st is not None:
+            own.append(st)
+    there: set[str] = set()
+    for rel in rel_paths:
+        try:
+            st = look(rel)
+        except OSError:
+            there.add(rel)
+            continue
+        if st is not None and not any(
+            os.path.samestat(st, o) and (st.st_size, st.st_mtime_ns) == (o.st_size, o.st_mtime_ns)
+            for o in own
+        ):
+            there.add(rel)
+    return there
+
+
 def _make_parents(root: Path, rel_path: str) -> bool:
     """Create the missing folders of `rel_path` under root, one by one, none a link."""
     current = root
@@ -254,7 +308,8 @@ def _make_parents(root: Path, rel_path: str) -> bool:
 
 
 def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
-    """Move one held photo's files back, all or nothing. Returns why not, or None.
+    """Move one held photo's files back, all or nothing. Returns why not, or None. If they
+    were all moved back by hand already, unchanged, there is nothing to do.
 
     Raises NeedsRecovery if a rename fails and returning the files already moved back
     fails too.
@@ -268,6 +323,8 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
         if dst is None:
             return f"Couldn't put it back ({_PLACE_UNSAFE})."
         if lexists(extended(dst)):
+            if all(back_by_hand(root, folder, f.rel_path, f.size, f.mtime_ns) for f in rows):
+                return None
             name = r.rel_path.rsplit("/", 1)[-1]
             return f"Something named {name} is already where it was."
     if any(gone_from_holding(root, folder, r.rel_path) for r in rows):

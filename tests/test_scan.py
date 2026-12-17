@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import errno
 import io
 import os
 import shutil
@@ -13,9 +14,14 @@ import pytest
 
 from culler.catalog.db import Catalog
 from culler.paths import LibraryUnreachable, extended
+from culler.safety.move import recover_interrupted
 from culler.scan.scanner import ScanReport, add_library, scan_library
+from tests import held_library
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest, build_stub_library
+from tests.held_library import HeldLibrary, nothing_new
+
+small = held_library.small
 
 Snapshot = dict[str, tuple[int, int, bool]]
 
@@ -346,3 +352,310 @@ def test_a_library_that_is_not_there_is_not_scanned(catalog: Catalog, tmp_path: 
         scan_library(catalog, library)
     assert str(info.value) == f"Culler can't reach {root}. Connect the drive and try again."
     assert list(catalog.conn.iterdump()) == before
+
+
+# --- files the scan can list but can't look at ------------------------------------------------
+
+
+class _Entry:
+    """A folder entry that can be listed, but not looked at."""
+
+    def __init__(self, entry: os.DirEntry[str], error: OSError) -> None:
+        self._entry, self._error = entry, error
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._entry, name)
+
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        raise self._error
+
+
+def _cant_look(monkeypatch: pytest.MonkeyPatch, name: str, code: int) -> None:
+    real = os.scandir
+
+    def scandir(path: str) -> list[Any]:
+        error = OSError(code, os.strerror(code))
+        return [_Entry(e, error) if e.name == name else e for e in real(path)]
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows reads attributes another way")
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
+def test_a_file_that_cant_be_looked_at_is_left_as_it_was(
+    small: HeldLibrary, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    small.write("a/IMG.jpg", "a/IMG.CR3", "a/other.jpg")
+    small.scan()
+    photo, before = small.photo("a/IMG.jpg"), small.rows()
+    _cant_look(monkeypatch, "IMG.jpg", code)
+    report = small.scan()
+    assert (report.missing, report.errors) == (0, [("a/IMG.jpg", os.strerror(code))])
+    assert small.rows() == before
+    # Also when its folder is paired again, because something else in it is new.
+    small.write("a/new.jpg")
+    assert small.scan().new == 1
+    assert small.photo("a/IMG.jpg") == small.photo("a/IMG.CR3") == photo
+    assert small.current()["a/IMG.jpg"] == photo
+    monkeypatch.undo()
+    assert nothing_new(small.scan())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows reads attributes another way")
+def test_a_file_that_goes_away_while_scanning_is_missing(
+    small: HeldLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small.write("IMG.jpg", "other.jpg")
+    small.scan()
+    _cant_look(monkeypatch, "IMG.jpg", errno.ENOENT)
+    assert small.scan().missing == 1
+    assert list(small.current()) == ["other.jpg"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_a_folder_that_only_lists_its_files_is_not_marked_missing(small: HeldLibrary) -> None:
+    small.write("a/IMG.jpg", "a/b/IMG.jpg", "c.jpg")
+    small.scan()
+    before = small.rows()
+    small.path("a").chmod(0o444)
+    try:
+        report = small.scan()
+    finally:
+        small.path("a").chmod(0o755)
+    assert report.missing == 0 and "a/IMG.jpg" in dict(report.errors)
+    assert small.rows() == before
+
+
+# --- held photos keep their records (R22) -----------------------------------------------------
+
+RAW_JPEG_XMP = ("a/IMG.CR3", "a/IMG.jpg", "a/IMG.xmp")
+
+# What was held, and what turns up at its old place.
+TAKEN = {
+    "the same name and another extension": (("a/IMG.jpg",), ("a/IMG.jpg", "a/IMG.png")),
+    "only the same name": (("a/IMG.jpg",), ("a/IMG.jpg",)),
+    "only another extension": (("a/IMG.jpg",), ("a/IMG.png",)),
+    "upper and lower case": (("a/IMG.jpg",), ("a/img.JPG",)),
+    "a pair and its sidecar": (RAW_JPEG_XMP, RAW_JPEG_XMP),
+    "part of a pair": (RAW_JPEG_XMP, ("a/IMG.jpg", "a/IMG.xmp")),
+    "only a sidecar": (RAW_JPEG_XMP, ("a/IMG.xmp",)),
+    "the top folder": (("IMG.jpg",), ("IMG.jpg", "IMG.png")),
+}
+taken = pytest.mark.parametrize(("held", "new"), TAKEN.values(), ids=TAKEN.keys())
+
+
+@taken
+def test_new_files_at_a_held_photos_place_are_photos_of_their_own(
+    small: HeldLibrary, held: tuple[str, ...], new: tuple[str, ...]
+) -> None:
+    small.write(*held, "a/other.jpg")
+    small.scan()
+    photo, other = small.photo(held[0]), small.photo("a/other.jpg")
+    batch = small.hold(photo)
+    before = small.shown(photo)
+    assert before.photo.thumb is not None and before.photo.taken_at is not None
+
+    small.write(*new)
+    disk = small.disk()
+    report = small.scan()
+
+    assert (report.new, report.changed, report.returned, report.missing) == (len(new), 0, 0, 0)
+    assert small.shown(photo) == before  # its name, folder, mark, time, picture and files
+    assert small.in_batch(batch) == [photo]
+    images = {rel for rel in new if not rel.endswith(".xmp")}
+    assert images <= set(small.current()) and photo not in small.current().values()
+    for rel in images:
+        shown = small.shown(small.photo(rel)).photo
+        assert (shown.flag, shown.thumb != before.photo.thumb) == (0, True)
+    assert small.photo("a/other.jpg") == other
+    assert small.disk() == disk
+    rows = small.rows()
+    assert nothing_new(small.scan())
+    assert small.rows() == rows
+
+
+def test_the_same_name_held_in_two_batches(small: HeldLibrary) -> None:
+    held = {}
+    for _ in range(2):
+        small.write("a/IMG.jpg")
+        small.scan()
+        photo = small.photo("a/IMG.jpg")
+        batch = small.hold(photo)
+        held[batch] = (photo, small.shown(photo))
+    small.write("a/IMG.jpg")
+    assert small.scan().new == 1
+    assert len({photo for photo, _ in held.values()} | {small.photo("a/IMG.jpg")}) == 3
+    for batch, (photo, before) in held.items():
+        assert small.shown(photo) == before
+        assert small.in_batch(batch) == [photo]
+    assert nothing_new(small.scan())
+
+
+def test_a_file_moved_back_by_hand_is_not_a_new_photo(small: HeldLibrary) -> None:
+    small.write(*RAW_JPEG_XMP)
+    small.scan()
+    photo = small.photo("a/IMG.jpg")
+    batch = small.hold(photo)
+    before, rows = small.shown(photo), small.rows()
+    small.back_by_hand(batch, "a/IMG.jpg")
+    assert nothing_new(small.scan())
+    assert small.rows() == rows
+    # A new file beside it is a photo of its own, and the one moved back still isn't.
+    small.write("a/IMG.png")
+    assert small.scan().new == 1
+    assert small.current() == {"a/IMG.png": small.photo("a/IMG.png")}
+    assert small.shown(photo) == before and small.photo("a/IMG.png") != photo
+    assert nothing_new(small.scan())
+
+
+def test_a_copy_of_a_held_file_is_a_different_file(small: HeldLibrary) -> None:
+    """The same size and time, but the held file is still in the Holding area."""
+    small.write("IMG.jpg")
+    small.scan()
+    photo = small.photo("IMG.jpg")
+    batch = small.hold(photo)
+    shutil.copy2(small.held_path(batch, "IMG.jpg"), small.path("IMG.jpg"))
+    assert small.scan().new == 1
+    assert small.photo("IMG.jpg") != photo and small.in_batch(batch) == [photo]
+
+
+def test_a_file_moved_back_to_a_name_taken_meanwhile(small: HeldLibrary, tmp_path: Path) -> None:
+    """The new file was catalogued, then replaced by the held one: only the new one is gone."""
+    small.write("IMG.jpg")
+    small.scan()
+    photo = small.photo("IMG.jpg")
+    batch = small.hold(photo)
+    before = small.shown(photo)
+    small.write("IMG.jpg")
+    small.scan()
+    small.take_away(tmp_path, "IMG.jpg")
+    small.back_by_hand(batch, "IMG.jpg")
+    report = small.scan()
+    assert (report.new, report.changed, report.returned, report.missing) == (0, 0, 0, 1)
+    assert small.current() == {} and small.shown(photo) == before
+
+
+def test_a_name_in_another_case_is_still_the_file_moved_back(small: HeldLibrary) -> None:
+    small.write("IMG.jpg")
+    small.scan()
+    if not small.path("img.JPG").exists():
+        pytest.skip("case-sensitive file system")
+    batch = small.hold(small.photo("IMG.jpg"))
+    small.held_path(batch, "IMG.jpg").rename(small.path("img.JPG"))
+    rows = small.rows()
+    assert nothing_new(small.scan())
+    assert small.rows() == rows
+
+
+def _moving(small: HeldLibrary, batch: int, *, moved: bool = True) -> None:
+    """The batch as a crash leaves it: while putting back, or (not `moved`) while moving."""
+    with small.cat.write() as conn:
+        conn.execute("UPDATE batches SET state = 'moving' WHERE id = ?", (batch,))
+        if not moved:
+            conn.execute("UPDATE batch_files SET moved = 0 WHERE batch_id = ?", (batch,))
+            conn.execute("UPDATE photos SET held_batch_id = NULL WHERE held_batch_id = ?", (batch,))
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_files_of_a_moving_batch_are_never_marked_missing(small: HeldLibrary, moved: bool) -> None:
+    small.write(*RAW_JPEG_XMP)
+    small.scan()
+    photo = small.photo("a/IMG.jpg")
+    batch = small.hold(photo)
+    _moving(small, batch, moved=moved)
+    small.back_by_hand(batch, "a/IMG.jpg")  # one file in each place, and one in neither
+    small.held_path(batch, "a/IMG.xmp").unlink()
+    rows = small.rows()
+    small.write("a/new.jpg")  # so its folder is paired again
+    report = small.scan()
+    assert (report.new, report.changed, report.missing) == (1, 0, 0)
+    after = small.rows()
+    assert {r for r in after["photos"] if r[0] == photo} == {
+        r for r in rows["photos"] if r[0] == photo
+    }
+    assert set(rows["files"]) <= set(after["files"])
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_photo_that_recovery_puts_back_gets_its_names_back(
+    small: HeldLibrary, tmp_path: Path, moved: bool
+) -> None:
+    """It gave them up to a new file, which is gone again by then."""
+    small.write(*RAW_JPEG_XMP)
+    small.scan()
+    photo = small.photo("a/IMG.jpg")
+    before, names = small.shown(photo), small.names(photo)
+    batch = small.hold(photo)
+    _moving(small, batch, moved=moved)
+    small.write("a/IMG.jpg")
+    small.scan()
+    assert small.photo("a/IMG.jpg") != photo
+    small.take_away(tmp_path, "a/IMG.jpg")
+    small.back_by_hand(batch, "a/IMG.CR3")  # so recovery puts the rest back
+    assert recover_interrupted(small.cat, small.lib) == []
+    assert small.shown(photo).files == before.files  # already, before the next scan
+    disk = small.disk()
+    assert nothing_new(small.scan())
+    assert small.names(photo) == names
+    assert small.current() == dict.fromkeys(RAW_JPEG_XMP, photo)
+    assert small.shown(photo).photo.thumb == before.photo.thumb
+    assert small.disk() == disk
+
+
+def test_a_photo_that_recovery_puts_back_and_that_is_gone_again(
+    small: HeldLibrary, tmp_path: Path
+) -> None:
+    small.write("a/IMG.jpg")
+    small.scan()
+    photo = small.photo("a/IMG.jpg")
+    batch = small.hold(photo)
+    small.write("a/IMG.jpg")
+    small.scan()
+    small.take_away(tmp_path, "a/IMG.jpg")
+    _moving(small, batch)
+    small.back_by_hand(batch, "a/IMG.jpg")
+    assert recover_interrupted(small.cat, small.lib) == []
+    small.take_away(tmp_path, "a/IMG.jpg")
+    small.write("a/IMG.jpg")  # and another file is there now
+    small.scan()
+    assert _photo_status(small.cat, photo) == "missing"
+    assert list(small.current()) == ["a/IMG.jpg"]
+    assert nothing_new(small.scan())
+
+
+def test_a_scan_that_fails_leaves_the_names_alone(
+    small: HeldLibrary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Giving names up and recording the new files happen together or not at all."""
+    small.write("IMG.jpg")
+    small.scan()
+    small.hold(small.photo("IMG.jpg"))
+    small.write("IMG.jpg", "IMG.png")
+    before = small.rows()
+
+    def fail(*_: object) -> None:
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr("culler.scan.scanner._pair_folder", fail)
+    with pytest.raises(RuntimeError):
+        small.scan()
+    assert small.rows() == before
+
+
+def test_with_nothing_held_a_rescan_asks_the_same_however_many_files(small: HeldLibrary) -> None:
+    def statements() -> int:
+        asked: list[str] = []
+        small.cat.conn.set_trace_callback(asked.append)
+        scan_library(small.cat, small.lib)
+        small.cat.conn.set_trace_callback(None)
+        return len(asked)
+
+    small.write("a/1.jpg")
+    small.scan()
+    few = statements()
+    small.write(*(f"a/{n}.jpg" for n in range(2, 40)))
+    small.scan()
+    assert statements() == few

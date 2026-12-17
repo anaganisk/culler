@@ -21,6 +21,7 @@ from typing import Final, Literal, Protocol
 
 from culler.analyze.runner import IS_SOURCE_SQL
 from culler.catalog.flags import KEEP, SET_ASIDE
+from culler.catalog.names import original
 
 PileKind = Literal["burst", "lookalikes"]
 
@@ -218,7 +219,8 @@ def photo_files(conn: sqlite3.Connection, photo_ids: Iterable[int]) -> dict[int,
         """,
         (ids, ids, ids),
     ):
-        out.setdefault(int(r[0]), []).append(PhotoFile(int(r[1]), str(r[2]), str(r[3]), int(r[4])))
+        file = PhotoFile(int(r[1]), original(str(r[2])), str(r[3]), int(r[4]))
+        out.setdefault(int(r[0]), []).append(file)
     return out
 
 
@@ -277,7 +279,7 @@ def _cards(conn: sqlite3.Connection, photo_ids: Sequence[int]) -> dict[int, Phot
             id=pid,
             library_id=int(r["library_id"]),
             name=main_name(mine) if mine else str(r["key"]),
-            folder=str(r["folder"]),
+            folder=original(str(r["folder"])),  # a held photo may have given it up
             flag=int(r["flag"]),
             taken_at=a["taken_at"] if a else None,
             camera=a["camera"] if a else None,
