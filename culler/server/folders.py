@@ -41,12 +41,18 @@ def _is_text(path: str) -> bool:
     return True
 
 
+def _by_number(path: Path) -> bool:
+    """Under `/.vol`, where a Mac finds a folder by its file number. Such a path doesn't say
+    what the folder is in, so nobody could tell that it is inside a library."""
+    return sys.platform == "darwin" and path.parts[1:2] == (".vol",)
+
+
 def _resolve(path: str) -> Path:
     """The real folder behind an absolute path, links followed."""
     try:
         if _is_text(path) and Path(path).is_absolute():
             real = Path(path).resolve()
-            if _is_text(str(real)):
+            if _is_text(str(real)) and not _by_number(Path(path)) and not _by_number(real):
                 return real
     except (OSError, RuntimeError, ValueError):  # too long, a loop of links, odd characters
         pass

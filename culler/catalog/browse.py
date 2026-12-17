@@ -30,20 +30,28 @@ _IDS: Final = "(SELECT value FROM json_each(?))"  # one parameter, however many 
 _RANK: Final = {"jpeg": 0, "heic": 1, "image": 2, "raw": 3}  # as analysis ranks them
 _TILES: Final = struct.Struct("24f")
 
-# When photo `p` was taken, as text that sorts; '~' (after every digit) if unknown. Read from
-# its measured file: for a held photo the best one its batch holds (`_measured`'s rule), for
-# one that went missing any file that has a time, so a page can still go on after it.
-_TAKEN: Final = f"""coalesce(CASE WHEN p.held_batch_id IS NULL THEN (
+_UNKNOWN: Final = "'~'"  # as a capture time: after every digit, so it sorts last
+
+# When photo `p`, which isn't held, was taken, as text that sorts. Read from its measured file,
+# or for a photo that went missing from any file that has a time, so a page can still go on
+# after it.
+_TAKEN: Final = f"""coalesce((
     SELECT a.taken_at FROM files f LEFT JOIN analysis a ON a.file_id = f.id
     WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
-    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1)
-ELSE (
-    SELECT a.taken_at FROM batch_files b JOIN files f ON f.id = b.file_id
-    LEFT JOIN analysis a ON a.file_id = f.id
-    WHERE b.batch_id = p.held_batch_id AND b.photo_id = p.id AND f.role != 'xmp'
-    ORDER BY CASE f.role WHEN 'jpeg' THEN 0 WHEN 'heic' THEN 1 WHEN 'image' THEN 2 ELSE 3 END,
-             f.id LIMIT 1)
-END, '~')"""
+    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), {_UNKNOWN})"""
+
+# The same for every photo of one batch, from the best file the batch holds (`_measured`'s
+# rule). Read in one go: `batch_files` can't be searched by photo, so asking for one photo at
+# a time would read the whole batch for each.
+_BATCH_TAKEN: Final = f"""
+    SELECT photo_id AS id, coalesce(taken_at, {_UNKNOWN}) AS at FROM (
+        SELECT b.photo_id, a.taken_at, row_number() OVER (PARTITION BY b.photo_id ORDER BY
+            CASE f.role WHEN 'jpeg' THEN 0 WHEN 'heic' THEN 1 WHEN 'image' THEN 2 ELSE 3 END,
+            f.id) AS place
+        FROM batch_files b CROSS JOIN files f ON f.id = b.file_id
+        LEFT JOIN analysis a ON a.file_id = f.id
+        WHERE b.batch_id = ? AND f.role != 'xmp')
+    WHERE place = 1"""
 
 
 @dataclass(frozen=True)
@@ -195,13 +203,14 @@ def photo_files(conn: sqlite3.Connection, photo_ids: Iterable[int]) -> dict[int,
         WHERE p.id IN {_IDS} AND p.held_batch_id IS NULL AND f.state = 'present'
         UNION ALL
         SELECT b.photo_id, b.file_id, b.rel_path, f.role, b.size
-        FROM photos p
-        JOIN batch_files b ON b.batch_id = p.held_batch_id AND b.photo_id = p.id
-        JOIN files f ON f.id = b.file_id
-        WHERE p.id IN {_IDS}
+        FROM batch_files b  -- read once per batch, not once per photo (see _BATCH_TAKEN)
+        CROSS JOIN photos p ON p.id = b.photo_id AND p.held_batch_id = b.batch_id
+        CROSS JOIN files f ON f.id = b.file_id
+        WHERE b.batch_id IN (SELECT held_batch_id FROM photos WHERE id IN {_IDS})
+          AND b.photo_id IN {_IDS}
         ORDER BY 1, 2
         """,
-        (ids, ids),
+        (ids, ids, ids),
     ):
         out.setdefault(int(r[0]), []).append(PhotoFile(int(r[1]), str(r[2]), str(r[3]), int(r[4])))
     return out
@@ -283,34 +292,33 @@ def _cut(ids: list[int], limit: int) -> tuple[list[int], int | None]:
     return page, page[-1] if len(ids) > limit else None
 
 
+def _batch_time(conn: sqlite3.Connection, batch_id: int, photo_id: int) -> str | None:
+    """When a photo of this batch was taken. None if the batch never held it."""
+    row = conn.execute(
+        f"SELECT at FROM ({_BATCH_TAKEN}) WHERE id = ?", (batch_id, photo_id)
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def _photo_page(
     conn: sqlite3.Connection,
-    library_id: int,
-    where: str,
+    listed: str,
     args: tuple[int, ...],
-    after: int | None,
+    start: tuple[str, int],
+    total: int,
     limit: int,
 ) -> PhotoPage:
-    start = ("", 0)
-    if after is not None:
-        row = conn.execute(
-            f"SELECT {_TAKEN} FROM photos p WHERE p.id = ? AND p.library_id = ?",
-            (after, library_id),
-        ).fetchone()
-        if row is None:
-            raise NotFound(f"No photo {after} in library {library_id}")
-        start = (str(row[0]), after)
-    total = conn.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
+    """The photos that `listed` selects as (id, at), in order, after `start`."""
     rows = conn.execute(
         f"""
-        WITH taken AS MATERIALIZED (SELECT p.id, {_TAKEN} AS at FROM photos p WHERE {where})
-        SELECT id FROM taken WHERE (at, id) > (?, ?) ORDER BY at, id LIMIT ?
+        WITH listed AS MATERIALIZED ({listed})
+        SELECT id FROM listed WHERE (at, id) > (?, ?) ORDER BY at, id LIMIT ?
         """,
         (*args, *start, limit + 1),
     )
     ids, next_id = _cut([int(r[0]) for r in rows], limit)
     cards = _cards(conn, ids)
-    return PhotoPage(tuple(cards[i] for i in ids), next_id, int(total))
+    return PhotoPage(tuple(cards[i] for i in ids), next_id, total)
 
 
 def photos_page(
@@ -323,23 +331,49 @@ def photos_page(
 ) -> PhotoPage:
     """Current photos by capture time, then id; photos without a time come last. `after` may
     have left the list since. Raises NotFound if it isn't a photo of this library."""
-    where, args = f"p.library_id = ? AND {CURRENT_SQL}", (library_id,)
+    where = f"p.library_id = ? AND {CURRENT_SQL}"
+    args: tuple[int, ...] = (library_id,)
+    if flag is not None:
+        where, args = f"{where} AND p.flag = ?", (*args, flag)
     with _one_moment(conn):
-        if flag is None:
-            return _photo_page(conn, library_id, where, args, after, limit)
-        return _photo_page(conn, library_id, f"{where} AND p.flag = ?", (*args, flag), after, limit)
+        start = ("", 0)
+        if after is not None:
+            row = conn.execute(
+                f"SELECT {_TAKEN}, p.held_batch_id FROM photos p WHERE p.id = ? "
+                "AND p.library_id = ?",
+                (after, library_id),
+            ).fetchone()
+            if row is None:
+                raise NotFound(f"No photo {after} in library {library_id}")
+            at = None if row[1] is None else _batch_time(conn, int(row[1]), after)
+            start = (at or str(row[0]), after)
+        total = conn.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
+        listed = f"SELECT p.id, {_TAKEN} AS at FROM photos p WHERE {where}"
+        return _photo_page(conn, listed, args, start, int(total), limit)
 
 
 def batch_photos_page(
     conn: sqlite3.Connection, batch_id: int, *, after: int | None = None, limit: int
 ) -> PhotoPage:
-    """The photos a batch of the holding area still holds, in the same order. Raises NotFound
-    for an unknown batch, or an `after` that isn't a photo of its library."""
+    """The photos a batch of the holding area still holds, in the same order. `after` may have
+    been put back since. Raises NotFound for an unknown batch, or if `after` was never in it."""
     with _one_moment(conn):
-        row = conn.execute("SELECT library_id FROM batches WHERE id = ?", (batch_id,)).fetchone()
-        if row is None:
+        if conn.execute("SELECT 1 FROM batches WHERE id = ?", (batch_id,)).fetchone() is None:
             raise NotFound(f"No batch {batch_id}")
-        return _photo_page(conn, int(row[0]), "p.held_batch_id = ?", (batch_id,), after, limit)
+        start = ("", 0)
+        if after is not None:
+            at = _batch_time(conn, batch_id, after)
+            if at is None:
+                raise NotFound(f"No photo {after} in batch {batch_id}")
+            start = (at, after)
+        total = conn.execute(
+            "SELECT count(*) FROM photos WHERE held_batch_id = ?", (batch_id,)
+        ).fetchone()[0]
+        listed = f"""
+            SELECT p.id, coalesce(t.at, {_UNKNOWN}) AS at
+            FROM photos p LEFT JOIN ({_BATCH_TAKEN}) t ON t.id = p.id
+            WHERE p.held_batch_id = ?"""
+        return _photo_page(conn, listed, (batch_id, batch_id), start, int(total), limit)
 
 
 def is_held(conn: sqlite3.Connection, photo_id: int) -> bool:

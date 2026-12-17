@@ -420,6 +420,29 @@ def test_the_whole_mac_disk_overlaps_both_ways(tmp_path: Path, top: Path) -> Non
         assert not folders.Place(top).same(folders.Place(inner))
 
 
+@mac_only
+def test_folders_by_file_number_are_refused(empty: TestClient, tmp_path: Path) -> None:
+    """/.vol/<disk>/<file number> names a folder without saying what it is in."""
+    inside = tmp_path / "Photos" / "2024"
+    package = tmp_path / "Photos Library.photoslibrary" / "originals"
+    for folder in (inside, package):
+        folder.mkdir(parents=True)
+    assert _add(empty, inside.parent).status_code == 201
+    paths: list[str | Path] = []
+    for folder in (inside, package):
+        st = folder.stat()
+        number = f"{st.st_dev}/{st.st_ino}"
+        link = folder.with_name("link")
+        link.symlink_to(f"/.vol/{number}")
+        paths += [f"/.vol/{number}", f"/tmp/../../.vol/{number}", link]
+    for path in paths:
+        assert Path(path).resolve().is_dir(), path
+        _refused(_add(empty, path), 422, "not_a_folder", NOT_A_FOLDER)
+        response = empty.get("/api/folders", params={"path": str(path)})
+        _refused(response, 422, "not_a_folder", NOT_A_FOLDER)
+    assert len(empty.get("/api/libraries").json()["libraries"]) == 1
+
+
 def test_other_apps_libraries_are_refused(empty: TestClient, tmp_path: Path) -> None:
     package = tmp_path / "Photos Library.photoslibrary"
     inside = package / "originals" / "A"

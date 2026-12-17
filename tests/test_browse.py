@@ -276,6 +276,37 @@ def test_held_photos_are_in_the_order_of_the_times_they_show(rows: Rows) -> None
         assert _ids(rest) == [early, late, unknown][i:]
 
 
+def test_a_held_photo_keeps_its_files_and_time_whatever_a_scan_links(rows: Rows) -> None:
+    """New files at its old place can make its name ambiguous. The next scan then gives its own
+    file rows to another photo, or a sidecar to none. The batch still says what it holds."""
+    library = rows.library()
+    late = rows.photo(library, "b.jpg", taken="2024-06-01 10:00:09")
+    early = rows.photo(library, "a.jpg", "a.xmp", taken="2024-06-01 10:00:01")
+    batch = rows.hold(library, late, early)
+    other = rows.photo(library, "a.heic")
+    rows.conn.execute("UPDATE files SET photo_id = ? WHERE rel_path = 'a.jpg'", (other,))
+    rows.conn.execute("UPDATE files SET photo_id = NULL WHERE rel_path = 'a.xmp'")
+    page = browse.batch_photos_page(rows.conn, batch, limit=9)
+    assert [(p.id, p.name, p.taken_at) for p in page.photos] == [
+        (early, "a.jpg", "2024-06-01 10:00:01"),
+        (late, "b.jpg", "2024-06-01 10:00:09"),
+    ]
+    files = browse.photo_files(rows.conn, [early])[early]
+    assert [f.rel_path for f in files] == ["a.jpg", "a.xmp"]
+    assert _ids(browse.batch_photos_page(rows.conn, batch, after=early, limit=9)) == [late]
+
+
+def test_paging_a_batch_goes_on_after_a_photo_that_was_put_back(rows: Rows) -> None:
+    library = rows.library()
+    photos = [rows.photo(library, taken=f"2024-06-01 10:00:0{i}") for i in range(3)]
+    batch = rows.hold(library, *photos)
+    rows.conn.execute("UPDATE photos SET held_batch_id = NULL WHERE id = ?", (photos[1],))
+    page = browse.batch_photos_page(rows.conn, batch, after=photos[1], limit=9)
+    assert (_ids(page), page.total) == (photos[2:], 2)
+    with pytest.raises(browse.NotFound):  # of this library, but never in this batch
+        browse.batch_photos_page(rows.conn, batch, after=rows.photo(library), limit=9)
+
+
 def test_a_missing_photo_is_not_found(rows: Rows) -> None:
     photo = rows.photo(rows.library(), missing=True)
     for unknown in (photo, 999):
@@ -524,6 +555,49 @@ def _get(http: TestClient, path: str) -> object:
     response = http.get(path)
     assert response.status_code == 200
     return response.json()
+
+
+@pytest.mark.slow
+def test_a_batch_of_10k_is_quick_to_browse(tmp_path: Path, catalog: Catalog) -> None:
+    """10,000 held RAW+JPEG photos."""
+    library = _big_library(tmp_path, catalog, 10_000)
+    conn = catalog.conn
+    with catalog.write():
+        conn.execute("UPDATE files SET photo_id = NULL WHERE role != 'jpeg'")
+        conn.execute(
+            "INSERT INTO files (library_id, photo_id, rel_path, role, size, mtime_ns) "
+            "SELECT library_id, photo_id, rel_path || '.CR3', 'raw', 9, 1 FROM files "
+            "WHERE role = 'jpeg'"
+        )
+        conn.execute(
+            "INSERT INTO batches (id, library_id, folder, created_at, state) "
+            "VALUES (1, ?, 'big', 1, 'held')",
+            (library,),
+        )
+        conn.execute(
+            "INSERT INTO batch_files SELECT 1, photo_id, id, rel_path, size, mtime_ns, 1 "
+            "FROM files WHERE photo_id IS NOT NULL"
+        )
+        conn.execute("UPDATE photos SET held_batch_id = 1")
+    http = client(make_ctx(catalog))
+    middle = browse.batch_photos_page(conn, 1, limit=500).next
+    assert middle is not None
+    times = {
+        "GET batch": _seconds(lambda: _get(http, "/api/batches/1/photos")),
+        "GET batch, 500 from the middle": _seconds(
+            lambda: _get(http, f"/api/batches/1/photos?limit=500&after={middle}")
+        ),
+        "GET photo": _seconds(lambda: _get(http, f"/api/photos/{middle}")),
+        "GET photos after a held one": _seconds(
+            lambda: _get(http, f"/api/libraries/{library}/photos?after={middle}")
+        ),
+        "GET holding": _seconds(lambda: _get(http, f"/api/libraries/{library}/holding")),
+        "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
+    }
+    page = browse.batch_photos_page(conn, 1, limit=1)
+    assert page.total >= 10_000
+    print("\n10k held: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
+    assert max(times.values()) < 0.5
 
 
 @pytest.mark.slow
