@@ -422,7 +422,8 @@ def test_the_whole_mac_disk_overlaps_both_ways(tmp_path: Path, top: Path) -> Non
 
 @mac_only
 def test_folders_by_file_number_are_refused(empty: TestClient, tmp_path: Path) -> None:
-    """/.vol/<disk>/<file number> names a folder without saying what it is in."""
+    """/.vol/<disk>/<file number> names a folder without saying what it is in. `/.nofollow` and
+    `/.resolve/<n>` are other ways to write any path, that one too."""
     inside = tmp_path / "Photos" / "2024"
     package = tmp_path / "Photos Library.photoslibrary" / "originals"
     for folder in (inside, package):
@@ -435,6 +436,11 @@ def test_folders_by_file_number_are_refused(empty: TestClient, tmp_path: Path) -
         link = folder.with_name("link")
         link.symlink_to(f"/.vol/{number}")
         paths += [f"/.vol/{number}", f"/tmp/../../.vol/{number}", link]
+        for other in ("/.nofollow", "/.resolve/1"):
+            paths += [f"{other}/.vol/{number}", f"{other}{folder.resolve()}"]
+            link = folder.with_name(f"link {other[2:5]}")
+            link.symlink_to(f"{other}/.vol/{number}")
+            paths.append(link)
     for path in paths:
         assert Path(path).resolve().is_dir(), path
         _refused(_add(empty, path), 422, "not_a_folder", NOT_A_FOLDER)

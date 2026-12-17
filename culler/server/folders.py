@@ -41,10 +41,14 @@ def _is_text(path: str) -> bool:
     return True
 
 
-def _by_number(path: Path) -> bool:
-    """Under `/.vol`, where a Mac finds a folder by its file number. Such a path doesn't say
-    what the folder is in, so nobody could tell that it is inside a library."""
-    return sys.platform == "darwin" and path.parts[1:2] == (".vol",)
+# Where a Mac finds a folder by its file number (`/.vol`), and two ways to write any path, that
+# one too. Such a path doesn't say what the folder is in, so nobody could tell that it is
+# inside a library.
+_MAC_ODD: Final = frozenset({".vol", ".nofollow", ".resolve"})
+
+
+def _odd(path: Path) -> bool:
+    return sys.platform == "darwin" and not _MAC_ODD.isdisjoint(path.parts[1:2])
 
 
 def _resolve(path: str) -> Path:
@@ -52,7 +56,7 @@ def _resolve(path: str) -> Path:
     try:
         if _is_text(path) and Path(path).is_absolute():
             real = Path(path).resolve()
-            if _is_text(str(real)) and not _by_number(Path(path)) and not _by_number(real):
+            if _is_text(str(real)) and not _odd(Path(path)) and not _odd(real):
                 return real
     except (OSError, RuntimeError, ValueError):  # too long, a loop of links, odd characters
         pass

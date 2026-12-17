@@ -30,7 +30,8 @@ _IDS: Final = "(SELECT value FROM json_each(?))"  # one parameter, however many 
 _RANK: Final = {"jpeg": 0, "heic": 1, "image": 2, "raw": 3}  # as analysis ranks them
 _TILES: Final = struct.Struct("24f")
 
-_UNKNOWN: Final = "'~'"  # as a capture time: after every digit, so it sorts last
+_LAST: Final = "~"  # an unknown capture time: after every digit, so it sorts last
+_UNKNOWN: Final = f"'{_LAST}'"  # the same in SQL
 
 # When photo `p`, which isn't held, was taken, as text that sorts. Read from its measured file,
 # or for a photo that went missing from any file that has a time, so a page can still go on
@@ -293,11 +294,21 @@ def _cut(ids: list[int], limit: int) -> tuple[list[int], int | None]:
 
 
 def _batch_time(conn: sqlite3.Connection, batch_id: int, photo_id: int) -> str | None:
-    """When a photo of this batch was taken. None if the batch never held it."""
+    """When a photo of this batch was taken. None if the batch has no picture of it."""
     row = conn.execute(
         f"SELECT at FROM ({_BATCH_TAKEN}) WHERE id = ?", (batch_id, photo_id)
     ).fetchone()
     return None if row is None else str(row[0])
+
+
+def _in_batch(conn: sqlite3.Connection, batch_id: int, photo_id: int) -> bool:
+    """Whether the batch holds or held the photo, even with no picture of it left."""
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM photos WHERE id = ? AND held_batch_id = ?) "
+        "OR EXISTS (SELECT 1 FROM batch_files WHERE batch_id = ? AND photo_id = ?)",
+        (photo_id, batch_id, batch_id, photo_id),
+    ).fetchone()
+    return bool(row[0])
 
 
 def _photo_page(
@@ -363,9 +374,9 @@ def batch_photos_page(
         start = ("", 0)
         if after is not None:
             at = _batch_time(conn, batch_id, after)
-            if at is None:
+            if at is None and not _in_batch(conn, batch_id, after):
                 raise NotFound(f"No photo {after} in batch {batch_id}")
-            start = (at, after)
+            start = (at or _LAST, after)
         total = conn.execute(
             "SELECT count(*) FROM photos WHERE held_batch_id = ?", (batch_id,)
         ).fetchone()[0]

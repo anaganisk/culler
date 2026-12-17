@@ -307,6 +307,21 @@ def test_paging_a_batch_goes_on_after_a_photo_that_was_put_back(rows: Rows) -> N
         browse.batch_photos_page(rows.conn, batch, after=rows.photo(library), limit=9)
 
 
+def test_paging_a_batch_goes_on_after_a_photo_with_no_picture_left(rows: Rows) -> None:
+    """Emptying can stop partway through a photo, with only its sidecar or nothing left."""
+    library = rows.library()
+    first, second, third = [
+        rows.photo(library, f"{n}.jpg", f"{n}.xmp", taken=f"2024-06-01 10:00:0{n}")
+        for n in range(3)
+    ]
+    batch = rows.hold(library, first, second, third)
+    rows.conn.execute("DELETE FROM batch_files WHERE rel_path IN ('0.jpg', '1.jpg', '1.xmp')")
+    assert _ids(browse.batch_photos_page(rows.conn, batch, limit=9)) == [third, first, second]
+    for i, photo in enumerate((third, first, second), 1):
+        rest = browse.batch_photos_page(rows.conn, batch, after=photo, limit=9)
+        assert _ids(rest) == [third, first, second][i:]
+
+
 def test_a_missing_photo_is_not_found(rows: Rows) -> None:
     photo = rows.photo(rows.library(), missing=True)
     for unknown in (photo, 999):
