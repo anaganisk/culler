@@ -248,6 +248,9 @@ def test_catalog_path_escaping_the_library_is_blocked(lib: Lib, tmp_path: Path) 
         "C:/x.jpg",
         "C:x.jpg",
         "a\\..\\..\\x.jpg",
+        ".culler-holding/20240601-000000-abcdef/x.jpg",  # a tampered row pointing into holding
+        ".Culler-Holding/b/x.jpg",
+        ".CULLER-HOLDING",
     ],
 )
 def test_safe_path_rejects_bad_relative_paths(tmp_path: Path, rel: str) -> None:

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final
 
+from culler.paths import extended
+
 HOLDING_DIR: Final = ".culler-holding"
 
 
@@ -49,14 +51,8 @@ def _is_link(p: Path) -> bool:
     return p.is_symlink() or p.is_junction()
 
 
-def safe_path(root: Path, rel_path: str) -> Path | None:
-    """The absolute path of a catalog `rel_path` under `root`, or None if it isn't safe (S7).
-
-    `root` is the library root as stored (resolved when the library was added). Unsafe:
-    an empty, absolute or drive path, any `..`, `.` or empty component, a backslash, a
-    symlink anywhere from the root down to the file, a path that resolves outside the
-    root, or a root that no longer resolves to itself.
-    """
+def _plain_parts(rel_path: str) -> list[str] | None:
+    """The '/'-separated parts of a relative path, or None if any part could escape."""
     if not rel_path or "\0" in rel_path or "\\" in rel_path:
         return None
     if PurePosixPath(rel_path).is_absolute():
@@ -67,6 +63,11 @@ def safe_path(root: Path, rel_path: str) -> Path | None:
     parts = rel_path.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return None
+    return parts
+
+
+def _under_root(root: Path, parts: Sequence[str]) -> Path | None:
+    """`root/parts` if the root is still itself and nothing on the way is a link (S7)."""
     try:
         real_root = root.resolve()
         if real_root != root or _is_link(root):
@@ -82,6 +83,31 @@ def safe_path(root: Path, rel_path: str) -> Path | None:
     except (OSError, RuntimeError, ValueError):
         return None
     return path
+
+
+def safe_path(root: Path, rel_path: str) -> Path | None:
+    """The absolute path of a catalog `rel_path` under `root`, or None if it isn't safe (S7).
+
+    `root` is the library root as stored (resolved when the library was added). Unsafe:
+    an empty, absolute or drive path, any `..`, `.` or empty component, a backslash, a
+    path into the holding area, a symlink anywhere from the root down to the file, a path
+    that resolves outside the root, or a root that no longer resolves to itself.
+    """
+    parts = _plain_parts(rel_path)
+    if parts is None or parts[0].casefold() == HOLDING_DIR:
+        return None
+    return _under_root(root, parts)
+
+
+def held_path(root: Path, folder: str, rel_path: str) -> Path | None:
+    """Where a file of batch `folder` sits in the holding area, or None if it isn't safe.
+
+    The same checks as `safe_path`, from the library root down through the holding folder.
+    """
+    parts = _plain_parts(rel_path)
+    if parts is None or _plain_parts(folder) != [folder]:
+        return None
+    return _under_root(root, [HOLDING_DIR, folder, *parts])
 
 
 def photo_files(conn: sqlite3.Connection, photo_id: int) -> list[PhotoFile]:
@@ -103,7 +129,7 @@ def _check_file(root: Path, f: PhotoFile, state: str) -> str | None:
     if path is None:
         return Reasons.LINK
     try:
-        st = path.lstat()  # never follows a link
+        st = extended(path).lstat()  # never follows a link
     except OSError:
         return Reasons.MISSING
     if stat.S_ISLNK(st.st_mode):
