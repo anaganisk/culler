@@ -228,3 +228,20 @@ def test_raf_embedded_jpeg(tmp_path: Path) -> None:
 def test_raf_with_bad_jpeg_pointer_gives_nothing(tmp_path: Path) -> None:
     header = b"FUJIFILMCCD-RAW ".ljust(84, b"\x00") + struct.pack(">II", 9_999_999, 50)
     assert read_raw_metadata(_write(tmp_path, header + bytes(64), "x.RAF")) == NONE
+
+
+def test_exif_ifd_pointer_of_type_ifd(tmp_path: Path) -> None:
+    """Some writers store the Exif IFD pointer as TIFF type 13 (IFD) rather than LONG."""
+    stamp = b"2024:05:06 07:08:09\x00"
+    ifd0_len = 2 + 12 + 4
+    exif_at = 8 + ifd0_len
+    value_at = exif_at + 2 + 12 + 4
+    ifd0 = struct.pack("<H", 1) + struct.pack("<HHII", 34665, 13, 1, exif_at) + struct.pack("<I", 0)
+    exif = (
+        struct.pack("<H", 1)
+        + struct.pack("<HHII", _DATE_TIME_ORIGINAL, 2, len(stamp), value_at)
+        + struct.pack("<I", 0)
+    )
+    data = b"II*\x00" + struct.pack("<I", 8) + ifd0 + exif + stamp
+    meta = read_raw_metadata(_write(tmp_path, data, "ifd13.DNG"))
+    assert meta.taken_at == "2024-05-06 07:08:09"

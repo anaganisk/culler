@@ -66,6 +66,8 @@ def run(task: Task) -> Result:
         return Result(task.file_id, qh, analysed=True, error=str(exc))
     except DecodeError as exc:
         return Result(task.file_id, qh, analysed=True, error=f"Couldn't open the photo: {exc}")
+    except Exception as exc:  # one bad photo must never stop the run
+        return Result(task.file_id, qh, analysed=True, error=f"Couldn't open the photo: {exc}")
     if min(d.image.size) < 16:
         return Result(task.file_id, qh, analysed=True, error="The photo is too small to judge")
     try:

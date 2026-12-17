@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from culler.analyze.cache import cache_dir
+from culler.analyze.cache import cache_dir, write_jpeg
 from culler.analyze.hashing import CHUNK, full_hash, quick_hash
 from culler.analyze.metrics import hamming
 from culler.analyze.runner import AnalyzeReport, analyze_library, unsigned64
@@ -275,3 +275,104 @@ def test_unsupported_raw_error_reads_plainly(tmp_path: Path) -> None:
     result = run(Task(1, str(path), "raw", True, str(tmp_path / "cache")))
     assert result.error == "Culler can't read this kind of RAW file yet"
     assert result.analysed
+
+
+# --- one bad photo never stops the run --------------------------------------------------------
+
+
+def test_unexpected_exception_in_decode_becomes_a_decode_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.decode as decode_mod
+
+    path = tmp_path / "a.jpg"
+    assert_in_temp(path)
+    path.write_bytes(encode_jpeg(scene(256, 256)))
+    raw = tmp_path / "b.dng"
+    raw.write_bytes(fake_raw("DNG", 1))
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise TypeError("Cannot handle this data type: (1, 1, 1), |u1")
+
+    monkeypatch.setattr(decode_mod, "_open_pillow", boom)
+    monkeypatch.setattr(decode_mod, "_open_raw", boom)
+    for target, role in ((path, "jpeg"), (raw, "raw")):
+        with pytest.raises(decode_mod.DecodeError) as err:
+            decode_mod.decode(target, role)
+        assert "Cannot handle" in str(err.value)
+        assert "b'" not in str(err.value)
+
+
+def test_worker_records_an_error_when_decode_raises_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.worker as worker_mod
+
+    path = tmp_path / "a.jpg"
+    assert_in_temp(path)
+    path.write_bytes(encode_jpeg(scene(256, 256)))
+
+    def boom(*_: Any, **__: Any) -> Any:
+        raise MemoryError("out of memory")
+
+    monkeypatch.setattr(worker_mod, "decode", boom)
+    result = run(Task(1, str(path), "jpeg", True, str(tmp_path / "cache")))
+    assert result.error
+    assert result.analysed
+
+
+def test_one_undecodable_photo_does_not_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.decode as decode_mod
+
+    _, cat, lib = _fresh(tmp_path)
+    real = decode_mod._open_pillow
+    bad = cat.conn.execute(
+        "SELECT rel_path FROM files WHERE role = 'jpeg' ORDER BY id LIMIT 1"
+    ).fetchone()["rel_path"]
+
+    def flaky(path: Path, edge: int) -> Any:
+        if path.name == Path(bad).name:
+            raise TypeError("Cannot handle this data type")
+        return real(path, edge)
+
+    monkeypatch.setattr(decode_mod, "_open_pillow", flaky)
+    report = analyze_library(cat, lib, workers=0)  # in-process, so the patch applies
+    assert not report.stopped
+    rows = file_rows(cat)
+    left = cat.conn.execute(
+        "SELECT count(*) FROM files WHERE needs_analysis = 1 AND role != 'xmp'"
+    ).fetchone()[0]
+    assert left == 0
+    assert analysis(cat)[bad]["error"]
+    assert report.analysed > 0
+    assert sum(1 for v in analysis(cat).values() if not v["error"]) > 0
+    assert rows
+    cat.close()
+
+
+def test_concurrent_cache_writes_of_one_key(tmp_path: Path) -> None:
+    root = tmp_path / "cache"
+    assert_in_temp(root)
+    rel = "previews/00/1-abcd.jpg"
+    errors: list[BaseException] = []
+
+    def write(i: int) -> None:
+        try:
+            for _ in range(5):
+                write_jpeg(root, rel, Image.new("RGB", (400 + i, 300), (i * 20, 90, 30)))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    folder = root / "previews" / "00"
+    assert [p.name for p in folder.iterdir()] == ["1-abcd.jpg"]
+    with Image.open(folder / "1-abcd.jpg") as img:
+        img.load()
+        assert img.size[1] == 300

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -77,3 +78,20 @@ def test_preview_changes_with_file(tmp_path: Path) -> None:
     after = preview_path(cat, pid)
     assert after != before
     cat.close()
+
+
+def test_preview_of_a_file_that_trips_the_decoder_is_a_decode_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import culler.analyze.decode as decode_mod
+
+    m, cat = _fresh(tmp_path)
+    pid = _photo(cat, m.copy_sets[0].files[0])
+    shutil.rmtree(cache_dir() / "previews", ignore_errors=True)  # no earlier preview to reuse
+
+    def boom(*_: object, **__: object) -> object:
+        raise TypeError("Cannot handle this data type")
+
+    monkeypatch.setattr(decode_mod, "_open_pillow", boom)
+    with pytest.raises(DecodeError):
+        preview_path(cat, pid)

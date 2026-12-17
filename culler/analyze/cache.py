@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 from PIL import Image
@@ -23,6 +24,12 @@ def write_jpeg(root: Path, rel: str, img: Image.Image, quality: int = 85) -> Non
     """Write atomically, so a crash never leaves half a thumbnail behind."""
     target = root.joinpath(*rel.split("/"))
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-    img.save(tmp, "JPEG", quality=quality, optimize=True)
-    tmp.replace(target)
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            img.save(f, "JPEG", quality=quality, optimize=True)
+        tmp.replace(target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise

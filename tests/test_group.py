@@ -304,8 +304,7 @@ def test_chaining_guard_caps_stacks_at_200(tmp_path: Path) -> None:
     insert_photos(cat, lib, [(0x0123_4567_89AB_CDEF, None, None)] * 300)
     group_library(cat, lib)
     sizes = [len(m) for _, _, m in stacks_of(cat, lib).values()]
-    assert sizes
-    assert max(sizes) <= 200
+    assert sorted(sizes) == [100, 200]
     cat.close()
 
 

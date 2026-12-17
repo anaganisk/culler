@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from culler.catalog.db import Catalog, CatalogTooNewError
-from culler.catalog.migrations import LATEST
+from culler.catalog.migrations import LATEST, MIGRATIONS
 
 
 def test_fresh_catalog_is_at_latest_schema(catalog: Catalog) -> None:
@@ -86,6 +86,30 @@ def test_failed_write_rolls_back(catalog: Catalog) -> None:
         conn.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 0)")
         raise RuntimeError("boom")
     assert catalog.conn.execute("SELECT count(*) FROM libraries").fetchone()[0] == 0
+
+
+def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) -> None:
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    raw.executescript(MIGRATIONS[0])
+    raw.execute("INSERT INTO libraries (root, added_at) VALUES ('/x', 1.0)")
+    raw.execute("INSERT INTO photos (library_id, folder, key) VALUES (1, '', 'a')")
+    raw.execute(
+        "INSERT INTO files (library_id, photo_id, rel_path, role, size, mtime_ns, needs_analysis) "
+        "VALUES (1, 1, 'a.jpg', 'jpeg', 5, 7, 0)"
+    )
+    raw.execute("PRAGMA user_version = 1")
+    raw.commit()
+    raw.close()
+    cat = Catalog(path)
+    assert cat.version == LATEST == 3
+    row = cat.conn.execute(
+        "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
+    ).fetchone()
+    assert tuple(row) == ("a.jpg", 5, 0, None)
+    for table in ("analysis", "copy_sets", "stacks"):  # the v2 and v3 tables exist
+        assert cat.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    cat.close()
 
 
 def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:

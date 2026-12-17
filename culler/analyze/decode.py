@@ -231,6 +231,18 @@ def _first_image_is_thumbnail(path: Path) -> bool:
 
 
 def decode(path: Path, role: str, edge: int = ANALYSIS_EDGE) -> Decoded:
+    """Decode a photo. Raises DecodeError, and only DecodeError, for any file it can't read:
+    corrupt files trip Pillow and LibRaw in many ways (TypeError, struct.error, MemoryError...)."""
+    try:
+        return _decode(path, role, edge)
+    except DecodeError:
+        raise
+    except Exception as exc:
+        reason = str(exc).strip() or type(exc).__name__
+        raise DecodeError(f"{reason} (the file may be damaged)") from exc
+
+
+def _decode(path: Path, role: str, edge: int) -> Decoded:
     if role == "raw":
         try:
             return _open_raw(path, edge)
