@@ -324,6 +324,8 @@ def test_drive_without_locks_gives_a_clear_error(
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this OS")
 def test_forked_child_must_lock_for_itself(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("no fork on Windows")
     handle = instance.acquire(tmp_path)
     try:
         read_end, write_end = os.pipe()
@@ -384,9 +386,12 @@ def test_same_process_reacquires_after_the_lock_file_is_deleted(tmp_path: Path) 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX only")
+@pytest.mark.parametrize("code", [errno.ENOTSUP, errno.ENOLCK, errno.EISDIR, errno.EINVAL])
 def test_folder_that_cannot_be_locked_falls_back_to_the_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
 ) -> None:
+    if sys.platform == "win32":
+        pytest.skip("flock is POSIX only")
     import fcntl
     import stat
 
@@ -394,7 +399,7 @@ def test_folder_that_cannot_be_locked_falls_back_to_the_file(
 
     def flock(fd: int, op: int) -> None:
         if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
+            raise OSError(code, os.strerror(code))
         real(fd, op)
 
     monkeypatch.setattr(fcntl, "flock", flock)
@@ -405,3 +410,71 @@ def test_folder_that_cannot_be_locked_falls_back_to_the_file(
     finally:
         instance.release(handle)
     assert _run(TRY, tmp_path).returncode == 0
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_folder_that_cannot_be_opened_falls_back_to_the_file(tmp_path: Path) -> None:
+    folder = tmp_path / "wx"
+    folder.mkdir()
+    folder.chmod(0o300)  # can create files in it, can't open it for reading
+    try:
+        handle = instance.acquire(folder)
+        try:
+            assert instance.is_held(folder)
+            assert _run(TRY, folder).returncode == 3
+        finally:
+            instance.release(handle)
+        assert _run(TRY, folder).returncode == 0
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX only")
+def test_file_refused_after_folder_locked_leaves_nothing_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("flock is POSIX only")
+    import fcntl
+    import stat
+
+    real = fcntl.flock
+
+    def flock(fd: int, op: int) -> None:
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise BlockingIOError(errno.EWOULDBLOCK, "busy")
+        real(fd, op)
+
+    with monkeypatch.context() as m:
+        m.setattr(fcntl, "flock", flock)
+        with pytest.raises(AlreadyRunning):
+            instance.acquire(tmp_path)
+    assert not instance.is_held(tmp_path)
+    assert _run(TRY, tmp_path).returncode == 0
+    instance.release(instance.acquire(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX only")
+def test_release_frees_every_descriptor_even_if_a_close_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handle = instance.acquire(tmp_path)
+    real_close = os.close
+    failed: list[int] = []
+
+    def close(fd: int) -> None:
+        real_close(fd)
+        if not failed:
+            failed.append(fd)
+            raise OSError(errno.EIO, "close failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "close", close)
+        instance.release(handle)
+    assert failed
+    assert not instance.is_held(tmp_path)
+    assert _run(TRY, tmp_path).returncode == 0
+    instance.release(instance.acquire(tmp_path))

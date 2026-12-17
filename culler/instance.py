@@ -3,7 +3,8 @@
 The lock is `<folder>/culler.lock`. The OS drops it when the holding process exits or dies, so
 a crash never leaves a stale lock. On macOS and Linux the folder itself is locked too (a
 read-only descriptor), because deleting `culler.lock` would otherwise let a second Culler lock
-a fresh file; a drive that can lock the file but not the folder falls back to the file only.
+a fresh file; if the folder can't be opened or locked (other than busy), the file alone is
+used.
 Windows can't delete an open file, so it locks the file alone. The catalog file is never
 opened for locking: closing any descriptor to it drops SQLite's own POSIX locks.
 
@@ -66,11 +67,6 @@ _holds: dict[tuple[int, int], _Hold] = {}
 _guard = threading.Lock()
 
 
-def _key(fd: int) -> tuple[int, int]:
-    st = os.fstat(fd)
-    return st.st_dev, st.st_ino
-
-
 def _lock_error(exc: OSError, folder: Path, *, windows: bool) -> Exception:
     """What a failed non-blocking lock means: another Culler, or a folder we can't use."""
     if windows:
@@ -97,7 +93,7 @@ def _try_lock(fd: int, folder: Path) -> None:
 
 
 def _unlock(fd: int) -> None:
-    """Unlock and close one descriptor."""
+    """Unlock and close one descriptor. Never raises: the caller has more to free."""
     try:
         if sys.platform == "win32":
             os.lseek(fd, 0, os.SEEK_SET)
@@ -106,7 +102,8 @@ def _unlock(fd: int) -> None:
             fcntl.flock(fd, fcntl.LOCK_UN)
     except OSError:
         pass  # closing the descriptor drops the lock anyway
-    os.close(fd)
+    with suppress(OSError):
+        os.close(fd)
 
 
 def _close_all(fds: list[int]) -> None:
@@ -115,9 +112,29 @@ def _close_all(fds: list[int]) -> None:
             os.close(fd)
 
 
-def _folder_key(folder: Path) -> tuple[int, int]:
-    st = folder.stat()
+def _fd_key(fd: int) -> tuple[int, int]:
+    st = os.fstat(fd)
     return st.st_dev, st.st_ino
+
+
+def _open_folder(folder: Path) -> int | None:
+    """POSIX: a read-only descriptor on the folder, or None if it can't be opened."""
+    try:
+        return os.open(folder, os.O_RDONLY)
+    except OSError:
+        return None
+
+
+def _lock_folder(dfd: int, folder: Path) -> None:
+    """POSIX: also lock the folder itself. Another Culler holding it is a refusal; any other
+    failure (the drive can't lock folders, say) falls back to the file lock alone, which
+    still reports real drive problems."""
+    if sys.platform != "win32":
+        try:
+            fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if isinstance(exc, BlockingIOError) or exc.errno in _POSIX_BUSY:
+                raise AlreadyRunning() from exc
 
 
 def acquire(folder: Path) -> Handle:
@@ -129,8 +146,17 @@ def acquire(folder: Path) -> Handle:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             fds.append(os.open(folder / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644))
+            dfd = None if sys.platform == "win32" else _open_folder(folder)
+            if dfd is not None:
+                fds.append(dfd)  # kept even if it can't be locked: pins the identity
             # On POSIX the hold is the folder's, so deleting the lock file can't free it.
-            key = _key(fds[0]) if sys.platform == "win32" else _folder_key(folder)
+            if sys.platform == "win32":
+                key = _fd_key(fds[0])
+            elif dfd is not None:
+                key = _fd_key(dfd)
+            else:
+                st = folder.stat()
+                key = st.st_dev, st.st_ino
         except OSError as exc:
             _close_all(fds)
             raise OSError(CANT_WRITE.format(folder=folder)) from exc
@@ -140,11 +166,12 @@ def acquire(folder: Path) -> Handle:
             hold.count += 1
             return Handle(key)
         try:
-            if sys.platform != "win32":
-                _lock_folder(folder, fds)
+            if dfd is not None:
+                _lock_folder(dfd, folder)
             _try_lock(fds[0], folder)
         except BaseException:
-            _close_all(fds)
+            for fd in fds:
+                _unlock(fd)  # drops anything we locked
             raise
         fd = fds[0]
         try:  # the pid is informational only
@@ -155,24 +182,6 @@ def acquire(folder: Path) -> Handle:
             pass
         _holds[key] = _Hold(fds, 1)
         return Handle(key)
-
-
-def _lock_folder(folder: Path, fds: list[int]) -> None:
-    """POSIX: also lock the folder itself. Adds its descriptor to `fds` if the lock is taken
-    (the caller closes them all on failure). A drive that can't lock folders is skipped."""
-    try:
-        dfd = os.open(folder, os.O_RDONLY)
-    except OSError as exc:
-        raise OSError(CANT_WRITE.format(folder=folder)) from exc
-    fds.append(dfd)
-    try:
-        fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        if exc.errno in _POSIX_NO_LOCKS:
-            fds.pop()
-            os.close(dfd)  # fall back to the file alone
-            return
-        raise _lock_error(exc, folder, windows=False) from exc
 
 
 def release(handle: Handle) -> None:
@@ -203,11 +212,12 @@ def is_held(folder: Path) -> bool:
         if sys.platform == "win32":
             fd = os.open(folder / LOCK_NAME, os.O_RDONLY)
             try:
-                key = _key(fd)
+                key = _fd_key(fd)
             finally:
                 os.close(fd)
         else:
-            key = _folder_key(folder)
+            st = folder.stat()
+            key = st.st_dev, st.st_ino
     except OSError:
         return False
     with _guard:
