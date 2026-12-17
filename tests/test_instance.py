@@ -192,6 +192,7 @@ def test_cli_refuses_a_second_instance(
     assert MESSAGE in capsys.readouterr().err
     if sys.platform == "win32":  # the dead holder's lock may linger a moment
         instance.release(_after_kill(home))
+    monkeypatch.setattr("culler.server.run.serve", lambda port, *, open_browser: 0)
     assert main([]) == 0
     assert not instance.is_held(home)
 
