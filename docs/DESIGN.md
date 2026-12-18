@@ -185,7 +185,7 @@ The grid `span-7 rows-3` (at most 75% of the window high, scrolling inside), the
 - **Filters (sketch J).** Native selects with a label above: Library (only with more than one), When ("Any time", "June 2024 (312)", …, "No date (4)"), Camera ("Any camera", "FUJIFILM X-T5 (900)", …, "Camera not known (12)") and Show ("Everything", "Kept", "Set aside", "No mark yet"; in place of §8's rating filter until Culler has ratings). Nothing to show: "No photos match these filters." with the filters as chosen; an empty library: "No photos found."
 - **Keys.** P and X, only with a photo selected: "Shortcuts: **P** keep, **X** set aside" from 1280 px, "**P** keep · **X** set aside" below. Keys typed in a select are the select's.
 
-### Holding area (as built in Phase 6c-2 with 6f, sketches M to S approved 18 Dec 2026; screenshots awaiting approval)
+### Holding area (as built in Phase 6c-2 with 6f, sketches M to S approved 18 Dec 2026; screenshots approved by the user 18 Dec 2026)
 
 Where set-aside photos are moved, looked at, put back and sent to the Trash: the three steps of `docs/SAFETY.md` on one screen. The grid `span-7 rows-2` (sketch M had rows-3), on its right "Set aside, not moved" and "In the Holding area" (`span-5` each), below them "How the Holding area works" (`span-12`, or `span-7` beside "Needs a look"). From 1280 px with batches the page fits the window and the batch list fills its card; from 900 to 1279 px the grid is full width and the two cards sit side by side under it; below 900 px one column.
 

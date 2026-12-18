@@ -79,11 +79,11 @@ Split into reviewable steps; each needs its own approval.
 - [x] 6a. Shell: `tokens.css` wired in, bundled Nunito Sans, light/dark (OS default + toggle), top bar, 12-column bento grid with the three breakpoints, toast, dialog. First run, the analysing screen and Home came with it. Screenshots approved by the user 2026-12-18; merged.
 - [x] 6b. Bursts screen exactly as the reference layout in `docs/DESIGN.md` §6, including "Show sharp areas", progress hill and Up next. Screenshots approved by the user 2026-12-18; merged.
 - [x] 6c-1. Copies and Every photo, per `docs/DESIGN.md` §8, with paged loading (pages of 120). Screenshots approved by the user 2026-12-18; merged.
-- [ ] 6c-2 with 6f (next, order approved by the user 2026-12-18). Holding area (list batches, Put them back) together with the removal dialogs as specified in `docs/SAFETY.md`, worded per `docs/DESIGN.md` §9
-- [ ] 6c-3. Soft and Keepers (the rule for "soft" is decided in its plan)
+- [x] 6c-2 with 6f. Holding area (list batches, Put them back) together with the removal dialogs as specified in `docs/SAFETY.md`, worded per `docs/DESIGN.md` §9. Screenshots approved by the user 2026-12-18; merged.
+- [ ] 6c-3 (next). Soft and Keepers (the rule for "soft" is decided in its plan)
 - [ ] 6d. Full screen and compare (1–4 photos, synced 100% zoom and pan)
 - [ ] 6e. Keyboard: P, X, U, 1–5, A, Space, C, S, arrows; live-region announcements
-- [ ] 6f. Removal dialogs: built with 6c-2 above
+- [x] 6f. Removal dialogs: built with 6c-2 above; merged 2026-12-18.
 - [x] Paged loading for 50k+ items (done in 6c-1); reduced motion respected
 - **Done when:** the user signs off on screenshots of every screen, light and dark, at 1440 and 1024 px.
 
