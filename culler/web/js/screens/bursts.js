@@ -7,6 +7,7 @@ import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
 import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
+import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { fitFrame, hasSharpAreas, sharpAreas } from "../sharp.js";
 import { count, number } from "../text.js";
@@ -44,7 +45,6 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let deciding = null; // the id of the decide button whose action runs, by button or by key
   let slid = null; // performance.now() when the pile on screen began to slide in
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
-  let durations = null; // the motion tokens in ms, read once per drawing
   let closed = false;
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
   let areas = null; // {id, tiles, node, stop}: the sharp areas on the big picture, while on
@@ -53,6 +53,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   const stale = new Set(); // photo ids whose details are from before the last new scan
   const unread = new Set(); // photo ids whose details couldn't be had, the last time
   let scans = 0; // counts new scans: details asked for before one are stale when they come
+  const moves = openMotion(); // a mark animates in, the next one slides in
   // The big picture (B6). A file that can't be read says why, if it is on show.
   const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
   // Back goes to the piles shown before, in this visit.
@@ -395,7 +396,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   function draw() {
     if (closed) return;
-    durations = null; // read again: less motion may have been asked for since
+    moves.fresh(); // less motion may have been asked for since
     showKeys(state === "pile"); // with no pile on screen the keys have nothing to do
     if (state === "problem") {
       render(problem({ message: failure.message, onRetry: () => load(place) }));
@@ -425,7 +426,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       tools: [cards.sharpButton({ on: sharp && !none, off: none, onToggle: toggleSharp })],
     });
     const pill = photoCard.querySelector(".pill-mark");
-    if (pill) inMotion(pill, "just-marked", marked?.id === shown ? marked.at : null, "--t-mark");
+    const since = marked?.id === shown ? marked.at : null;
+    if (pill) moves.inMotion(pill, "just-marked", since, "--t-mark");
     const pileOnly = [
       photoCard,
       cards.titleCard({
@@ -439,7 +441,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       cards.aboutCard(details.get(shown) ?? photo),
       cards.upNextCard(next?.pile),
     ];
-    for (const card of pileOnly) inMotion(card, "slide-in", slid, "--t-next");
+    for (const card of pileOnly) moves.inMotion(card, "slide-in", slid, "--t-next");
     const [, title, shots, about, upNext] = pileOnly;
     return [
       photoCard,
@@ -468,25 +470,6 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   }
 
   /**
-   * Motion that began at `since` (performance.now(), or null) and lasts the duration token
-   * `token`, as `look` on `node`. It goes on from where it was however often the screen is
-   * drawn meanwhile, because an element put back on the page starts its animation again. With
-   * less motion asked for, the token is 0 and nothing moves.
-   */
-  function inMotion(node, look, since, token) {
-    const took = since === null ? Infinity : performance.now() - since;
-    if (!durations) {
-      const style = getComputedStyle(document.documentElement);
-      const ms = (name) => Number.parseFloat(style.getPropertyValue(name));
-      durations = { "--t-mark": ms("--t-mark"), "--t-next": ms("--t-next") };
-    }
-    const on = took < durations[token];
-    node.classList.toggle(look, on);
-    if (on) node.style.setProperty("--since", `${-Math.round(took)}ms`);
-    else node.style.removeProperty("--since");
-  }
-
-  /**
    * The same card while the pile and its marks and notes are the same, so the shots stay where
    * they were scrolled to and keep the pointer: only which one is on show changes.
    */
@@ -500,7 +483,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       button.setAttribute("aria-pressed", String(button.id === `shot-${shown}`));
       const fresh = marked && button.id === `shot-${marked.id}`;
       if (fresh || button.classList.contains("just-marked")) {
-        inMotion(button, "just-marked", fresh ? marked.at : null, "--t-mark");
+        moves.inMotion(button, "just-marked", fresh ? marked.at : null, "--t-mark");
       }
     }
     return shotsKept.card;

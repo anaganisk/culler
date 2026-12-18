@@ -1,10 +1,11 @@
-"""The Copies screen, looking (C4, C5, C11, C12; sketches F, G, K): one set of copies at a time,
-with a made-up server. Deciding is in its own tests."""
+"""The Copies screen (C4, C5, C7, C11, C12; sketches F, G, K): one set of copies at a time, looking
+and deciding, with a made-up server. A real library is in test_copies_screen_real.py."""
 
 from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Final
 from urllib.parse import parse_qs, urlparse
@@ -12,10 +13,11 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from culler.server import errors, jobs, routes_decide
 from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import SCHEMES, shoot
 from tests.browser.test_bursts import _bar_is_one_row, _library, _picture
-from tests.browser.test_home import _card, _css_of, _rgb, _texts
+from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
 
 pytestmark = pytest.mark.browser
@@ -26,7 +28,11 @@ LINE: Final = "The same photo, byte for byte, in three places. Keep one and set 
 HINTS: Final = "Shortcuts: P keep, X set aside, A keep this copy"
 SHORT_HINTS: Final = "P keep · X set aside · A this copy"
 RAW_WHY: Final = "is our pick: it has its RAW file with it."
-INVALID: Final = {"error": {"code": "invalid", "message": "Culler didn't understand that."}}
+INVALID: Final = {"error": {"code": "invalid", "message": errors.INVALID}}
+COPIES_CHANGED: Final = {
+    "error": {"code": "copies_changed", "message": routes_decide.COPIES_CHANGED}
+}
+NOT_FOUND: Final = {"error": {"code": "not_found", "message": "Culler can't find that."}}
 NO_PICTURE: Final = {"error": {"code": "no_picture", "message": "There is no picture."}}
 HTML: Final = "<img src=x onerror=\"console.error('run')\"><b>Anna & Ben</b>"
 BOOLS: Final = {"true", "false", "1", "0", "yes", "no", "on", "off", "t", "f", "y", "n"}
@@ -131,6 +137,10 @@ class CopyWorld:
         self.preview_plan: dict[int, list[tuple[int, Json]]] = {}
         self.no_thumb: set[int] = set()
         self.job: Json | None = None
+        self.sent: list[tuple[str, Json]] = []  # marks: ("mark" or "keep {set}", body)
+        self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, instead
+        self.holding_marks = False
+        self.held_marks: list[Route] = []
         page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
@@ -138,6 +148,8 @@ class CopyWorld:
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
+        page.route("**/api/photos/mark", self._mark)
+        page.route(re.compile(r"/api/copy-sets/\d+/keep$"), self._keep)
 
     def open(self, screen: str = "copies") -> None:
         self.page.goto(f"/#/{screen}")
@@ -232,6 +244,101 @@ class CopyWorld:
         else:
             picture = _picture(self._seed(photo), 600, 400)
             route.fulfill(body=picture, content_type="image/jpeg")
+
+    # --- Marks, as culler/server/routes_decide.py makes them ---------------------------------
+
+    def photos_of(self, set_id: int) -> list[Json]:
+        """The photos of a set, as they are now."""
+        one = next(s for sets in self.sets.values() for s in sets if s["id"] == set_id)
+        photos: list[Json] = one["photos"]
+        return photos
+
+    def _find(self, photo_id: int) -> Json | None:
+        found = (p for sets in self.sets.values() for one in sets for p in one["photos"])
+        return next((photo for photo in found if photo["id"] == photo_id), None)
+
+    def _refused(self, route: Route) -> bool:
+        if not self.refusals:
+            return False
+        status, answer = self.refusals.pop(0)
+        route.fulfill(status=status, json=answer)
+        return True
+
+    def _mark(self, route: Route) -> None:
+        body: Json = route.request.post_data_json or {}
+        self.sent.append(("mark", body))
+        if self.holding_marks:
+            self.held_marks.append(route)
+        else:
+            self._make_mark(route, body)
+
+    def _make_mark(self, route: Route, body: Json) -> None:
+        """All of them or, if one isn't there, none (catalog/marks.py)."""
+        if self._refused(route):
+            return
+        if any(self._find(photo_id) is None for photo_id in body["photo_ids"]):
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        for photo_id in body["photo_ids"]:
+            photo = self._find(photo_id)
+            assert photo is not None
+            photo["mark"] = body["mark"]
+        route.fulfill(json={"changed": len(body["photo_ids"])})
+
+    def _keep(self, route: Route) -> None:
+        body: Json = route.request.post_data_json or {}
+        set_id = int(route.request.url.split("/")[-2])
+        self.sent.append((f"keep {set_id}", body))
+        if self.holding_marks:
+            self.held_marks.append(route)
+        else:
+            self._make_keep(route, set_id, body)
+
+    def _make_keep(self, route: Route, set_id: int, body: Json) -> None:
+        """C2: refused, with nothing marked, if the set isn't the one the page showed; then the
+        copy is kept whatever its mark was, and the others without a mark are set aside."""
+        if self._refused(route):
+            return
+        ids = body.get("photo_ids")
+        good = (
+            set(body) == {"photo_id", "photo_ids"}
+            and isinstance(body["photo_id"], int)
+            and isinstance(ids, list)
+            and len(ids) >= 1
+            and all(isinstance(one, int) and one >= 1 for one in ids)
+        )
+        if not good:
+            route.fulfill(status=422, json=INVALID)
+            return
+        found = [s for sets in self.sets.values() for s in sets if s["id"] == set_id]
+        current = [p["id"] for p in found[0]["photos"]] if found else []
+        if (
+            not found
+            or sorted(current) != sorted(body["photo_ids"])
+            or body["photo_id"] not in current
+        ):
+            route.fulfill(status=409, json=COPIES_CHANGED)
+            return
+        photos = found[0]["photos"]
+        kept = [p["id"] for p in photos if p["id"] == body["photo_id"] and p["mark"] != "keep"]
+        aside = [p["id"] for p in photos if p["id"] != body["photo_id"] and p["mark"] == "none"]
+        for photo in photos:
+            if photo["id"] in kept:
+                photo["mark"] = "keep"
+            elif photo["id"] in aside:
+                photo["mark"] = "set_aside"
+        route.fulfill(json={"kept": kept, "set_aside": aside})
+
+    def release_marks(self) -> None:
+        """The marks held so far are made and answered, in turn."""
+        self.holding_marks = False
+        while self.held_marks:
+            route = self.held_marks.pop(0)
+            body: Json = route.request.post_data_json or {}
+            if route.request.url.endswith("/photos/mark"):
+                self._make_mark(route, body)
+            else:
+                self._make_keep(route, int(route.request.url.split("/")[-2]), body)
 
 
 def _world(page: Page) -> CopyWorld:
@@ -768,7 +875,14 @@ def test_names_and_folders_with_html_in_them(page: Page, problems: list[str]) ->
     expect(_reason(page)).to_have_text(f"{HTML}.JPG is the same photo as {HTML}.JPG in {HTML}.")
     expect(_big(page)).to_have_attribute("alt", f"{HTML}.JPG in {library}")
     assert _texts(_card(page, "Up next")) == ["Up next", f"2 copies, in {HTML}"]
-    expect(page.locator("main img[src=x]")).to_have_count(0)
+    # Toasts tell them apart by folder too, as text.
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text(f"Set aside the copy in {library}")
+    _rows(page).first.click()
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text(f"Kept the copy in {HTML}")
+    expect(page.locator(".toast b, .toast img, main i")).to_have_count(0)
+    expect(page.locator("img[src=x]")).to_have_count(0)
     round_trip(page)
     assert problems == []
 
@@ -813,4 +927,354 @@ def test_the_made_up_server_refuses_as_the_real_one_does(page: Page, problems: l
     assert status == 200
     assert set(answer) == {"sets", "next", "total", "left", "bytes_back"}
     assert [one["id"] for one in answer["sets"]] == [1002, 1003]
+    only_failed_requests(problems)
+
+
+# --- Deciding: marks only, nothing moves on disk -------------------------------------------
+
+KEEP_COPY: Final = "Keep this copy, set the others aside"
+
+
+def _toast(page: Page) -> Locator:
+    return page.locator(".toast")
+
+
+def _sent(world: CopyWorld, n: int) -> Callable[[], bool]:
+    return lambda: len(world.sent) >= n
+
+
+def _watch_motion(page: Page) -> None:
+    """Every animation that starts from now on, in `window.moved`: [name, element, duration]."""
+    page.evaluate("""() => {
+      window.moved = [];
+      document.addEventListener("animationstart", ({ animationName, target }) => {
+        const where = target.className.baseVal ?? target.className;
+        window.moved.push([animationName, where, getComputedStyle(target).animationDuration]);
+      });
+    }""")
+
+
+def _moved(page: Page) -> list[list[str]]:
+    return list(page.evaluate("window.moved"))
+
+
+def _slid(page: Page) -> set[str]:
+    return {look for name, where, _ in _moved(page) if name == "slide-in" for look in where.split()}
+
+
+def _set_aside_so_far(page: Page) -> Locator:
+    return _card(page, "Space you'll get back").locator("dd").last
+
+
+def test_keep_this_copy(page: Page) -> None:
+    """C7: one request with the set as shown and the copy on show, a toast, and the next set
+    slides in."""
+    world = _world(page)
+    world.open()
+    said = _listen(page)
+    _watch_motion(page)
+    expect(_set_aside_so_far(page)).to_have_text("14.9 GB")
+    page.get_by_role("button", name=KEEP_COPY).click()
+    words = "Kept the copy in 2024/Wedding/Edited, set aside 2 copies"
+    expect(_toast(page)).to_have_text(words)
+    assert world.sent == [("keep 1002", {"photo_id": 2042, "photo_ids": [2042, 2043, 2044]})]
+    assert [photo["mark"] for photo in world.photos_of(1002)] == ["keep", "set_aside", "set_aside"]
+    expect(_title(page)).to_have_text("Two copies of IMG_20030")
+    expect(_meta(page).first).to_have_text("13 of 1,240")
+    until(page, lambda: "13 of 1,240. Two copies of IMG_20030." in said())
+    assert words in said()
+    # The space and what is left move: 48 MB more set aside.
+    expect(_set_aside_so_far(page)).to_have_text("15 GB")
+    expect(page.locator("nav [aria-current=page]")).to_have_text("Copies 57 left")
+    shoot(page, "copies-kept")
+    until(page, lambda: "up-next" in _slid(page))
+    assert {"pile-photo", "pile-title", "shots-card", "up-next"} <= _slid(page)
+    assert "decide" not in _slid(page)
+    assert {took for name, _, took in _moved(page) if name == "slide-in"} == {"0.24s"}
+    expect(page.get_by_role("button", name="Back", exact=True)).not_to_have_attribute(
+        "aria-disabled", "true"
+    )
+
+    # A does the same, for the copy on show: here another one than our pick.
+    _rows(page).nth(1).click()
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("Kept the copy in 2023/Trip/Backup, set aside 1 copy")
+    assert world.sent[-1] == ("keep 1003", {"photo_id": 20031, "photo_ids": [20030, 20031]})
+    expect(_meta(page).first).to_have_text("110 of 1,240")
+    assert [photo["mark"] for photo in world.photos_of(1003)] == ["set_aside", "keep"]
+
+    # With less motion, the next set is simply there.
+    page.emulate_media(reduced_motion="reduce")
+    _watch_motion(page)
+    page.keyboard.press("a")
+    expect(_meta(page).first).to_have_text("111 of 1,240")
+    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    assert [name for name, _, _ in _moved(page)] == []
+
+
+def test_keep_this_copy_when_it_is_kept_already(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    page.keyboard.press("p")
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited")
+    _rows(page).first.click()
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("Set aside 2 copies")
+    expect(_title(page)).to_have_text("Two copies of IMG_20030")
+
+
+def test_keep_this_copy_when_nothing_changes(page: Page) -> None:
+    """Every copy has a mark, and the one on show is kept: nothing to say; the next set comes.
+    Kept, a copy set aside is kept now (C2), and so it is said."""
+    world = CopyWorld(page, (_library(2, "Wedding copy", copy_sets=2), [_reference(1), _plain(2)]))
+    world.open()
+    for key, words in (
+        ("p", "Kept the copy in 2024/Wedding/Edited"),
+        ("x", "Set aside the copy in 2024/Wedding"),
+        ("x", "Set aside the copy in Wedding copy"),
+    ):
+        page.keyboard.press(key)
+        expect(_toast(page)).to_have_text(words)
+    _rows(page).first.click()
+    page.evaluate("document.querySelector('.toast').remove()")
+    page.keyboard.press("a")
+    expect(_title(page)).to_have_text("Two copies of IMG_10020")
+    expect(_toast(page)).to_have_count(0)
+    assert world.sent[-1] == ("keep 1", {"photo_id": 2042, "photo_ids": [2042, 2043, 2044]})
+
+    _press(page, "Back")
+    expect(_title(page)).to_have_text("Three copies of DSCF2042")
+    _rows(page).nth(2).click()  # set aside: kept now, and the others stay as they are
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("Kept the copy in Wedding copy")
+    assert [photo["mark"] for photo in world.photos_of(1)] == ["keep", "set_aside", "keep"]
+
+
+def test_the_last_set_kept(page: Page) -> None:
+    world = CopyWorld(
+        page,
+        (
+            _library(1, "2023", keep=5, set_aside=7, copy_sets=2),
+            [_plain(1, decided=True), _plain(2)],
+        ),
+    )
+    world.open()
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("Kept the copy in 2023/Trip, set aside 1 copy")
+    expect(_title(page)).to_have_text("Every copy is decided")
+    expect(page.locator("main .card p")).to_have_text(
+        "Kept 7, set aside 9. Nothing is deleted until you say so."
+    )
+    expect(page.locator(".hints")).to_be_hidden()
+
+
+def test_keep_and_set_aside_this_one(page: Page) -> None:
+    """C7: only the copy on show is marked, then the next copy without a mark; the set stays."""
+    world = _world(page)
+    world.open()
+    _watch_motion(page)
+    page.get_by_role("button", name="Keep this one").click()
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited")
+    assert world.sent == [("mark", {"photo_ids": [2042], "mark": "keep"})]
+    expect(_rows(page).nth(1)).to_have_attribute("aria-pressed", "true")
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")
+    expect(_meta(page).first).to_have_text("12 of 1,240")
+    expect(_big(page)).to_have_attribute("alt", "DSCF2042.JPG in 2024/Wedding")
+    until(page, lambda: any(name == "mark-in" for name, _, _ in _moved(page)))
+
+    page.get_by_role("button", name="Set this one aside").click()
+    expect(_toast(page)).to_have_text("Set aside the copy in 2024/Wedding")
+    assert world.sent[-1] == ("mark", {"photo_ids": [2043], "mark": "set_aside"})
+    expect(_rows(page).nth(2)).to_have_attribute("aria-pressed", "true")
+    expect(_rows(page).nth(1).locator(".copy-caption")).to_have_text("Set aside")
+
+    # P and X do the same. The last copy without a mark stays on show.
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside the copy in Wedding copy")
+    assert world.sent[-1] == ("mark", {"photo_ids": [2044], "mark": "set_aside"})
+    expect(_rows(page).nth(2)).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Set aside")
+    shoot(page, "copies-marked")
+    page.keyboard.press("p")
+    expect(_toast(page)).to_have_text("Kept the copy in Wedding copy")
+    assert world.sent[-1] == ("mark", {"photo_ids": [2044], "mark": "keep"})
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Kept")
+    expect(_meta(page).first).to_have_text("12 of 1,240")
+    expect(page.locator("nav [aria-current=page]")).to_have_text("Copies 57 left")
+    expect(_set_aside_so_far(page)).to_have_text("14.9 GB")
+    assert len(world.sent) == 4
+
+    # With less motion, a mark is simply there.
+    page.emulate_media(reduced_motion="reduce")
+    _watch_motion(page)
+    _rows(page).first.click()
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside the copy in 2024/Wedding/Edited")
+    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    assert _moved(page) == []
+
+
+def test_one_press_one_mark(page: Page) -> None:
+    """U10: a double click, a triple click and a held key are one press each; a key with Ctrl,
+    Cmd or Alt is no press at all."""
+    world = _world(page)
+    world.open()
+    page.get_by_role("button", name="Keep this one").dblclick()
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited")
+    page.wait_for_timeout(600)
+    page.get_by_role("button", name="Set this one aside").click(click_count=3)
+    expect(_toast(page)).to_have_text("Set aside the copy in 2024/Wedding")
+    round_trip(page)
+    assert len(world.sent) == 2
+    for n, key in enumerate(("p", "x"), start=3):
+        for _ in range(4):
+            page.keyboard.down(key)  # held: the later ones are repeats
+        page.keyboard.up(key)
+        until(page, _sent(world, n))
+        page.wait_for_timeout(300)
+        round_trip(page)
+        assert len(world.sent) == n
+    for key in ("Meta+a", "Control+a", "Alt+a", "Control+x", "Meta+p", "Shift+Control+p"):
+        page.keyboard.press(key)
+    round_trip(page)
+    assert len(world.sent) == 4
+    for _ in range(4):
+        page.keyboard.down("a")
+    page.keyboard.up("a")
+    expect(_meta(page).first).to_have_text("13 of 1,240")
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert [what for what, _ in world.sent].count("keep 1002") == 1
+    assert len(world.sent) == 5
+    page.get_by_role("button", name=KEEP_COPY).dblclick()
+    expect(_meta(page).first).to_have_text("110 of 1,240")
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert len(world.sent) == 6
+
+
+def test_refusals(page: Page, problems: list[str]) -> None:
+    """C7, Review Focus 2: the server's words; changed copies are asked for again, at the same
+    place; no other mark is sent."""
+    world = _world(page)
+    world.open()
+    before = len(_mine(world))
+    world.refusals = [(409, COPIES_CHANGED)]
+    page.get_by_role("button", name=KEEP_COPY).click()
+    expect(_toast(page)).to_have_text("These copies changed. Look at them again.")
+    until(page, lambda: len(_mine(world)) > before)
+    assert _mine(world)[before] == "2?left_only=true&limit=2"  # the same place
+    expect(_meta(page).first).to_have_text("12 of 1,240")
+    round_trip(page)
+    assert len(world.sent) == 1
+
+    before = len(_mine(world))
+    world.refusals = [(404, NOT_FOUND)]
+    page.get_by_role("button", name="Keep this one").click()
+    expect(_toast(page)).to_have_text("This photo isn't here any more.")
+    until(page, lambda: len(_mine(world)) > before)
+    assert _mine(world)[before] == "2?left_only=true&limit=2"  # the set loads again
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Our pick")
+
+    busy = {"error": {"code": "busy", "message": jobs.BUSY}}
+    world.refusals = [(409, busy), (409, busy)]
+    before = len(_mine(world))
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text(jobs.BUSY)
+    page.evaluate("document.querySelector('.toast').remove()")
+    page.keyboard.press("a")  # refused the same way
+    expect(_toast(page)).to_have_text(jobs.BUSY)
+    assert world.refusals == []
+    round_trip(page)
+    assert len(_mine(world)) == before  # nothing loads again, and nothing moves
+    expect(_meta(page).first).to_have_text("12 of 1,240")
+    assert len(world.sent) == 4
+    assert all(photo["mark"] == "none" for photo in world.photos_of(1002))
+    only_failed_requests(problems)
+
+
+def test_copies_changed_behind_the_screens_back(page: Page, problems: list[str]) -> None:
+    """Review Focus 2, with no refusal made up: a copy went in another tab's Look again. The
+    made-up server refuses on its own, as the real one does, and the set comes again."""
+    world = _world(page)
+    world.open()
+    expect(_rows(page)).to_have_count(3)
+    reference = world.sets[2][1]
+    reference["photos"] = reference["photos"][:2]
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("These copies changed. Look at them again.")
+    expect(_rows(page)).to_have_count(2)
+    expect(_title(page)).to_have_text("Two copies of DSCF2042")
+    assert [photo["mark"] for photo in world.photos_of(1002)] == ["none", "none"]
+    assert len(world.sent) == 1
+    page.keyboard.press("a")  # now it is the set as it is
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited, set aside 1 copy")
+    only_failed_requests(problems)
+
+
+def test_a_new_scan_while_a_copy_is_marked(page: Page) -> None:
+    """The set came again, from before the mark was made: the screen shows the mark."""
+    world = _world(page)
+    world.open()
+    world.holding_marks = True
+    page.keyboard.press("p")
+    until(page, _sent(world, 1))
+    before = len(_mine(world))
+    world.libraries[1] = {**world.libraries[1], "last_scan": world.libraries[1]["last_scan"] + 1}
+    world.job = _job("done", library_id=2, step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    until(page, lambda: len(_mine(world)) > before)  # asked for before the mark is in
+    page.wait_for_timeout(300)
+    world.release_marks()
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited")
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")
+    expect(_rows(page).nth(1)).to_have_attribute("aria-pressed", "true")  # the next one
+
+
+def test_decide_card_hit_targets(page: Page) -> None:
+    _world(page).open()
+    decide = _card(page, "Decide")
+    buttons = decide.get_by_role("button")
+    expect(buttons).to_have_text([KEEP_COPY, "Keep this one", "Set this one aside"])
+    for button in buttons.all():
+        box = button.bounding_box()
+        assert box is not None
+        assert box["height"] >= 40
+    expect(decide.locator(".reassure")).to_have_text("Nothing is deleted until you say so.")
+    lowest = max(b.bounding_box()["y"] for b in buttons.all())  # type: ignore[index]
+    assert decide.locator(".reassure").bounding_box()["y"] > lowest  # type: ignore[index]
+
+
+def test_the_made_up_server_refuses_marks_as_the_real_one_does(
+    page: Page, problems: list[str]
+) -> None:
+    """Without `refusals`: copies that aren't the set shown, a copy not in it, a set that isn't
+    there and a photo that isn't there are refused, and nothing is marked
+    (culler/server/routes_decide.py)."""
+    world = _world(page)
+    world.open()
+    send = """async ([path, body]) => {
+      const answer = await fetch(path, {method: "POST", body: JSON.stringify(body),
+                                        headers: {"Content-Type": "application/json"}});
+      return [answer.status, await answer.json()];
+    }"""
+    for path, body in (
+        ("/api/copy-sets/1002/keep", {"photo_id": 2042, "photo_ids": [2042, 2043]}),
+        ("/api/copy-sets/1002/keep", {"photo_id": 99, "photo_ids": [2042, 2043, 2044]}),
+        ("/api/copy-sets/9999/keep", {"photo_id": 2042, "photo_ids": [2042]}),
+    ):
+        assert page.evaluate(send, [path, body]) == [409, COPIES_CHANGED]
+    bad: list[Json] = [
+        {"photo_id": 2042, "photo_ids": [2042, 2043, 2044], "pick": 1},
+        {"photo_ids": [2042, 2043, 2044]},
+        {"photo_id": 2042, "photo_ids": []},
+    ]
+    for body in bad:
+        assert page.evaluate(send, ["/api/copy-sets/1002/keep", body]) == [422, INVALID]
+    mark = {"photo_ids": [2042, 99], "mark": "keep"}
+    assert page.evaluate(send, ["/api/photos/mark", mark]) == [404, NOT_FOUND]
+    assert all(photo["mark"] == "none" for photo in world.photos_of(1002))
+    keep = {"photo_id": 2043, "photo_ids": [2044, 2042, 2043]}  # in any order
+    answer = page.evaluate(send, ["/api/copy-sets/1002/keep", keep])
+    assert answer == [200, {"kept": [2043], "set_aside": [2042, 2044]}]
     only_failed_requests(problems)

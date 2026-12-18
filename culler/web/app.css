@@ -809,11 +809,13 @@ p {
 
 /*
  * Motion, only in answer to an action (§10): a mark animates in, the next pile slides in from
- * the right. bursts.js sets `--since`, how long ago it began, so that a card drawn again
- * meanwhile goes on from there. With less motion asked for, none of this runs.
+ * the right (a set of copies too). bursts.js and copies.js set `--since`, how long ago it
+ * began, so that a card drawn again meanwhile goes on from there. With less motion asked for,
+ * none of this runs.
  */
 .pile-shot.just-marked .shot-badge,
-.pill-mark.just-marked {
+.pill-mark.just-marked,
+.copy-caption.just-marked {
   animation: mark-in var(--t-mark) var(--ease) var(--since, 0ms) backwards;
 }
 
