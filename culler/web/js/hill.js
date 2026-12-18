@@ -4,8 +4,8 @@ import { el, svg } from "./dom.js";
 import { count } from "./text.js";
 
 /** How far through the piles you are: the hill, a heading and what is left. `span` is the
- * number of grid columns the card takes. */
-export function progressCard({ piles, left, known, span = 7 }) {
+ * number of grid columns the card takes; `unit` what is counted, such as "soft photo". */
+export function progressCard({ piles, left, known, span = 7, unit = "pile" }) {
   const final = known === "final";
   if (piles === 0) {
     return el(
@@ -31,14 +31,14 @@ export function progressCard({ piles, left, known, span = 7 }) {
       "div",
       {},
       el("h2", {}, heading),
-      el("p", { class: "note" }, `${percent(share)}% done. ${whatIsLeft(share, left)}`),
+      el("p", { class: "note" }, `${percent(share)}% done. ${whatIsLeft(share, left, unit)}`),
     ),
   );
 }
 
-function whatIsLeft(share, left) {
-  if (left === 0) return "Every pile is decided.";
-  return share < 0.5 ? `${count(left, "pile")} to go.` : "Mostly quick calls from here.";
+function whatIsLeft(share, left, unit) {
+  if (left === 0) return `Every ${unit} is decided.`;
+  return share < 0.5 ? `${count(left, unit)} to go.` : "Mostly quick calls from here.";
 }
 
 /** Never 0 or 100 unless that is exactly so. */

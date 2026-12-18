@@ -2,7 +2,7 @@
 // one list, the libraries in the order they were added, their piles in id order (B3). Each
 // request asks for the pile on screen and the one after it, no more.
 
-import { ApiError, get, LIMIT } from "../api.js";
+import { ApiError } from "../api.js";
 import { openDeciding } from "../deciding.js";
 import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
@@ -10,7 +10,7 @@ import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
 import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
-import { fitFrame, hasSharpAreas, sharpAreas } from "../sharp.js";
+import { openSharpView } from "../sharp_view.js";
 import { count, number } from "../text.js";
 import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
@@ -35,7 +35,6 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let pile = null; // on screen: {pile, place, total}, `place` counted over every library
   let next = null; // {pile, library, after}, or null if there is no other pile
   let shown = null; // the id of the photo on the big card
-  let sharp = false; // sharp areas are on (B9); stays as set while the screen is open
   let state = null; // "pile", "not known", "none", "done" or "problem"; null until loaded
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads: only the last one counts
@@ -45,12 +44,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
-  let areas = null; // {id, tiles, node, stop}: the sharp areas on the big picture, while on
-  const details = new Map(); // photo id -> GET /api/photos/{id}, as last answered
-  const asking = new Set(); // photo ids whose details are on their way
-  const stale = new Set(); // photo ids whose details are from before the last new scan
-  const unread = new Set(); // photo ids whose details couldn't be had, the last time
-  let scans = 0; // counts new scans: details asked for before one are stale when they come
+  // The sharp areas (B9), off at the start, and the details of the photo on show.
+  const sharp = openSharpView({ isShown: (id) => shown === id, redraw: () => draw() });
   const moves = openMotion(); // a mark animates in, the next one slides in
   // The big picture (B6). A file that can't be read says why, if it is on show.
   const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
@@ -100,9 +95,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     }
     const before = seen;
     seen = now;
-    // Shown until new ones come, so that sharp areas that are on don't blink (lookCloser).
-    scans += 1;
-    for (const id of details.keys()) stale.add(id);
+    sharp.newScan(); // the details there are stay shown until new ones come
     previews.clear(); // a file that couldn't be read may have been put right
     if (before === null) load(null);
     else load(place, { again: true });
@@ -111,8 +104,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   function close() {
     closed = true;
     stopKeys();
-    areas?.stop();
-    areas = null;
+    sharp.close();
     previews.close();
   }
 
@@ -203,33 +195,9 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   /** B9: on or off for every shot and pile while the screen is open. S does this. */
   function toggleSharp() {
-    if (closed || state !== "pile" || noSharpAreas(shown)) return;
-    sharp = !sharp;
+    if (closed || state !== "pile" || sharp.noSharpAreas(shown)) return;
+    sharp.toggle();
     draw();
-  }
-
-  /** Known to have none, or they couldn't be had. Until GET /api/photos/{id} has answered,
-   * that isn't known. */
-  function noSharpAreas(id) {
-    if (unread.has(id)) return true;
-    const photo = details.get(id);
-    return Boolean(photo) && !hasSharpAreas(photo.sharp_tiles);
-  }
-
-  /** The grid on the big picture, kept while the same photo is on show. Null while off. */
-  function sharpOverlay(id, picture) {
-    const tiles = details.get(id)?.sharp_tiles;
-    if (!sharp || !hasSharpAreas(tiles)) {
-      areas?.stop();
-      areas = null;
-      return null;
-    }
-    if (areas?.id !== id || areas.tiles !== tiles) {
-      areas?.stop();
-      const node = sharpAreas(tiles);
-      areas = { id, tiles, node, stop: fitFrame(node, picture) };
-    }
-    return areas.node;
   }
 
   function choose(id) {
@@ -290,36 +258,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   // --- The photo on show -----------------------------------------------------------------
 
   function lookCloser(id) {
-    loadDetails(id);
+    sharp.load(id);
     loadPreview(id);
-  }
-
-  /** Asked for when the photo comes on show, unless they are there and not stale. What was
-   * there stays until the answer comes. If they can't be had, they are asked for again the next
-   * time it is on show, and meanwhile it has no sharp areas (B9). */
-  async function loadDetails(id) {
-    if (asking.has(id) || (details.has(id) && !stale.has(id))) return;
-    asking.add(id);
-    const scan = scans;
-    let photo;
-    try {
-      photo = await get(`/api/photos/${id}`, LIMIT);
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      asking.delete(id);
-      details.delete(id);
-      stale.delete(id);
-      unread.add(id);
-      if (!closed && shown === id) draw();
-      return;
-    }
-    asking.delete(id);
-    details.set(id, photo);
-    unread.delete(id);
-    if (scan === scans) stale.delete(id);
-    if (closed || shown !== id) return;
-    draw();
-    if (stale.has(id)) loadDetails(id); // a new scan came while it was on its way
   }
 
   /** B6: the thumbnail at once, the preview once it is there. */
@@ -353,16 +293,16 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   function pileCards() {
     const { pile: current, place: at, total } = pile;
     const photo = current.photos.find((one) => one.id === shown);
-    const none = noSharpAreas(shown);
+    const none = sharp.noSharpAreas(shown);
     const picture = bigPicture(photo);
     const photoCard = cards.photoCard({
       photo,
       pick: current.pick_photo_id,
       picture,
-      overlay: sharpOverlay(shown, picture),
+      overlay: sharp.overlay(shown, picture),
       message: previews.message(shown),
       more: none && NO_SHARP_AREAS,
-      tools: [cards.sharpButton({ on: sharp && !none, off: none, onToggle: toggleSharp })],
+      tools: [cards.sharpButton({ on: sharp.isOn() && !none, off: none, onToggle: toggleSharp })],
     });
     const pill = photoCard.querySelector(".pill-mark");
     const since = marked?.id === shown ? marked.at : null;
@@ -377,7 +317,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
         onNext: next && nextPile,
       }),
       shotsCard(current),
-      cards.aboutCard(details.get(shown) ?? photo),
+      cards.aboutCard(sharp.details(shown) ?? photo),
       cards.upNextCard(next?.pile),
     ];
     for (const card of pileOnly) moves.inMotion(card, "slide-in", slid, "--t-next");

@@ -118,5 +118,29 @@ export function openDeciding(screen) {
     await screen.moveOn(target, from);
   }
 
-  return { decide, markShown, keepAll, busy: () => deciding };
+  /**
+   * The photo on show gets `mark`, said in `words(photo, mark)`, then on to the one that was
+   * next when the user decided (Soft, S8). A photo that has gone: its words, and the same
+   * place again.
+   */
+  async function markAndMoveOn(mark, words) {
+    const { from, target } = screen.leaving();
+    const id = screen.shown();
+    const photo = screen.photos(screen.item()).find((one) => one.id === id);
+    try {
+      await post("/api/photos/mark", { photo_ids: [id], mark });
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404) || screen.closed()) throw error;
+      toast(PHOTO_GONE);
+      screen.changed();
+      await screen.reload();
+      return;
+    }
+    if (screen.closed()) return;
+    screen.changed();
+    toast(words(photo, mark));
+    await screen.moveOn(target, from);
+  }
+
+  return { decide, markShown, markAndMoveOn, keepAll, busy: () => deciding };
 }

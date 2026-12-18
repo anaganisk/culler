@@ -216,6 +216,24 @@ def test_the_hill_is_the_same_on_any_screen(page: Page) -> None:
     ]
 
 
+PROGRESS_WORDS: Final = """async ([piles, left]) => {
+  const { progressCard } = await import("/app/js/hill.js");
+  const card = progressCard({ piles, left, known: "final", unit: "soft photo" });
+  return [card.className, card.querySelector(".note").textContent];
+}"""
+
+
+def test_progress_card_counts_soft_photos(page: Page) -> None:
+    """The same hill, counting what the screen counts: soft photos instead of piles."""
+    ready(page)
+    assert page.evaluate(PROGRESS_WORDS, [4, 3]) == [
+        "card span-7 half progress",
+        "25% done. 3 soft photos to go.",
+    ]
+    assert page.evaluate(PROGRESS_WORDS, [4, 1])[1] == "75% done. Mostly quick calls from here."
+    assert page.evaluate(PROGRESS_WORDS, [4, 0])[1] == "100% done. Every soft photo is decided."
+
+
 BUTTON_NAME: Final = """async ([visible, extra]) =>
   (await import("/app/js/screens/pile_cards.js")).buttonName(visible, extra)"""
 
@@ -254,6 +272,110 @@ def test_decide_card_labels(page: Page) -> None:
         ["keep-pick", "Keep this copy, set the others aside"],
         ["keep-one", "Keep this one"],
         ["set-aside-one", "Set this one aside"],
+    ]
+
+
+DECIDE_PARTS: Final = """async () => {
+  const { decideCard } = await import("/app/js/screens/pile_cards.js");
+  const labels = { primary: null, keep: "Keep anyway", setAside: "Set aside" };
+  const card = decideCard({ labels });
+  return [[...card.querySelectorAll("button")].map((b) => [b.id, b.textContent]),
+          card.querySelector(".reassure").textContent];
+}"""
+
+
+def test_decide_card_without_a_primary_button(page: Page) -> None:
+    """A screen without a primary decision (Soft) leaves the button out; the pair stays."""
+    ready(page)
+    assert page.evaluate(DECIDE_PARTS) == [
+        [["keep-one", "Keep anyway"], ["set-aside-one", "Set aside"]],
+        "Nothing is deleted until you say so.",
+    ]
+
+
+MARK_AND_MOVE_ON: Final = """async () => {
+  const { openDeciding } = await import("/app/js/deciding.js");
+  const said = [];
+  let target = { library: 1, after: 7 };
+  const photo = { id: 7, name: "DSCF2042.JPG", mark: "none" };
+  const deciding = openDeciding({
+    closed: () => false, moving: () => false, showing: () => true,
+    item: () => photo, photos: (item) => [item], shown: () => 7,
+    leaving: () => {
+      said.push(["leaving"]);
+      return { from: { library: 1, after: 6, id: 7 }, target };
+    },
+    changed: () => said.push(["changed"]),
+    reload: async () => said.push(["reload"]),
+    moveOn: async (to, from) => said.push(["moveOn", to, from]),
+  });
+  const pending = deciding.markAndMoveOn(
+    "set_aside", (one, mark) => `${mark === "keep" ? "Kept" : "Set aside"} ${one.name}`);
+  target = { library: 2, after: 0 }; // taken before the answer comes
+  await pending;
+  return [said, document.querySelector(".toast")?.textContent ?? null];
+}"""
+
+
+def test_mark_and_move_on(page: Page, problems: list[str]) -> None:
+    """S8: the photo on show gets the mark, then on to the one that was next when the user
+    decided. A photo that has gone: its words, and the same place again."""
+    ready(page)
+    sent: list[Any] = []
+    answers = [(200, {"marked": 1}), (404, {"error": {"code": "not_found", "message": "No."}})]
+
+    def mark(route: Any) -> None:
+        sent.append(route.request.post_data_json)
+        status, body = answers.pop(0)
+        route.fulfill(status=status, json=body)
+
+    page.route("**/api/photos/mark", mark)
+    said, words = page.evaluate(MARK_AND_MOVE_ON)
+    assert sent == [{"photo_ids": [7], "mark": "set_aside"}]
+    assert said == [
+        ["leaving"],
+        ["changed"],
+        ["moveOn", {"library": 1, "after": 7}, {"library": 1, "after": 6, "id": 7}],
+    ]
+    assert words == "Set aside DSCF2042.JPG"
+    said, words = page.evaluate(MARK_AND_MOVE_ON)
+    assert len(sent) == 2
+    assert said == [["leaving"], ["changed"], ["reload"]]
+    assert words == "This photo isn't here any more."
+    only_failed_requests(problems)  # the 404
+
+
+LIBRARIES: Final = """async () => {
+  const { loadLibraries } = await import("/app/js/libraries.js");
+  return (await loadLibraries()).map((one) => [one.id, one.soft, one.soft_left]);
+}"""
+
+
+def test_libraries_count_soft_photos(page: Page) -> None:
+    """S6: a sorted library is asked for one soft photo, for its counts; one that isn't sorted
+    has none and isn't asked."""
+    ready(page)
+    asked: list[str] = []
+    rows = [{"id": 1, "sorted": True}, {"id": 2, "sorted": False}]
+    empty = {"next": None, "total": 0, "left": 0}
+
+    def group(route: Any) -> None:
+        asked.append(route.request.url.split("/api/")[1])
+        if "/soft?" in route.request.url:
+            route.fulfill(json={"soft": [], "next": 9, "total": 12, "left": 5})
+        elif "/copies?" in route.request.url:
+            route.fulfill(json={"sets": [], **empty, "bytes_back": 0})
+        else:
+            route.fulfill(json={"piles": [], **empty})
+
+    page.route("**/api/libraries", lambda route: route.fulfill(json={"libraries": rows}))
+    page.route(re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?"), group)
+    assert page.evaluate(LIBRARIES) == [[1, 12, 5], [2, 0, 0]]
+    assert sorted(asked) == [
+        "libraries/1/copies?limit=4",
+        "libraries/1/piles?kind=burst&limit=4",
+        "libraries/1/piles?kind=lookalikes&limit=4",
+        "libraries/1/soft?limit=1",
     ]
 
 

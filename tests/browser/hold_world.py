@@ -188,9 +188,10 @@ class HoldWorld:
         page.route(re.compile(r"/api/batches/\d+/put-back$"), self._put_back)
         page.route(re.compile(r"/api/batches/\d+/empty$"), self._empty)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
-        # What the libraries are loaded with (libraries.js): no piles and no copies here.
+        # What the libraries are loaded with (libraries.js): no piles, copies or soft photos here.
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._no_piles)
         page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._no_copies)
+        page.route(re.compile(r"/api/libraries/\d+/soft\?"), self._no_soft)
 
     # --- What the test asks ------------------------------------------------------------------
 
@@ -511,6 +512,10 @@ class HoldWorld:
         if self._library_id(route) is not None:
             answer: Json = {"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0}
             route.fulfill(json=answer)
+
+    def _no_soft(self, route: Route) -> None:
+        if self._library_id(route) is not None:
+            route.fulfill(json={"soft": [], "next": None, "total": 0, "left": 0})
 
     def _thumb(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])

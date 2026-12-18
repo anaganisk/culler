@@ -154,6 +154,7 @@ class CopyWorld:
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
         page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._copies)
+        page.route(re.compile(r"/api/libraries/\d+/soft\?"), self._soft)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
@@ -206,6 +207,10 @@ class CopyWorld:
     def _piles(self, route: Route) -> None:
         if self._query(route) is not None:
             route.fulfill(json={"piles": [], "next": None, "total": 0, "left": 0})
+
+    def _soft(self, route: Route) -> None:
+        if self._query(route) is not None:
+            route.fulfill(json={"soft": [], "next": None, "total": 0, "left": 0})
 
     def _copies(self, route: Route) -> None:
         found = self._query(route)

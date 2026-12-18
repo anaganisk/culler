@@ -173,6 +173,7 @@ class PileWorld:
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
         page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._copies)
+        page.route(re.compile(r"/api/libraries/\d+/soft\?"), self._soft)
         page.route(re.compile(r"/api/photos/\d+$"), self._photo)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
@@ -237,6 +238,9 @@ class PileWorld:
 
     def _copies(self, route: Route) -> None:
         route.fulfill(json={"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0})
+
+    def _soft(self, route: Route) -> None:
+        route.fulfill(json={"soft": [], "next": None, "total": 0, "left": 0})
 
     def _photo(self, route: Route) -> None:
         if self.holding_details:

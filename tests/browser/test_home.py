@@ -130,10 +130,10 @@ class World:
         self.slow = slow
         self.held: list[tuple[float, Route]] = []  # questions about the libraries, and when
         self.asked = 0  # how many times the libraries were asked for
-        self.groups: list[str] = []  # the piles and copies asked for, as path?query
+        self.groups: list[str] = []  # the piles, copies and soft asked for, as path?query
         self.no_picture: set[int] = set()  # photos whose thumbnail isn't there
         page.route("**/api/libraries", self._libraries)
-        page.route(re.compile(r"/api/libraries/\d+/(piles|copies)\?"), self._library)
+        page.route(re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?"), self._library)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route("**/api/job", self._job)
         page.route("**/api/libraries/*/update", self._update)
@@ -162,7 +162,7 @@ class World:
                 self._answer(self.held.pop(0)[1])
 
     def _answer(self, route: Route) -> None:
-        extra = ("piles", "left", "bytes_back", "copies_left", "shots")
+        extra = ("piles", "left", "bytes_back", "copies_left", "soft", "soft_left", "shots")
         rows = [{k: v for k, v in row.items() if k not in extra} for row in self.libraries]
         route.fulfill(json={"libraries": rows})
 
@@ -173,6 +173,11 @@ class World:
         *_, library_id, what = path.split("/")
         asked = dict(part.split("=") for part in query.split("&"))
         [row] = [row for row in self.libraries if row["id"] == int(library_id)]
+        if what == "soft":  # none shown here: only the counts
+            total = row.get("soft", 0)
+            left = row.get("soft_left", total)
+            route.fulfill(json={"soft": [], "next": None, "total": total, "left": left})
+            return
         kind = asked.get("kind", "copies")
         shots = row["shots"].get(kind, [])[: int(asked["limit"])]
         if what == "piles":
@@ -714,6 +719,7 @@ def test_photos_on_home(page: Page) -> None:
         "libraries/1/copies?limit=4",
         "libraries/1/piles?kind=burst&limit=4",
         "libraries/1/piles?kind=lookalikes&limit=4",
+        "libraries/1/soft?limit=1",
     ]
     shoot(page, "home-photos")
 

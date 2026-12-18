@@ -292,7 +292,7 @@ export function decideCard(actions = {}) {
     "section",
     { class: "card span-5 decide" },
     el("h2", { class: "visually-hidden" }, "Decide"),
-    button("keep-pick", "btn btn-primary", labels.primary, actions.keepPick),
+    labels.primary && button("keep-pick", "btn btn-primary", labels.primary, actions.keepPick),
     el(
       "div",
       { class: "decide-pair" },
