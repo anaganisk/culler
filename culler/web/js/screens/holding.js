@@ -14,7 +14,6 @@ import { openMoveDialog } from "./move_dialog.js";
 import { problem } from "./problem.js";
 
 const PAGE = 120; // photos a page
-const AGAIN = 1000; // ms: notices asked again while Culler is busy moving
 const IN_HOLDING = ["in the Holding area"]; // what a tile's name says after the name (C11)
 
 const isRunning = (job) => ["running", "stopping"].includes(job?.state);
@@ -23,7 +22,7 @@ const isRunning = (job) => ["running", "stopping"].includes(job?.state);
  * Opens the screen, as openEveryPhoto does. `render(cards)` puts cards on it. `update({libraries,
  * job})` gives it the libraries and the job: a new load of the libraries asks for the notices
  * again, a library whose photos changed (or another library) loads its batches again, and so
- * does the end of a job. `close()` stops its timers; nothing is drawn after it. `changed()` is
+ * does the end of a job. `close()`: nothing is drawn after it. `changed()` is
  * called after a move, so the counts are loaded again. `showCount(text)` puts "312 photos", those
  * in the Holding area of the library shown, on the nav pill. There are no keys (question 10).
  */
@@ -49,13 +48,13 @@ export function openHolding({
   let turn = 0; // counts loads of the batches and pages: only the last one counts
   let loaded = 0; // the turn of the last load that ended
   let mismatches = 0; // pages in a row whose contents weren't the batch's (H4)
+  let gone = 0; // pages in a row answered 404: the batches are loaded again twice at most
   let tileList = null; // the tiles of the page on screen, kept while it is
   let tiles = new Map(); // photo id -> its tile's list item
   let notices = []; // the notices on screen
   let noticesFor = null; // the library they are of
   const said = new Set(); // the notices said aloud, so each is said once
   let noticeTurn = 0;
-  let noticeTimer = 0;
   let checking = false; // a plan is being made
   let closed = false;
 
@@ -86,7 +85,6 @@ export function openHolding({
 
   function close() {
     closed = true;
-    clearTimeout(noticeTimer);
   }
 
   /** A job that ran has ended, or one that started and ended unseen. */
@@ -144,7 +142,8 @@ export function openHolding({
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (mine !== turn || closed) return;
-      if (error.status === 404) {
+      if (error.status === 404 && gone < 2) {
+        gone += 1;
         await loadBatches(); // the batch, or the photo the page starts after, has gone
         return;
       }
@@ -160,6 +159,7 @@ export function openHolding({
       return;
     }
     mismatches = 0;
+    gone = 0;
     page = answer;
     pageOf = row.id;
     tileList = makeTiles(page.photos);
@@ -182,9 +182,8 @@ export function openHolding({
 
   const shownRow = () => batches?.find((batch) => batch.id === shown) ?? null;
 
-  /** H13 and sketch R. A busy answer keeps what is there and asks again a moment later. */
+  /** H13 and sketch R. A busy answer keeps what is there: the end of the job asks again. */
   async function loadNotices() {
-    clearTimeout(noticeTimer);
     noticeTurn += 1;
     const mine = noticeTurn;
     const of = library;
@@ -196,10 +195,7 @@ export function openHolding({
       return; // the notices stay as they were; the next load asks again
     }
     if (mine !== noticeTurn || closed || of !== library) return;
-    if (answer.busy) {
-      noticeTimer = setTimeout(loadNotices, AGAIN);
-      return;
-    }
+    if (answer.busy) return;
     const fresh = answer.notices.filter((notice) => !said.has(noticeKey(notice)));
     for (const notice of fresh) said.add(noticeKey(notice));
     notices = answer.notices;
@@ -212,6 +208,8 @@ export function openHolding({
     JSON.stringify([kind, batch_id, photo_ids, message]);
 
   function retry() {
+    gone = 0;
+    mismatches = 0;
     loadNotices();
     return loadBatches();
   }
@@ -256,6 +254,12 @@ export function openHolding({
     seen = JSON.stringify([other.id, other.last_scan, other.held]);
     batches = null;
     shown = null;
+    page = null;
+    pageOf = null;
+    tileList = null;
+    tiles = new Map();
+    chosen = null;
+    cursors = [null];
     notices = [];
     showCount(count(other.held, "photo"));
     loadBatches();

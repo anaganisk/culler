@@ -360,6 +360,25 @@ def test_contents_changed_between_pages(page: Page) -> None:
     assert _ids(page)[:5] == [1, 2, 3, 4, 6]
 
 
+def test_a_batch_page_that_stays_gone(page: Page, problems: list[str]) -> None:
+    """A batch's page that keeps answering 404 loads the batches again twice at most, then
+    says what the server said, with Try again."""
+    asked = _asked(page)
+    HoldWorld(page, _wedding())
+    page.route(
+        re.compile(r"/api/batches/12/photos"),
+        lambda route: route.fulfill(
+            status=404, json={"error": {"code": "not_found", "message": "Culler can't find that."}}
+        ),
+    )
+    page.goto("/#/holding")
+    expect(page.locator("main")).to_contain_text("Culler can't find that.")
+    page.wait_for_timeout(500)
+    round_trip(page)
+    assert asked().count(f"/api/libraries/{WEDDING}/holding") == 3
+    only_failed_requests(problems)
+
+
 # --- Moving: the set-aside card ----------------------------------------------------------
 
 
@@ -536,7 +555,8 @@ def test_notices(page: Page) -> None:
     assert explainer is not None and box is not None
     assert _near(explainer["y"], box["y"]) and explainer["x"] + explainer["width"] < box["x"]
 
-    # Asked again at a library load: busy, so the card stays as it was.
+    # Asked again at a library load while a job runs: busy, so the card stays as it was, and
+    # it isn't asked again until the job ends (sketch R).
     busy: list[str] = []
 
     def answer_busy(route: Route) -> None:
@@ -544,16 +564,22 @@ def test_notices(page: Page) -> None:
         route.fulfill(json={"busy": True, "notices": []})
 
     page.route(NOTICES, answer_busy)
+    world.job = a_job(7, "put_back", WEDDING)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the job, asked
     page.evaluate("async () => (await import('/app/js/router.js')).go('holding')")
     until(page, lambda: len(busy) >= 1)
+    expect(_set_aside(page)).to_contain_text(BUSY)
+    page.wait_for_timeout(1500)
     round_trip(page)
+    assert len(busy) == 1
     expect(card.locator("p")).to_have_count(2)
-    # And again a moment later, until it isn't busy. What was said isn't said again.
+    # The job ends: asked again. What was said isn't said again.
     world.notices[WEDDING] = [
         _notice("name_taken", 12, [3], HTML),
         _notice("files_gone", 12, [4], "Only this one is new."),
     ]
     page.unroute(NOTICES, answer_busy)
+    world.job = {**world.job, "state": "done"}
     expect(card.locator("p")).to_have_text([HTML, "Only this one is new."])
     until(page, lambda: "Only this one is new." in said())
     page.evaluate("async () => (await import('/app/js/router.js')).go('holding')")
