@@ -1,0 +1,272 @@
+"""The Holding area with a real Culler and a copy of the synthetic library in a temp folder:
+set-aside photos moved there from the screen, and the made-up server (hold_world.py) checked
+against the real one. Nothing is ever emptied: every tab here refuses Empty (H14)."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import re
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+from playwright.sync_api import Browser, Page, expect
+
+from culler.safety.checks import HOLDING_DIR
+from culler.server.jobs import JobControl, JobKind
+from tests.browser.conftest import new_tab
+from tests.browser.helpers import a_library, only_failed_requests, until
+from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan, held_photo
+from tests.browser.inproc import serve_in_process
+from tests.browser.test_copies_screen_real import NAME, POST, _shape, culler
+from tests.browser.test_first_run import App
+from tests.fixtures import assert_in_temp
+from tests.test_safety_holding import FakeTrash
+from tests.test_server_jobs import _ended
+
+pytestmark = pytest.mark.browser
+
+__all__ = ["culler"]  # the fixture, for these tests too
+
+Json = dict[str, Any]
+ANSWER: Final = """async (path) => {
+  const response = await fetch(path);
+  return [response.status, await response.json()];
+}"""
+NO_PLAN: Final = "0" * 32
+
+
+def _snapshot(folder: Path, leave_out: Path | None = None) -> dict[str, tuple[int, int, str]]:
+    """Every file under `folder`, but those under `leave_out`: its size, when it was last
+    changed, and a hash of what is in it."""
+    found = {}
+    for top, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if Path(top, name) != leave_out]
+        for name in names:
+            path = Path(top, name)
+            info = path.stat()
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            found[path.relative_to(folder).as_posix()] = (info.st_size, info.st_mtime_ns, digest)
+    return found
+
+
+def _loose(app: App, here: str) -> list[Json]:
+    """The photos of the library in no pile and no set of copies: setting them aside blocks
+    nothing (no pile or set is left without a photo)."""
+    photos = app.get(f"{here}/photos?limit=500")["photos"]
+    loose = [p for p in photos if p["pile_id"] is None and p["copy_set_id"] is None]
+    assert len(loose) >= 4, "the synthetic library has too few photos on their own"
+    return loose
+
+
+def _set_aside(page: Page, photo_ids: list[int]) -> None:
+    answer = page.evaluate(
+        POST, ["/api/photos/mark", {"photo_ids": photo_ids, "mark": "set_aside"}]
+    )
+    assert answer == {"changed": len(photo_ids)}
+
+
+def _job_ended(page: Page, started: Json) -> Json:
+    """The job of that id, once it is done or has failed."""
+    found: list[Json] = []
+
+    def ended() -> bool:
+        job = page.evaluate(ANSWER, "/api/job")[1]["job"]
+        if job["id"] == started["id"] and job["state"] in ("done", "failed"):
+            found.append(job)
+        return bool(found)
+
+    until(page, ended)
+    return found[0]
+
+
+def test_moving_in_a_real_library(culler: tuple[App, str]) -> None:
+    """Two photos set aside, moved from the screen: their files are in the batch's folder of
+    the Holding area with their paths, as they were; every other file is unchanged."""
+    app, _ = culler
+    page = app.page
+    folder = (app.home / NAME).resolve()
+    assert_in_temp(folder)
+    [library] = app.get("/api/libraries")["libraries"]
+    here = f"/api/libraries/{library['id']}"
+    two = _loose(app, here)[:2]
+    moved = {f["rel_path"] for p in two for f in app.get(f"/api/photos/{p['id']}")["files"]}
+    before = _snapshot(folder)
+    assert moved <= set(before)
+    earlier = list((folder / HOLDING_DIR).glob("*"))  # the library comes with one
+    _set_aside(page, [p["id"] for p in two])
+
+    app.open("holding")
+    card = page.locator("main .card").filter(has_text="Set aside, not moved")
+    expect(card).to_contain_text("2 photos · ")
+    expect(page.locator("main .holding-grid h1")).to_have_text("The Holding area is empty")
+    card.get_by_role("button", name="Move them to the Holding area").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog.locator("h2")).to_have_text("Move 2 photos to the Holding area?")
+    dialog.locator("input").fill("2")
+    dialog.get_by_role("button", name="Move 2 photos").click()
+    expect(page.locator(".toast")).to_have_text("Moved 2 photos to the Holding area")
+    expect(page.locator("main .batch-line")).to_have_text([re.compile(r"^2 photos · ")])
+    expect(page.locator("main .photo-tile")).to_have_count(2)
+    expect(card).to_contain_text("Nothing is set aside yet.")
+
+    holding = folder / HOLDING_DIR
+    [batch] = [path for path in holding.iterdir() if path.is_dir() and path not in earlier]
+    assert_in_temp(batch)
+    after = _snapshot(folder, leave_out=batch)  # the Holding area as it was too
+    assert after == {rel: was for rel, was in before.items() if rel not in moved}
+    held = _snapshot(batch)
+    assert set(held) == moved
+    for rel in moved:
+        assert held[rel] == before[rel]  # size, time and what is in it
+        assert not (folder / rel).exists()
+
+
+def _two_pages(get: Callable[[str], Any], batch_id: int, limit: int) -> list[Any]:
+    """The first two pages of a batch, `limit` photos each: their photo ids and `next`."""
+    first = get(f"/api/batches/{batch_id}/photos?limit={limit}")[1]
+    second = get(f"/api/batches/{batch_id}/photos?after={first['next']}&limit={limit}")[1]
+    return [[p["id"] for p in page["photos"]] + [page["next"]] for page in (first, second)]
+
+
+def test_the_fake_answers_like_the_server(
+    culler: tuple[App, str], chromium: Browser, problems: list[str], tmp_path: Path
+) -> None:
+    """HoldWorld answers /holding, a batch's pages (in the same order, with the same `next`),
+    /notices, the plan and the move's job with the server's keys at every level; it refuses a
+    plan that is gone, an unknown batch and after=0 as the server does; and it is busy with
+    /notices for the same jobs."""
+    app, address = culler
+    page = app.page
+    folder = (app.home / NAME).resolve()
+    assert_in_temp(folder)
+    [library] = app.get("/api/libraries")["libraries"]
+    here = f"/api/libraries/{library['id']}"
+    loose = _loose(app, here)
+    ids = [p["id"] for p in loose]
+    _set_aside(page, ids)
+
+    def real_get(path: str) -> Any:
+        return page.evaluate(ANSWER, path)
+
+    plan = page.evaluate(POST, [f"{here}/plan", {"photo_ids": None}])
+    assert (plan["photo_count"], plan["blocked"]) == (len(ids), [])
+    started = page.evaluate(POST, [f"/api/plans/{plan['id']}/confirm", {"typed_count": len(ids)}])
+    job = _job_ended(page, started)
+    assert job["state"] == "done" and job["result"]["skipped"] == []
+    [row] = real_get(f"{here}/holding")[1]["batches"]
+    limit = math.ceil(len(ids) / 2)
+    real_pages = _two_pages(real_get, row["id"], limit)
+    order = [i for one in real_pages for i in one[:-1]]
+    assert sorted(order) == sorted(ids) and order != sorted(ids)  # the order taken, not ids'
+    # A name taken at a held photo's old place: a notice.
+    first = app.get(f"/api/photos/{loose[0]['id']}")["files"][0]["rel_path"]
+    taken = folder / first
+    assert_in_temp(taken)
+    taken.parent.mkdir(parents=True, exist_ok=True)
+    taken.write_bytes(b"new")
+    asks = [f"{here}/holding", f"/api/batches/{row['id']}/photos?limit=120", f"{here}/notices"]
+    real = [real_get(path) for path in asks]
+    assert real[2][1]["notices"], "no notice to compare"
+    refusals = [f"/api/batches/{row['id']}/photos?after=0", "/api/batches/999999/photos"]
+    real_refusals = [real_get(path) for path in refusals]
+    real_gone = page.evaluate(POST, [f"/api/plans/{NO_PLAN}/confirm", {"typed_count": 1}])
+    only_failed_requests(problems)  # the refusals
+
+    with new_tab(chromium, address, problems) as fake_page:
+        photos = [held_photo(p["id"], **p) for p in real[1][1]["photos"]]
+        world = HoldWorld(
+            fake_page,
+            (a_library(library["id"], NAME), [a_batch(row["id"], row["created_at"], photos)]),
+        )
+        world.notices[library["id"]] = real[2][1]["notices"]
+        world.planned[library["id"]] = a_plan(2, first=ids[0])
+        fake_page.goto("/#/home")
+        expect(fake_page.locator("main h1")).to_have_count(1)
+
+        def fake_get(path: str) -> Any:
+            return fake_page.evaluate(ANSWER, path)
+
+        fake = [fake_get(path) for path in asks]
+        fake_pages = _two_pages(fake_get, row["id"], limit)
+        fake_plan = fake_page.evaluate(POST, [f"{here}/plan", {"photo_ids": None}])
+        fake_started = fake_page.evaluate(
+            POST, [f"/api/plans/{fake_plan['id']}/confirm", {"typed_count": 2}]
+        )
+        fake_job = fake_get("/api/job")[1]["job"]
+        fake_refusals = [fake_get(path) for path in refusals]
+        fake_gone = fake_page.evaluate(POST, [f"/api/plans/{NO_PLAN}/confirm", {"typed_count": 1}])
+        only_failed_requests(problems)
+    for (real_status, real_json), (fake_status, fake_json) in zip(real, fake, strict=True):
+        assert (fake_status, _shape(fake_json)) == (real_status, _shape(real_json))
+    assert fake_pages == real_pages
+    assert _shape(fake_plan) == _shape(plan)
+    assert _shape(fake_started) == _shape(started)
+    assert _shape(fake_job) == _shape(job)
+    assert fake_refusals == real_refusals
+    assert [status for status, _ in real_refusals] == [422, 404]
+    assert fake_gone == real_gone
+    assert real_gone["status"] == 404 and real_gone["code"] == "plan_gone"
+    assert _busy_rule_of_the_fake(chromium, address, problems) == _busy_rule_of_the_server(
+        tmp_path, chromium, problems
+    )
+
+
+# (kind, step) of a running job.
+JOBS: Final[list[tuple[JobKind, str | None]]] = [
+    ("update", None),
+    ("update", "recover"),
+    ("move", None),
+    ("put_back", None),
+    ("recover", None),
+]
+
+
+def _busy_rule_of_the_server(tmp_path: Path, chromium: Browser, problems: list[str]) -> list[Any]:
+    """Whether GET /notices is busy while each of JOBS runs, on an in-process Culler."""
+    root = tmp_path.resolve() / "in process"
+    assert_in_temp(root)
+    (root / "Photos").mkdir(parents=True)
+    found = []
+    with (
+        serve_in_process(root, FakeTrash(root / "bin")) as server,
+        new_tab(chromium, server.address, problems) as page,
+    ):
+        page.goto("/")
+        library_id = page.evaluate(POST, ["/api/libraries", {"path": str(root / "Photos")}])["id"]
+        for kind, step in JOBS:
+            leave = threading.Event()
+
+            def work(
+                control: JobControl, step: str | None = step, leave: threading.Event = leave
+            ) -> dict[str, object]:
+                if step:
+                    control.step(step)
+                leave.wait(10)
+                return {}
+
+            server.jobs.start(kind, library_id, work, stoppable=False)
+            deadline = time.monotonic() + 10
+            while (status := server.jobs.current()) is None or status.step != step:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            found.append(page.evaluate(ANSWER, f"/api/libraries/{library_id}/notices"))
+            leave.set()
+            _ended(server.jobs)
+    return found
+
+
+def _busy_rule_of_the_fake(chromium: Browser, address: str, problems: list[str]) -> list[Any]:
+    found = []
+    with new_tab(chromium, address, problems) as page:
+        world = HoldWorld(page, (a_library(1, NAME), []))
+        page.goto("/#/home")
+        for n, (kind, step) in enumerate(JOBS):
+            world.job = {**a_job(n + 1, kind, 1), "step": step}
+            found.append(page.evaluate(ANSWER, "/api/libraries/1/notices"))
+    return found

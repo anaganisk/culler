@@ -756,6 +756,22 @@ def _state(page: Page) -> list[str]:
     return _texts(page.locator("main .card"))
 
 
+def test_decided_states_link_here(page: Page) -> None:
+    """Sketch S: with photos set aside in a sorted library, a way to the Holding area."""
+    world = CopyWorld(page, (a_library(1, "2023", copy_sets=1), [_plain(1, decided=True)]))
+    world.open()
+    expect(_title(page)).to_have_text("Every copy is decided")
+    link = page.locator("main").get_by_role("link", name="Go to the Holding area")
+    expect(link).to_have_attribute("href", "#/holding")
+    assert _state(page)[-2:] == ["Go through them again", "Go to the Holding area"]
+    for photo in world.sets[1][0]["photos"]:
+        photo["mark"] = "keep"
+    page.reload()
+    expect(_title(page)).to_have_text("Every copy is decided")
+    expect(page.get_by_role("button", name="Go through them again")).to_be_visible()
+    expect(link).to_have_count(0)
+
+
 def test_the_copies_states(page: Page) -> None:
     """Sketch K."""
     world = CopyWorld(page, (a_library(1, "2023", sorted=False), [_plain(1)]))
@@ -793,6 +809,7 @@ def test_the_copies_states(page: Page) -> None:
         "Every copy is decided",
         "Kept 1,096, set aside 606. Nothing is deleted until you say so.",
         "Go through them again",
+        "Go to the Holding area",
     ]
     expect(page.locator(".hints")).to_be_hidden()
     shoot(page, "copies-done")

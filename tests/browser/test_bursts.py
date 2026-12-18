@@ -902,6 +902,22 @@ def _state(page: Page) -> list[str]:
     return _texts(page.locator("main .card"))
 
 
+def test_decided_states_link_here(page: Page) -> None:
+    """Sketch S: with photos set aside in a sorted library, a way to the Holding area."""
+    world = PileWorld(page, (a_library(1, "2023", keep=1, set_aside=1), [_plain(1, decided=True)]))
+    world.open()
+    expect(_title(page)).to_have_text("Every pile is decided")
+    link = page.locator("main").get_by_role("link", name="Go to the Holding area")
+    expect(link).to_have_attribute("href", "#/holding")
+    assert _state(page)[-2:] == ["Go through them again", "Go to the Holding area"]
+    _tab_to(page, link)
+    world.libraries = [a_library(1, "2023", keep=2, set_aside=0)]
+    page.reload()
+    expect(_title(page)).to_have_text("Every pile is decided")
+    expect(page.get_by_role("button", name="Go through them again")).to_be_visible()
+    expect(link).to_have_count(0)
+
+
 def test_the_states(page: Page) -> None:
     """Sketch D."""
     world = PileWorld(page, (a_library(1, "2023", sorted=False), [_plain(1)]))
@@ -937,6 +953,7 @@ def test_the_states(page: Page) -> None:
         "Every pile is decided",
         "Kept 1,094, set aside 603. Nothing is deleted until you say so.",
         "Go through them again",
+        "Go to the Holding area",
     ]
     expect(page.locator(".hints")).to_be_hidden()
     shoot(page, "bursts-done")

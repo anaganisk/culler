@@ -1054,6 +1054,115 @@ p {
   margin-left: auto;
 }
 
+/* The Holding area (sketches M, Q and R): Every photo's grid beside the set-aside card and the
+   batch list, the explainer (and the notices) below. From 1280 px, with batches, it is the
+   window, and no more: the tiles and the batches scroll in their own cards. */
+@media (min-width: 1280px) {
+  #app:has(.batch-card) {
+    height: 100vh;
+  }
+
+  .grid:has(> .batch-card) {
+    min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .photo-grid.holding-grid {
+    max-height: none;
+  }
+
+  .batch-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+}
+
+.btn.wide {
+  width: 100%;
+}
+
+.set-aside-line {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.set-aside-link,
+.lines a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.set-aside-link {
+  align-self: flex-start;
+}
+
+/* The batches, newest first: a row each, the one shown with the 3 px bar at its left
+   (sketch G's style). The list scrolls inside its card. */
+.batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+  max-height: 40vh;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+@media (min-width: 1280px) {
+  .batch-list {
+    flex: 1;
+    max-height: none;
+  }
+}
+
+.batch-title {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: var(--gap-4) var(--gap-4) var(--gap-4) var(--gap-10);
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.batch-title::before {
+  content: "";
+  position: absolute;
+  top: var(--gap-4);
+  bottom: var(--gap-4);
+  left: 0;
+  width: 3px;
+  border-radius: var(--r-pill);
+}
+
+.batch-title[aria-pressed="true"]::before {
+  background: var(--ink);
+}
+
+.batch-title-text {
+  font-weight: 800;
+}
+
+.batch-line {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+/* Sketch S: a second way on, beside the first. */
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+}
+
 /* The selected photo: the whole picture, 3:2, then what it is and how to decide. */
 .selected-photo {
   display: flex;

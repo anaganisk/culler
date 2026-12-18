@@ -12,8 +12,13 @@ const NEXT = [
   "You choose what to keep. Our pick is only a suggestion.",
 ];
 // When Culler starts and an earlier move was cut short.
+// Question 11: the Holding area is a link to it.
 const NEXT_AFTER_MOVE = [
-  "The photos of that move go to the Holding area, or back to where they were.",
+  () => [
+    "The photos of that move go to the ",
+    el("a", { href: "#/holding" }, "Holding area"),
+    ", or back to where they were.",
+  ],
   "Then you can go on where you left off.",
 ];
 
@@ -37,7 +42,12 @@ export function analysing({ job, name }) {
   else parts.bar.value = value;
   fillStop(parts);
   const next = job.kind === "recover" ? NEXT_AFTER_MOVE : NEXT;
-  parts.next.replaceChildren(...next.map((line) => el("li", {}, line)));
+  if (parts.lines !== next) {
+    // Only when they change: a link in them keeps the keyboard focus.
+    parts.lines = next;
+    const lines = next.map((line) => (typeof line === "function" ? line() : [line]));
+    parts.next.replaceChildren(...lines.map((line) => el("li", {}, ...line)));
+  }
   return parts.cards;
 }
 
@@ -110,5 +120,5 @@ function build() {
       el("h2", {}, "Nothing is deleted until you say so"),
     ),
   ];
-  return { cards, title, text, bar, stop, later, next, job: null, stopping: null };
+  return { cards, title, text, bar, stop, later, next, lines: null, job: null, stopping: null };
 }

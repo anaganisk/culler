@@ -119,6 +119,11 @@ def a_job(job_id: int, kind: str, library_id: int | None, state: str = "running"
     }
 
 
+def _taken(photo: Json) -> tuple[str, int]:
+    """Where a photo is in a batch's pages: when it was taken, then its id; no time, last."""
+    return (photo["taken_at"] or "~", photo["id"])
+
+
 def _strict_int(value: object) -> bool:
     return type(value) is int
 
@@ -149,6 +154,11 @@ class HoldWorld:
         self.page = page
         self.libraries = [copy.deepcopy(row) for row, _ in libraries]
         self.batches = {row["id"]: copy.deepcopy(batches) for row, batches in libraries}
+        # Every photo each batch ever held, by id: a page may start after one put back since.
+        self._ever: dict[int, dict[int, Json]] = {}
+        for batches in self.batches.values():
+            for batch in batches:
+                self._remember(batch)
         self.notices: dict[int, list[Json]] = {row["id"]: [] for row, _ in libraries}
         self.planned: dict[int, Json] = {}
         self.plans: dict[str, Json] = {}  # by id, as answered, with "library_id" and "used"
@@ -174,6 +184,9 @@ class HoldWorld:
         page.route(re.compile(r"/api/batches/\d+/put-back$"), self._put_back)
         page.route(re.compile(r"/api/batches/\d+/empty$"), self._empty)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
+        # What the libraries are loaded with (libraries.js): no piles and no copies here.
+        page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._no_piles)
+        page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._no_copies)
 
     # --- What the test asks ------------------------------------------------------------------
 
@@ -201,6 +214,10 @@ class HoldWorld:
             "total_bytes": sum(photo["bytes"] for photo in photos),
             "contents": contents_of(batch["id"], [photo["id"] for photo in photos]),
         }
+
+    def _remember(self, batch: Json) -> None:
+        ever = self._ever.setdefault(batch["id"], {})
+        ever.update({photo["id"]: photo for photo in batch["photos"]})
 
     # --- Answers -------------------------------------------------------------------------------
 
@@ -338,6 +355,7 @@ class HoldWorld:
         ]
         self._now += 60
         batches.insert(0, a_batch(batch_id, self._now, photos))
+        self._remember(batches[0])
         moved = [p["photo_id"] for p in moving]
         return {"batch_id": batch_id, "moved": moved, "skipped": skipped}
 
@@ -353,7 +371,9 @@ class HoldWorld:
         library_id = self._library_id(route)
         if library_id is None:
             return
-        busy = self._running() and self.job is not None and self.job["kind"] != "update"
+        # As the server: while a removal runs, or an update moves photos (its "recover" step).
+        job = self.job if self._running() else None
+        busy = job is not None and (job["kind"] in jobs.REMOVALS or job["step"] == jobs.RECOVER)
         notices = [] if busy else copy.deepcopy(self.notices[library_id])
         route.fulfill(json={"busy": busy, "notices": notices})
 
@@ -370,9 +390,18 @@ class HoldWorld:
         if found is None:
             return
         _, batch = found
-        photos = sorted(batch["photos"], key=lambda photo: photo["id"])
-        start = int(asked["after"]) if "after" in asked else 0
-        chosen = [photo for photo in photos if photo["id"] > start]
+        # As the server: in the order taken, then by id; photos without a time last.
+        photos = sorted(batch["photos"], key=_taken)
+        if "after" in asked:
+            ever = self._ever.get(batch["id"], {})
+            current = {photo["id"]: photo for photo in batch["photos"]}
+            cursor = current.get(int(asked["after"])) or ever.get(int(asked["after"]))
+            if cursor is None:  # never in this batch
+                route.fulfill(status=404, json=NOT_FOUND)
+                return
+            chosen = [photo for photo in photos if _taken(photo) > _taken(cursor)]
+        else:
+            chosen = photos
         page = chosen[: int(limit)]
         route.fulfill(
             json={
@@ -451,6 +480,15 @@ class HoldWorld:
         batch["photos"] = [p for p in batch["photos"] if p["id"] not in emptied]
         result = {"emptied": emptied, "refused": refusals}
         self._start(route, "empty", library_id, {"state": "done", "result": result})
+
+    def _no_piles(self, route: Route) -> None:
+        if self._library_id(route) is not None:
+            route.fulfill(json={"piles": [], "next": None, "total": 0, "left": 0})
+
+    def _no_copies(self, route: Route) -> None:
+        if self._library_id(route) is not None:
+            answer: Json = {"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0}
+            route.fulfill(json=answer)
 
     def _thumb(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
