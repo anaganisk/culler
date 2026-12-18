@@ -891,7 +891,8 @@ p {
 }
 
 /* Copies: a row each (sketch G). Folder in bold, file and size muted, then the caption. The
-   copy on show has the 3 px bar at its left edge; a copy set aside is dimmed and struck. */
+   copy on show has the 3 px bar at its left edge; a copy set aside is struck, its words not
+   dimmed (they must stay easy to read: ruling, 18 Dec). */
 .copy-list {
   display: flex;
   flex-direction: column;
@@ -964,10 +965,6 @@ p {
 
 .copy-row.kept .copy-caption {
   color: var(--ink);
-}
-
-.copy-row.set-aside {
-  opacity: 0.55;
 }
 
 .copy-row.set-aside :is(.copy-folder, .copy-file) {

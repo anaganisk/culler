@@ -406,7 +406,7 @@ def test_the_copies_list(page: Page) -> None:
     assert _css_of(pick.locator(".copy-folder"), "font-weight") == "800"
     assert _css_of(pick.locator(".copy-file"), "color") == _token(page, "muted")
     assert _css_of(pick.locator(".copy-caption"), "color") == _token(page, "keep-text")
-    assert _css_of(aside, "opacity") == "0.55"
+    assert _css_of(aside, "opacity") == "1"  # its words aren't dimmed (ruling, 18 Dec)
     for part in (".copy-folder", ".copy-file"):
         assert "line-through" in _css_of(aside.locator(part), "text-decoration-line")
     assert _css_of(aside.locator(".copy-caption"), "color") == _token(page, "set-aside")
@@ -417,6 +417,7 @@ def test_the_copies_list(page: Page) -> None:
     bar = pick.evaluate("(row) => getComputedStyle(row, '::before').backgroundColor")
     assert bar == _token(page, "ink")
     assert pick.evaluate("(row) => getComputedStyle(row, '::before').width") == "3px"
+    shoot(page, "copies-set-aside")
 
     # Kept, by the user: "Kept" with a check, and our pick is still said.
     world.sets[2] = [_reference(1, _2042="keep", _2044="keep")]
@@ -456,8 +457,7 @@ def test_choosing_a_copy(page: Page) -> None:
 
 @pytest.mark.parametrize("scheme", SCHEMES)
 def test_text_is_easy_to_read(page: Page, scheme: Any) -> None:
-    """Everything but the row of a copy set aside, which sketch G dims to 55% as a whole: that
-    is a ruling for the user (see the Task 4 report)."""
+    """Every text, the row of a copy set aside too: it isn't dimmed (ruling, 18 Dec)."""
     page.emulate_media(color_scheme=scheme)
     one = _set(
         1,
@@ -466,7 +466,6 @@ def test_text_is_easy_to_read(page: Page, scheme: Any) -> None:
         _copy(2044, "", mark="keep"),
     )
     CopyWorld(page, (_library(2, "Wedding copy", copy_sets=1), [one])).open()
-    dimmed = {"2024/Wedding", "DSCF2042.JPG · 25 MB", "Set aside"}
     for n in range(3):
         _rows(page).nth(n).click()
         expect(_rows(page).nth(n)).to_have_attribute("aria-pressed", "true")
@@ -475,7 +474,7 @@ def test_text_is_easy_to_read(page: Page, scheme: Any) -> None:
             dark, light = sorted((_luminance(front), _luminance(back)))
             if (ratio := (light + 0.05) / (dark + 0.05)) < 4.5:
                 low[text] = ratio
-        assert set(low) <= dimmed
+        assert low == {}
 
 
 @pytest.mark.parametrize(
