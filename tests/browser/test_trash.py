@@ -298,6 +298,22 @@ def test_an_empty_that_failed_keeps_the_dialog(page: Page) -> None:
     assert world.posted("empty") == [_body(_newest(world), permanent=True)] * 2
 
 
+def test_a_batch_that_changed_while_the_job_ran(page: Page) -> None:
+    """The batch changed after the server's first look, while the job ran: the job fails with
+    batch_changed's words. The dialog closes, the words are a toast and the screen loads again,
+    as for the refusal, rather than the dialog staying open on a batch that is no more."""
+    world = open_holding(page)
+    world.ending = {"state": "failed", "error": routes_remove.BATCH_CHANGED}
+    asked = requests_from_now(page)
+    dialog = _open_dialog(page)
+    _field(dialog).fill("empty")
+    _confirm(dialog).click()
+    expect(dialog).to_have_count(0)
+    expect(toast_of(page)).to_have_text(routes_remove.BATCH_CHANGED)
+    until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
+    assert len(world.posted("empty")) == 1
+
+
 def test_a_refusal_closes_the_dialog(page: Page, problems: list[str]) -> None:
     """Another tab started a job meanwhile: the server's words, and the dialog closes."""
     world = open_holding(page)

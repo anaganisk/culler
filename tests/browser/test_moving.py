@@ -165,6 +165,20 @@ def test_the_number_confirms_once(page: Page) -> None:
     expect(dialog).to_have_count(0)
 
 
+def test_thousands_typed_with_a_comma_or_a_space(page: Page) -> None:
+    """H6 and question 7: "13,000" and "13 000" confirm 13,000 photos, with the count as a
+    number."""
+    world = _world(page, a_plan(13_000, files_each=1))
+    for typed in ("13,000", "13 000"):
+        dialog = _open(page)
+        _field(dialog).fill(typed)
+        expect(_move(dialog)).not_to_have_attribute("aria-disabled", "true")
+        _move(dialog).click()
+        expect(dialog).to_have_count(0)
+    assert world.posted("confirm") == [{"typed_count": 13000}, {"typed_count": 13000}]
+    assert all(type(body["typed_count"]) is int for body in world.posted("confirm"))
+
+
 def test_a_repeated_enter_alone_sends_nothing(page: Page) -> None:
     """U10: an Enter that is a repeat (a key held from before) sends nothing, even with the
     number typed."""

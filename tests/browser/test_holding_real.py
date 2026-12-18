@@ -17,6 +17,7 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from culler.safety.checks import HOLDING_DIR
+from culler.safety.holding import NOT_IN_BATCH
 from culler.server.jobs import JobControl, JobKind
 from tests.browser.conftest import new_tab
 from tests.browser.helpers import (
@@ -192,6 +193,58 @@ def test_a_name_taken_meanwhile(culler: tuple[App, str]) -> None:
         f["rel_path"] for f in app.get(f"/api/photos/{taken_photo['id']}")["files"]
     }
     assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
+
+
+def test_put_this_one_back_after_another_tab_did(
+    culler: tuple[App, str], chromium: Browser, problems: list[str]
+) -> None:
+    """Two tabs: one puts a photo back, the other, not knowing, puts the same one back. The
+    server says it isn't in this batch; sketch P says so, without saying it is still in the
+    Holding area, and nothing else changes. HoldWorld answers that put back as the server
+    does."""
+    app, address = culler
+    page = app.page
+    moved = _move_two(app)
+    gone, other = moved.photos
+    [library] = app.get("/api/libraries")["libraries"]
+    [row] = app.get(f"/api/libraries/{library['id']}/holding")["batches"]
+    batch_id = row["id"]
+    held = app.get(f"/api/batches/{batch_id}/photos?limit=120")["photos"]
+    page.locator(f"#tile-{gone['id']}").click()
+    put_back = f"/api/batches/{batch_id}/put-back"
+    with new_tab(chromium, address, problems) as elsewhere:
+        elsewhere.goto("/")
+        started = elsewhere.evaluate(POST, [put_back, {"photo_ids": [gone["id"]]}])
+        assert _job_ended(elsewhere, started)["state"] == "done"
+    page.locator("main .chosen-line").get_by_role("button", name="Put this one back").click()
+    after = page.locator("dialog[open]")
+    expect(after.locator("h2")).to_have_text("Culler didn't put any photos back")
+    expect(after).to_contain_text("1 photo wasn't put back:")
+    expect(after).not_to_contain_text("still in the Holding area")
+    expect(after.locator(".reason-why")).to_have_text([f"{NOT_IN_BATCH} (1)"])
+    expect(after.locator(".reason-names")).to_have_text([gone["name"]])
+    real = page.evaluate(ANSWER, "/api/job")[1]["job"]
+    assert real["kind"] == "put_back" and real["state"] == "done"
+    after.get_by_role("button", name="Close").click()
+    expect(page.locator("main .photo-tile")).to_have_count(1)
+    assert set(snapshot(moved.batch)) == {
+        f["rel_path"] for f in app.get(f"/api/photos/{other['id']}")["files"]
+    }
+    assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
+
+    with new_tab(chromium, address, problems) as fake_page:
+        photos = [held_photo(p["id"], **p) for p in held]
+        world = HoldWorld(
+            fake_page, (a_library(library["id"], NAME), [a_batch(batch_id, 0, photos)])
+        )
+        batch = world.batches[library["id"]][0]
+        batch["photos"] = [p for p in batch["photos"] if p["id"] != gone["id"]]  # elsewhere
+        fake_page.goto("/#/home")
+        expect(fake_page.locator("main h1")).to_have_count(1)
+        fake_page.evaluate(POST, [put_back, {"photo_ids": [gone["id"]]}])
+        fake = fake_page.evaluate(ANSWER, "/api/job")[1]["job"]
+    assert fake["result"] == real["result"]
+    assert shape_of(fake) == shape_of(real)
 
 
 def _two_pages(get: Callable[[str], Any], batch_id: int, limit: int) -> list[Any]:

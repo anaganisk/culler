@@ -1,13 +1,11 @@
 // The Move dialog (sketch N): the plan Culler made (SAFETY.md step 1), and the move itself once
 // the number of photos is typed (step 2). Then what didn't move, if anything (sketch P).
 
-import { ApiError } from "../api.js";
 import { el } from "../dom.js";
-import { runJob } from "../job.js";
-import { announce } from "../live.js";
 import { groupReasons, reasonsList, typedCount } from "../removal.js";
 import { count, size } from "../text.js";
-import { closeDialog, openDialog, toast } from "../ui.js";
+import { openDialog, toast } from "../ui.js";
+import { confirmField, dialogMessage, runConfirmed } from "./confirm_dialog.js";
 import { openWhatDidntHappen } from "./what_didnt_happen.js";
 
 const NOTHING_TO_MOVE = "There's nothing to move."; // as the server says it
@@ -75,53 +73,19 @@ export function openMoveDialog({ library, plan, onDone }) {
     ],
   });
   const button = field.closest("dialog").querySelector(".dialog-actions .btn-set-aside");
+  const say = dialogMessage(message);
+  confirmField({ field, button, ready: (text) => typedCount(text, n) });
 
-  const check = () => {
-    const ready = typedCount(field.value, n);
-    button.ariaDisabled = ready ? null : "true"; // not `disabled`, which would lose the focus
-    button.classList.toggle("off", !ready);
-  };
-  check();
-  field.addEventListener("input", check);
-  field.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.repeat || event.isComposing) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    event.preventDefault();
-    button.click(); // the button's own way: once, and only if it isn't aria-disabled
-  });
-
-  async function move() {
-    if (!typedCount(field.value, n)) return; // never without the number
-    say(null);
-    let job;
-    try {
-      job = await runJob(`/api/plans/${encodeURIComponent(plan.id)}/confirm`, { typed_count: n });
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      if (error.code === "no_answer") say(error.message);
-      else {
-        closeDialog();
-        toast(error.message);
-      }
-      onDone(null);
-      return;
-    }
-    if (job.state === "failed") {
-      say(job.error ?? COULDNT_MOVE);
-      onDone(job);
-      return;
-    }
-    closeDialog();
-    if (job.state === "done") afterMove(job.result);
-    onDone(job);
-  }
-
-  function say(text) {
-    message.hidden = text === null;
-    message.textContent = text ?? "";
-    if (text === null) return;
-    announce(text);
-    message.scrollIntoView({ block: "nearest" });
+  function move() {
+    if (!typedCount(field.value, n)) return undefined; // never without the number
+    return runConfirmed({
+      path: `/api/plans/${encodeURIComponent(plan.id)}/confirm`,
+      body: { typed_count: n },
+      say,
+      fallback: COULDNT_MOVE,
+      after: afterMove,
+      onDone,
+    });
   }
 }
 

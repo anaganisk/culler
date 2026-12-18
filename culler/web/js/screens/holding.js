@@ -17,7 +17,7 @@ import { openMoveDialog } from "./move_dialog.js";
 import { stem } from "./pile_cards.js";
 import { problem } from "./problem.js";
 import { openTrashDialog } from "./trash_dialog.js";
-import { openWhatDidntHappen, stillHeld } from "./what_didnt_happen.js";
+import { notPutBack, openWhatDidntHappen, stillHeld } from "./what_didnt_happen.js";
 
 const PAGE = 120; // photos a page
 const IN_HOLDING = ["in the Holding area"]; // what a tile's name says after the name (C11)
@@ -347,7 +347,7 @@ export function openHolding({
       removing = false;
     }
     if (closed) return;
-    if (job?.state === "done") putBackSaid(job.result, one?.name ?? null);
+    if (job?.state === "done") putBackSaid(job.result, one?.name ?? null, photoIds !== null);
     else if (job?.state === "failed") toast(job.error ?? COULDNT_PUT_BACK);
     // "lost": another job ended it unseen; what loads again tells what happened.
     changed();
@@ -355,8 +355,13 @@ export function openHolding({
     loadNotices();
   }
 
-  /** H8 and H9: "Put back 312 photos" ("Put back DSCF2042" for one by name), then sketch P. */
-  function putBackSaid({ restored, not_restored: stayed }, name) {
+  /**
+   * H8 and H9: "Put back 312 photos" ("Put back DSCF2042" for one by name), then sketch P.
+   * Photos asked for by id (`some`, Put this one back) may no longer be in the batch: put back
+   * or emptied from another tab. So their line doesn't say they are still in the Holding area,
+   * only that they weren't put back; the reason says why (DECISIONS 2026-12-18).
+   */
+  function putBackSaid({ restored, not_restored: stayed }, name, some) {
     const done =
       name && restored.length === 1
         ? `Put back ${stem(name)}`
@@ -364,7 +369,8 @@ export function openHolding({
     if (restored.length > 0) toast(done);
     if (stayed.length === 0) return;
     const title = restored.length ? done : NONE_BACK;
-    openWhatDidntHappen({ title, line: stillHeld(stayed.length), items: stayed });
+    const line = some ? notPutBack(stayed.length) : stillHeld(stayed.length);
+    openWhatDidntHappen({ title, line, items: stayed });
   }
 
   const putBackOf = (batch) => pressOnce(() => putBack(batch, null));
@@ -406,7 +412,7 @@ export function openHolding({
     const now = new Date();
     const row = batches?.find((batch) => batch.id === pageOf) ?? null;
     const showing = noticesFor === library && notices.length > 0;
-    const off = busy() || removing;
+    const off = busy() || removing || checking; // while a plan is made, they do nothing (H10)
     if (tileList) paintTiles();
     const shownCards = [
       cards.gridCard({

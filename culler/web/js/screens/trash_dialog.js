@@ -2,16 +2,15 @@
 // it; the photos go to the computer's Trash, unless "Delete them permanently instead" is
 // ticked. Then what wasn't emptied, if anything (sketch P).
 
-import { ApiError } from "../api.js";
 import { el } from "../dom.js";
-import { runJob } from "../job.js";
-import { announce } from "../live.js";
 import { batchTitle, typedEmpty } from "../removal.js";
 import { count, size } from "../text.js";
-import { closeDialog, openDialog, toast } from "../ui.js";
+import { openDialog, toast } from "../ui.js";
+import { confirmField, dialogMessage, runConfirmed } from "./confirm_dialog.js";
 import { openWhatDidntHappen, stillHeld } from "./what_didnt_happen.js";
 
 const COULDNT_EMPTY = "Culler couldn't empty them."; // a failure that came without words
+const BATCH_CHANGED = "This batch changed. Look at it again."; // as the server says it
 
 /**
  * Opens the dialog for `batch`, a row of GET /api/libraries/{id}/holding as the screen drew it.
@@ -99,60 +98,30 @@ export function openTrashDialog({ batch, onDone }) {
     label.textContent = now.label;
     button.textContent = now.button;
   };
-  const check = () => {
-    const ready = typedEmpty(field.value);
-    button.ariaDisabled = ready ? null : "true"; // not `disabled`, which would lose the focus
-    button.classList.toggle("off", !ready);
-  };
   say();
-  check();
   box.addEventListener("change", say);
-  field.addEventListener("input", check);
-  field.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.repeat || event.isComposing) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    event.preventDefault();
-    button.click(); // the button's own way: once, and only if it isn't aria-disabled
-  });
+  const tell = dialogMessage(message);
+  confirmField({ field, button, ready: typedEmpty });
 
-  async function send() {
-    if (!typedEmpty(field.value)) return; // never without the word
+  function send() {
+    if (!typedEmpty(field.value)) return undefined; // never without the word
     const permanent = box.checked;
-    tell(null);
-    let job;
-    try {
-      job = await runJob(`/api/batches/${batch.id}/empty`, {
+    return runConfirmed({
+      path: `/api/batches/${batch.id}/empty`,
+      body: {
         typed: "empty",
         photo_count: batch.photo_count,
         contents: batch.contents,
         permanent,
-      });
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      if (error.code === "no_answer") tell(error.message);
-      else {
-        closeDialog();
-        toast(error.message); // batch_changed, busy, unreachable: the server's words
-      }
-      onDone(null);
-      return;
-    }
-    if (job.state === "failed") {
-      tell(job.error ?? COULDNT_EMPTY);
-      onDone(job);
-      return;
-    }
-    closeDialog();
-    if (job.state === "done") afterEmpty(job.result, permanent);
-    onDone(job);
-  }
-
-  function tell(text) {
-    message.hidden = text === null;
-    message.textContent = text ?? "";
-    if (text === null) return;
-    announce(text);
-    message.scrollIntoView({ block: "nearest" });
+      },
+      say: tell,
+      fallback: COULDNT_EMPTY,
+      after: (result) => afterEmpty(result, permanent),
+      onDone,
+      // The batch changed while the job ran: it says so as the refusal does, and the dialog
+      // doesn't stay open on a batch that is no more.
+      closesOn: (error) => error === BATCH_CHANGED,
+    });
   }
 }
 

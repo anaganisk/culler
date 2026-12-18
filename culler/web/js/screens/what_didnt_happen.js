@@ -14,6 +14,12 @@ export function stillHeld(n) {
     : `${count(n, "photo")} are still in the Holding area:`;
 }
 
+/** Sketch P's line after Put this one back, whose photo may not be in the batch any more:
+ * "1 photo wasn't put back:" */
+export function notPutBack(n) {
+  return n === 1 ? "1 photo wasn't put back:" : `${count(n, "photo")} weren't put back:`;
+}
+
 /**
  * Opens sketch P: `title`, `line` ("3 photos stayed where they were:"), then `items`
  * ({name, reason}) by reason, with at most 5 names each. Close only.

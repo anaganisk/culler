@@ -16,6 +16,7 @@ from playwright.sync_api import Page, Route
 
 from culler.catalog.browse import contents_of
 from culler.paths import LibraryUnreachable
+from culler.safety.holding import NOT_IN_BATCH
 from culler.server import errors, jobs, routes_remove
 from tests.browser.helpers import picture
 
@@ -149,7 +150,9 @@ class HoldWorld:
     fails as the server's does for a plan in `expired` or a wrong count; a move or a Put them
     back ends as `ending` says, if it is set; the photos in `skip` (id -> reason) stay where
     they are. Moving makes a batch; Put them back and Empty take the photos out of it, but
-    those in `stay` (id -> reason). An Empty ends as `ending` says too, if it is set."""
+    those in `stay` (id -> reason); a photo asked to be put back that the batch doesn't hold
+    isn't in it, as the server says (NOT_IN_BATCH). An Empty ends as `ending` says too, if it
+    is set."""
 
     def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
         self.page = page
@@ -438,12 +441,18 @@ class HoldWorld:
             self._start(route, "put_back", library_id, ending)
             return
         held = {photo["id"]: photo for photo in batch["photos"]}
-        wanted = list(held) if body["photo_ids"] is None else body["photo_ids"]
+        asked = body["photo_ids"]
+        wanted = list(held) if asked is None else list(dict.fromkeys(asked))
         restored = [pid for pid in wanted if pid in held and pid not in self.stay]
+        # As put_back says it: a photo asked for that the batch doesn't hold (put back or
+        # emptied meanwhile) isn't in it; one that is held stays for its reason in `stay`.
+        ever = self._ever.get(batch["id"], {})
         not_restored = [
-            blocked(pid, held[pid]["name"] if pid in held else None, self.stay[pid])
+            blocked(pid, held[pid]["name"], self.stay[pid])
+            if pid in held
+            else blocked(pid, ever[pid]["name"] if pid in ever else None, NOT_IN_BATCH)
             for pid in wanted
-            if pid in self.stay
+            if pid not in held or pid in self.stay
         ]
         batch["photos"] = [p for p in batch["photos"] if p["id"] not in restored]
         result = {"restored": restored, "not_restored": not_restored}

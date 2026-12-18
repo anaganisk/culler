@@ -12,6 +12,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from culler.paths import LibraryUnreachable
+from culler.safety.holding import NOT_IN_BATCH
 from culler.server import jobs
 from tests.browser.helpers import (
     a_library,
@@ -527,12 +528,35 @@ def test_photos_that_couldnt_go_back(page: Page) -> None:
     after = _what_didnt_happen(page)
     expect(after.locator("h2")).to_have_text("Culler didn't put any photos back")
     expect(after.locator(".dialog-body > .stack > p").first).to_have_text(
-        "1 photo is still in the Holding area:"
+        "1 photo wasn't put back:"
     )
     assert reasons_in(after) == [(f"{TAKEN} (1)", "DSCF0003.JPG")]
     page.wait_for_timeout(300)
     expect(toast_of(page)).to_have_count(0)
     assert world.posted("put-back")[-1] == {"photo_ids": [3]}
+
+
+def test_put_this_one_back_after_another_tab_did(page: Page) -> None:
+    """The photo chosen was put back meanwhile (another tab): the server says it isn't in this
+    batch, and sketch P doesn't say it is still in the Holding area. The screen loads again."""
+    world = open_holding(page)
+    page.locator("#tile-3").click()
+    batch = world.batches[WEDDING][2]
+    batch["photos"] = [p for p in batch["photos"] if p["id"] != 3]  # put back elsewhere
+    asked = requests_from_now(page)
+    _put_this_back(page).click()
+    after = _what_didnt_happen(page)
+    expect(after.locator("h2")).to_have_text("Culler didn't put any photos back")
+    expect(after.locator(".dialog-body > .stack > p").first).to_have_text(
+        "1 photo wasn't put back:"
+    )
+    expect(after).not_to_contain_text("still in the Holding area")
+    assert reasons_in(after) == [(f"{NOT_IN_BATCH} (1)", "DSCF0003.JPG")]
+    expect(toast_of(page)).to_have_count(0)
+    until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
+    after.get_by_role("button", name="Close").click()
+    expect(page.locator("#tile-3")).to_have_count(0)
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 311")
 
 
 def test_put_back_while_busy(page: Page, problems: list[str]) -> None:
@@ -572,6 +596,10 @@ def test_put_back_while_a_plan_is_made(page: Page) -> None:
     page.route(re.compile(r"/api/libraries/\d+/plan$"), held.append)
     _move(page).click()
     until(page, lambda: len(held) == 1)
+    trash = batch_rows(page).nth(0).get_by_role("button", name="Send to Trash")
+    for button in (put_back_button(page), trash, _put_this_back(page)):
+        expect(button).to_have_attribute("aria-disabled", "true")  # they do nothing now
+        expect(button).to_have_class(re.compile(r"\boff\b"))
     put_back_button(page).click(force=True)
     _put_this_back(page).click(force=True)
     page.wait_for_timeout(300)

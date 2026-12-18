@@ -105,7 +105,7 @@ def ended_job(jobs: JobRunner) -> JobStatus:
         if status and status.state not in ("running", "stopping"):
             return status
         assert time.monotonic() < deadline, "gave up waiting for the job to end"
-        time.sleep(0.005)
+        time.sleep(0.05)
 
 
 # --- Cards, styles and what is announced ---------------------------------------------------
