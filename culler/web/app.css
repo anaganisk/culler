@@ -983,6 +983,128 @@ p {
   width: calc((100% - var(--gap-6)) / 4);
 }
 
+/* Every photo (sketches H, I and J). The grid is at most 75% of the window high and scrolls
+   inside itself; its tiles are Bursts' shots, with the file name under each. */
+.grid:has(> .photo-grid) {
+  align-content: start; /* with few photos, the cards keep their own height */
+}
+
+.photo-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+  min-height: 0;
+  max-height: 75vh;
+}
+
+.grid-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-4) var(--gap-10);
+}
+
+.grid-head h1 {
+  margin: 0;
+}
+
+.grid-library {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+}
+
+.photo-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  align-content: start;
+  gap: var(--gap-10);
+  flex: 1;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-8);
+}
+
+.page-count {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+.pager-moves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+  margin-left: auto;
+}
+
+/* The selected photo: the whole picture, 3:2, then what it is and how to decide. */
+.selected-photo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+}
+
+.selected-photo .photo-frame {
+  flex: none;
+  aspect-ratio: 3 / 2;
+}
+
+.selected-name {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.selected-folder {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+/* Filters: native selects as secondary pills, each with its label above it. */
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-10) var(--gap-22);
+}
+
+.filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.filter label {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.filter select {
+  max-width: 100%;
+  padding: var(--pad-button-small);
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-button);
+}
+
 .pile-state {
   align-items: flex-start;
 }

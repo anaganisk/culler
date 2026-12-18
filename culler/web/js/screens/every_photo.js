@@ -1,0 +1,498 @@
+// The Every photo screen (C8, sketches H, I and J): one library at a time, a page of 120 photos
+// in the server's order (time taken, then id; photos without a time last), the selected photo,
+// and filters. The screen never holds more than one page (C9): it keeps the cursors of the pages
+// before, not their photos. Marks only: nothing moves on disk.
+
+import { ApiError, get, LIMIT } from "../api.js";
+import { openDeciding } from "../deciding.js";
+import { el } from "../dom.js";
+import { onKeys } from "../keys.js";
+import { announce } from "../live.js";
+import { openMotion } from "../motion.js";
+import { openPreviews } from "../previews.js";
+import { count, number } from "../text.js";
+import { toast } from "../ui.js";
+import * as cards from "./pile_cards.js";
+import { problem } from "./problem.js";
+
+const PAGE = 120; // photos a page
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+/** The Show filter: [show, its words]. */
+const SHOWS = [
+  ["all", "Everything"],
+  ["keep", "Kept"],
+  ["set_aside", "Set aside"],
+  ["none", "No mark yet"],
+];
+const NOTHING = "No photos match these filters.";
+const NONE = "No photos found.";
+const CHOOSE = "Choose a photo to see it here.";
+
+/** "2024-06" -> "June 2024" */
+function monthName(month) {
+  const [year, n] = month.split("-");
+  return `${MONTHS[Number(n) - 1]} ${year}`;
+}
+
+/** ["kept"] or ["set aside"]: the user's mark, in words. */
+function states(photo) {
+  if (photo.mark === "keep") return ["kept"];
+  if (photo.mark === "set_aside") return ["set aside"];
+  return [];
+}
+
+/**
+ * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
+ * job})` gives it the libraries as libraries.js has them: the page on screen is loaded again
+ * only when the library shown was looked through since. `close()` stops its keys and timers;
+ * nothing is drawn after it. `showKeys(on)`: whether P and X have something to do, only with a
+ * photo selected. `changed()` is called after each mark, so that the counts are loaded again.
+ * `showCount(text)` puts "52,310 photos", those of the library shown, on the nav pill.
+ */
+export function openEveryPhoto({
+  render,
+  showKeys = () => {},
+  changed = () => {},
+  showCount = () => {},
+}) {
+  let all = []; // every library
+  let library = null; // the id of the one shown
+  let seen = null; // its id and last scan, when its page was loaded: a new scan loads it again
+  let named = null; // the libraries' ids and names, as the cards show them
+  let filters = { month: null, camera: null, show: "all" }; // null: any; "": without one
+  let found = null; // GET /photo-filters for the library shown, once it is there
+  let cursors = [null]; // the `after` of every page up to the one on screen; null for the first
+  let page = null; // on screen: {photos, next, total}, the same object until it changes
+  let selected = null; // the id of the selected photo, or null
+  let state = null; // "page" or "problem"; null until loaded
+  let failure = null; // the ApiError of "problem"
+  let turn = 0; // counts loads: only the last one counts
+  let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
+  let tileList = null; // the tiles of the page on screen, kept while it is (they change in place)
+  let tiles = new Map(); // photo id -> its tile
+  let marked = null; // {id, at}: the photo marked last, and when (performance.now())
+  let closed = false;
+  const details = new Map(); // photo id -> GET /api/photos/{id}, for B7's files
+  const asking = new Set();
+  const moves = openMotion(); // a mark animates in
+  const previews = openPreviews({ onMessage: (id) => selected === id && draw() });
+  // One mark at a time, for the selected photo, by button or key (U10).
+  const decisions = openDeciding({
+    closed: () => closed,
+    moving: () => loaded !== turn,
+    showing: () => state === "page" && selected !== null,
+    item: () => page,
+    photos: (item) => item.photos,
+    setPhotos: (item, photos) => (page = { ...item, photos }),
+    shown: () => selected,
+    show: () => {}, // the selection stays on the photo just marked (Review Focus 5)
+    marked: (id) => (marked = { id, at: performance.now() }),
+    settled: () => loaded === turn,
+    reload: () => load({ again: true }),
+    redraw: draw,
+    changed,
+  });
+  const stopKeys = onKeys({ p: keep, x: setAside });
+
+  render([el("h1", { class: "visually-hidden" }, "Every photo")]);
+
+  function update({ libraries }) {
+    all = libraries ?? [];
+    if (!all.some((one) => one.id === library)) {
+      library = all[0]?.id ?? null;
+      filters = { ...filters, month: null, camera: null };
+      cursors = [null];
+    }
+    const shown = all.find((one) => one.id === library);
+    showCount(shown ? count(shown.photos, "photo") : null);
+    if (!shown) return;
+    const names = JSON.stringify(all.map(({ id, name }) => [id, name]));
+    const newNames = names !== named;
+    named = names;
+    const now = JSON.stringify([shown.id, shown.last_scan]);
+    if (now === seen) {
+      if (state && newNames) draw();
+      return;
+    }
+    const again = seen !== null && JSON.parse(seen)[0] === shown.id;
+    seen = now;
+    details.clear(); // a new scan may have changed them
+    previews.clear(); // a file that couldn't be read may have been put right
+    loadFilters();
+    load({ again });
+  }
+
+  function close() {
+    closed = true;
+    stopKeys();
+    previews.close();
+  }
+
+  // --- Loading -----------------------------------------------------------------------------
+
+  /** The page at the last cursor, with the filters. */
+  function address() {
+    const query = new URLSearchParams();
+    if (filters.show !== "all") query.set("show", filters.show);
+    if (filters.month !== null) query.set("month", filters.month);
+    if (filters.camera !== null) query.set("camera", filters.camera);
+    if (cursors.at(-1) !== null) query.set("after", cursors.at(-1));
+    query.set("limit", PAGE);
+    return `/api/libraries/${library}/photos?${query}`;
+  }
+
+  /**
+   * Shows the page at the last cursor. `again`: the same page, after a scan or a mark, where
+   * the list was scrolled to. `said(page)`: what is announced once it is there. A cursor that
+   * has left the library, or a page that is now empty, goes back to page 1 (Review Focus 3).
+   */
+  async function load({ again = false, said = null } = {}) {
+    turn += 1;
+    const mine = turn;
+    let answer;
+    try {
+      answer = await get(address(), LIMIT);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      if (mine !== turn || closed) return;
+      if (error.status === 404 && cursors.length > 1) {
+        cursors = [null];
+        await load({ said });
+        return;
+      }
+      loaded = mine;
+      state = "problem";
+      failure = error;
+      draw();
+      return;
+    }
+    if (mine !== turn || closed) return;
+    if (!answer.photos.length && cursors.length > 1) {
+      cursors = [null];
+      await load({ said });
+      return;
+    }
+    loaded = mine;
+    page = answer;
+    state = "page";
+    if (!page.photos.some((photo) => photo.id === selected)) selected = page.photos[0]?.id ?? null;
+    const top = again ? (tileList?.scrollTop ?? 0) : 0;
+    tileList = makeTiles(page.photos);
+    draw();
+    tileList.scrollTop = top;
+    if (said) announce(said(page));
+    if (selected !== null) lookCloser(selected);
+  }
+
+  /** The months and cameras of the library shown. Without them, the filters offer "Any". */
+  async function loadFilters() {
+    const asked = seen;
+    let answer;
+    try {
+      answer = await get(`/api/libraries/${library}/photo-filters`, LIMIT);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      if (!closed && asked === seen) toast(error.message);
+      return;
+    }
+    if (closed || asked !== seen) return; // another library, or another scan, since
+    found = answer;
+    if (state === "page") draw();
+  }
+
+  function retry() {
+    loadFilters();
+    return load({ again: true });
+  }
+
+  /** "Photos 121–240 of 52,310" */
+  function countLine() {
+    const first = (cursors.length - 1) * PAGE + 1;
+    const last = first + page.photos.length - 1;
+    return `Photos ${number(first)}–${number(last)} of ${number(page.total)}`;
+  }
+
+  // --- Moving: pages, filters, libraries ---------------------------------------------------
+
+  const settled = () => loaded === turn && !decisions.busy();
+
+  function nextPage() {
+    if (!settled() || page.next === null) return;
+    cursors = [...cursors, page.next];
+    load({ said: countLine });
+  }
+
+  function previousPage() {
+    if (!settled() || cursors.length < 2) return;
+    cursors = cursors.slice(0, -1);
+    load({ said: countLine });
+  }
+
+  /** A changed filter starts again at page 1, and says how many photos there are (C8). */
+  function filter(change) {
+    filters = { ...filters, ...change };
+    cursors = [null];
+    load({ said: (answer) => count(answer.total, "photo") });
+  }
+
+  /** Another library: its own months and cameras, so those filters are "Any" again. */
+  function chooseLibrary(id) {
+    const chosen = all.find((one) => one.id === id);
+    if (!chosen || id === library) return;
+    library = id;
+    seen = JSON.stringify([chosen.id, chosen.last_scan]);
+    found = null;
+    details.clear();
+    showCount(count(chosen.photos, "photo"));
+    loadFilters();
+    filter({ month: null, camera: null });
+  }
+
+  // --- The selected photo ------------------------------------------------------------------
+
+  function choose(id) {
+    selected = id;
+    draw();
+    lookCloser(id);
+  }
+
+  function lookCloser(id) {
+    loadDetails(id);
+    previews.load(id);
+  }
+
+  /** B7's files come with the photo on its own. Until then, or if it can't be had, the lines
+   * are those the page has. */
+  async function loadDetails(id) {
+    if (asking.has(id) || details.has(id)) return;
+    asking.add(id);
+    try {
+      details.set(id, await get(`/api/photos/${id}`, LIMIT));
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      return;
+    } finally {
+      asking.delete(id);
+    }
+    if (!closed && selected === id) draw();
+  }
+
+  // --- Marking: marks only, nothing moves on disk ------------------------------------------
+
+  /** "Kept DSCF2042", "Set aside DSCF2042" (B10). */
+  const words = (photo, mark) =>
+    `${mark === "keep" ? "Kept" : "Set aside"} ${cards.stem(photo.name)}`;
+
+  /** The selected photo is kept. P does this. */
+  function keep() {
+    return decisions.decide("keep-one", () => decisions.markShown("keep", words));
+  }
+
+  /** The selected photo is set aside. X does this. */
+  function setAside() {
+    return decisions.decide("set-aside-one", () => decisions.markShown("set_aside", words));
+  }
+
+  // --- Drawing -----------------------------------------------------------------------------
+
+  function draw() {
+    if (closed) return;
+    moves.fresh(); // less motion may have been asked for since
+    showKeys(state === "page" && selected !== null);
+    if (state === "problem") {
+      render(problem({ message: failure.message, onRetry: retry }));
+    } else if (state === "page") {
+      // The tiles go into the new grid card, off the page for a moment: where the list was
+      // scrolled to and the tile with the focus are lost, unless they are put back.
+      const top = tileList.scrollTop;
+      const focused = tileList.contains(document.activeElement) ? document.activeElement : null;
+      paintTiles();
+      render([gridCard(), selectedCard(), filtersCard()]);
+      tileList.scrollTop = top;
+      focused?.focus({ preventScroll: true });
+    }
+  }
+
+  /** Sketch H's tiles: the picture on its mat, the name under it. They are made once a page,
+   * and paintTiles gives them their marks. */
+  function makeTiles(photos) {
+    tiles = new Map();
+    const items = photos.map((photo) => {
+      const tile = el(
+        "button",
+        { id: `tile-${photo.id}`, type: "button", onclick: () => choose(photo.id) },
+        el("span", { class: "pile-shot-frame" }, cards.thumbnail(photo, "", { lazy: true })),
+        el("span", { class: "pile-shot-bar" }),
+        el("span", { class: "pile-shot-name" }, cards.stem(photo.name)),
+      );
+      tiles.set(photo.id, tile);
+      return el("li", {}, tile);
+    });
+    return el("ul", { class: "photo-tiles" }, ...items);
+  }
+
+  /** The marks as in §7 (a check, or 55% and struck through), named as shown (C11). */
+  function paintTiles() {
+    for (const photo of page.photos) {
+      const tile = tiles.get(photo.id);
+      const look = [
+        "pile-shot photo-tile",
+        photo.mark === "keep" && "kept",
+        photo.mark === "set_aside" && "set-aside",
+      ];
+      tile.className = look.filter(Boolean).join(" ");
+      tile.setAttribute("aria-label", cards.buttonName([cards.stem(photo.name)], states(photo)));
+      tile.setAttribute("aria-pressed", String(photo.id === selected));
+      const frame = tile.querySelector(".pile-shot-frame");
+      const badge = frame.querySelector(".shot-badge");
+      if (photo.mark === "keep" && !badge) {
+        frame.append(el("span", { class: "shot-badge" }, cards.check()));
+      } else if (photo.mark !== "keep") {
+        badge?.remove();
+      }
+      const since = marked?.id === photo.id ? marked.at : null;
+      moves.inMotion(tile, "just-marked", since, "--t-mark");
+    }
+  }
+
+  const nameOf = (id) => all.find((one) => one.id === id)?.name ?? "";
+  const isFiltered = () =>
+    filters.month !== null || filters.camera !== null || filters.show !== "all";
+
+  function gridCard() {
+    const head = el(
+      "div",
+      { class: "grid-head" },
+      el("h1", {}, "Every photo"),
+      el("span", { class: "grid-library" }, nameOf(library)),
+    );
+    const look = "card span-7 rows-3 photo-grid";
+    if (!page.photos.length) {
+      const nothing = el("p", { class: "note nothing" }, isFiltered() ? NOTHING : NONE);
+      return el("section", { class: look }, head, nothing);
+    }
+    return el(
+      "section",
+      { class: look },
+      head,
+      tileList,
+      el(
+        "div",
+        { class: "pager" },
+        el("p", { class: "page-count" }, countLine()),
+        el(
+          "div",
+          { class: "pager-moves" },
+          cards.moveButton("previous-page", "Previous page", cursors.length > 1 && previousPage),
+          cards.moveButton("next-page", "Next page", page.next !== null && nextPage),
+        ),
+      ),
+    );
+  }
+
+  /** Sketch I: the picture (never dimmed), the mark, the name and folder, B7, Keep, Set aside. */
+  function selectedCard() {
+    const heading = el("h2", { class: "visually-hidden" }, "Selected photo");
+    const look = "card span-5 rows-3 full selected-photo";
+    const photo = page.photos.find((one) => one.id === selected);
+    if (!photo) {
+      return el("section", { class: look }, heading, el("p", { class: "note" }, CHOOSE));
+    }
+    const alt = [photo.name, ...states(photo)].join(", ");
+    const pill = cards.markPill(photo);
+    const since = marked?.id === photo.id ? marked.at : null;
+    if (pill) moves.inMotion(pill, "just-marked", since, "--t-mark");
+    const message = previews.message(photo.id);
+    const button = (id, kind, label, onclick) => {
+      const busy = decisions.busy() === id ? "true" : null;
+      return el("button", { class: kind, id, type: "button", onclick, ariaDisabled: busy }, label);
+    };
+    return el(
+      "section",
+      { class: look },
+      heading,
+      el("div", { class: "photo-frame" }, previews.bigPicture(photo, alt), pill),
+      el(
+        "div",
+        { class: "selected-text" },
+        el("p", { class: "selected-name" }, photo.name),
+        el("p", { class: "selected-folder" }, photo.folder || nameOf(library)),
+        message && el("p", { class: "note" }, message),
+      ),
+      cards.aboutLines({ ...photo, files: details.get(photo.id)?.files }),
+      el(
+        "div",
+        { class: "decide-pair" },
+        button("keep-one", "btn", "Keep", keep),
+        button("set-aside-one", "btn btn-set-aside", "Set aside", setAside),
+      ),
+      el("p", { class: "reassure" }, cards.REASSURE),
+    );
+  }
+
+  /** Sketch J: a labelled select each. Library only with more than one. */
+  function filtersCard() {
+    const fields = [
+      all.length > 1 &&
+        field("library", "Library", all.map(({ id, name }) => [id, name]), library, chooseLibrary),
+      field("when", "When", whenChoices(), filters.month, (month) => filter({ month })),
+      field("camera", "Camera", cameraChoices(), filters.camera, (camera) => filter({ camera })),
+      field("show", "Show", SHOWS, filters.show, (show) => filter({ show })),
+    ];
+    return el(
+      "section",
+      { class: "card span-12 filters" },
+      el("h2", { class: "visually-hidden" }, "Filters"),
+      el("div", { class: "filter-row" }, ...fields.filter(Boolean)),
+    );
+  }
+
+  /** [value, words] each; one chosen that the library no longer has stays, with 0 photos. */
+  function choices(first, found, none, chosen, words) {
+    const list = [first, ...found];
+    if (none) list.push(none);
+    if (chosen !== null && !list.some(([value]) => value === chosen)) list.push(words(chosen, 0));
+    return list;
+  }
+
+  function whenChoices() {
+    const words = (month, n) => [month, `${month ? monthName(month) : "No date"} (${number(n)})`];
+    const months = (found?.months ?? []).map(({ month, count: n }) => words(month, n));
+    const none = found?.no_time > 0 && words("", found.no_time);
+    return choices([null, "Any time"], months, none, filters.month, words);
+  }
+
+  function cameraChoices() {
+    const words = (camera, n) => [camera, `${camera || "Camera not known"} (${number(n)})`];
+    const cameras = (found?.cameras ?? []).map(({ camera, count: n }) => words(camera, n));
+    const none = found?.no_camera > 0 && words("", found.no_camera);
+    return choices([null, "Any camera"], cameras, none, filters.camera, words);
+  }
+
+  /** A native select with its label above it. Keys typed in it are its own (keys.js). */
+  function field(name, label, list, value, onChoose) {
+    const id = `filter-${name}`;
+    const select = el(
+      "select",
+      { id, onchange: () => onChoose(list[select.selectedIndex][0]) },
+      ...list.map(([, words]) => el("option", {}, words)),
+    );
+    select.selectedIndex = Math.max(0, list.findIndex(([one]) => one === value));
+    return el("div", { class: "filter" }, el("label", { htmlFor: id }, label), select);
+  }
+
+  return { update, close };
+}

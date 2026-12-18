@@ -11,6 +11,7 @@ import { go, onRoute } from "./router.js";
 import { analysing } from "./screens/analysing.js";
 import { openBursts } from "./screens/bursts.js";
 import { openCopies } from "./screens/copies.js";
+import { openEveryPhoto } from "./screens/every_photo.js";
 import { firstRun } from "./screens/first_run.js";
 import { openFolderPicker } from "./screens/folder_picker.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
@@ -28,7 +29,7 @@ let shown = null; // what is on screen, so that the same isn't drawn again
 let turn = 0; // counts loads: only the last one counts
 let loading = 0; // loads under way
 let later = 0; // timer: another load, while the running job's library isn't known yet
-let opened = null; // the Bursts or Copies screen, while it is open
+let opened = null; // the Bursts, Copies or Every photo screen, while it is open
 
 const AGAIN = 500; // ms, as often as the job is asked for
 /** The screens that draw themselves, with their keys and what is left on their pill. */
@@ -51,6 +52,14 @@ const OWN = {
       ["A", "keep this copy", "this copy"],
     ],
     left: "copies_left",
+  },
+  photos: {
+    open: openEveryPhoto,
+    keys: [
+      ["P", "keep"],
+      ["X", "set aside"],
+    ],
+    left: null, // its pill has the photos of the library it shows, which it says itself
   },
 };
 const isRunning = (some) => ["running", "stopping"].includes(some?.state);
@@ -149,13 +158,15 @@ function show(what, cards) {
   setScreen(...cards());
 }
 
-/** Bursts and Copies draw themselves, as their piles and sets come. What is left is on their
- * pill. */
+/** Bursts, Copies and Every photo draw themselves, as their piles, sets and pages come. What
+ * is left is on the pill of Bursts and Copies; Every photo puts its count there itself. */
 function showOwn(name) {
   const own = OWN[name];
-  const sorted = (libraries ?? []).filter((library) => library.sorted);
-  const left = sorted.reduce((sum, library) => sum + library[own.left], 0);
-  setActive(name, sorted.length > 0 ? `${number(left)} left` : null);
+  if (own.left) {
+    const sorted = (libraries ?? []).filter((library) => library.sorted);
+    const left = sorted.reduce((sum, library) => sum + library[own.left], 0);
+    setActive(name, sorted.length > 0 ? `${number(left)} left` : null);
+  }
   const key = JSON.stringify([name]);
   if (shown !== key) {
     shown = key;
@@ -165,6 +176,7 @@ function showOwn(name) {
       render: (cards) => setScreen(...cards),
       showKeys: (on) => (on ? setHints(...own.keys) : setHints()),
       changed: refresh, // the counts, and what is left
+      showCount: (text) => setActive(name, text),
     });
   }
   opened.update({ libraries: libraries ?? [], job });

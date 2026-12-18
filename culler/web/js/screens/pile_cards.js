@@ -108,11 +108,13 @@ export function check() {
   );
 }
 
-/** A picture that can't be had leaves the mat, never a broken picture. */
-export function thumbnail(photo, alt) {
+/** A picture that can't be had leaves the mat, never a broken picture. `lazy`: it is loaded
+ * only when it is about to be seen. */
+export function thumbnail(photo, alt, { lazy = false } = {}) {
   if (!photo.has_thumb) return null;
   return el("img", {
     alt,
+    loading: lazy ? "lazy" : null, // before `src`, or it is loaded at once
     src: `/api/photos/${photo.id}/thumb`,
     onerror: ({ target }) => target.remove(),
   });
@@ -126,9 +128,6 @@ export function thumbnail(photo, alt) {
  * given.
  */
 export function photoCard({ photo, pick, picture, overlay, message, more, tools = [], name }) {
-  const mark =
-    (photo.mark === "keep" && el("span", { class: "pill pill-mark kept" }, check(), "Kept")) ||
-    (photo.mark === "set_aside" && el("span", { class: "pill pill-mark set-aside" }, "Set aside"));
   return el(
     "section",
     { class: "card span-7 rows-3 roomy pile-photo" },
@@ -139,7 +138,7 @@ export function photoCard({ photo, pick, picture, overlay, message, more, tools 
       picture,
       overlay,
       photo.id === pick && el("span", { class: "pill pill-pick" }, "Our pick"),
-      mark,
+      markPill(photo),
     ),
     el(
       "div",
@@ -154,6 +153,18 @@ export function photoCard({ photo, pick, picture, overlay, message, more, tools 
       ...tools,
     ),
   );
+}
+
+/** The user's own mark, top right on a big photo (sketch C): "Kept" with a check, or "Set
+ * aside". Nothing without one. */
+export function markPill(photo) {
+  if (photo.mark === "keep") {
+    return el("span", { class: "pill pill-mark kept" }, check(), "Kept");
+  }
+  if (photo.mark === "set_aside") {
+    return el("span", { class: "pill pill-mark set-aside" }, "Set aside");
+  }
+  return null;
 }
 
 /**
@@ -310,6 +321,12 @@ export function soFarCard({ kept, setAside, bytes }) {
 
 /** B7, a line each. `photo` has `files` once GET /api/photos/{id} has answered. */
 export function aboutCard(photo) {
+  const title = el("h2", {}, "About this shot");
+  return el("section", { class: "card span-3" }, title, aboutLines(photo));
+}
+
+/** B7's lines on their own: the camera, when, the size in pixels, and the files. */
+export function aboutLines(photo) {
   const taken = parseTaken(photo.taken_at);
   const lines = [
     photo.camera || "Camera not known",
@@ -317,12 +334,8 @@ export function aboutCard(photo) {
     photo.width && photo.height && `${number(photo.width)} × ${number(photo.height)} pixels`,
     photo.files && filesLine(photo.files),
   ];
-  return el(
-    "section",
-    { class: "card span-3" },
-    el("h2", {}, "About this shot"),
-    el("div", { class: "about-lines" }, ...lines.filter(Boolean).map((line) => el("p", {}, line))),
-  );
+  const shown = lines.filter(Boolean).map((line) => el("p", {}, line));
+  return el("div", { class: "about-lines" }, ...shown);
 }
 
 /** "RAW + JPEG, 48 MB" */
