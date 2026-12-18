@@ -603,6 +603,8 @@ def test_copies_left_only_and_place(rows: Rows) -> None:
     paged = browse.copies_page(rows.conn, library, after=sets[1], limit=1, left_only=True)
     assert [(s.id, s.place) for s in paged.sets] == [(sets[2], 3)]
     assert paged.next == sets[2]  # the cursor is the last one shown
+    end = browse.copies_page(rows.conn, library, after=sets[3], limit=9)
+    assert (end.sets, end.total, end.left, end.bytes_back) == ((), 4, 3, 40)
     rows.hold(library, 7)  # a set of one is no set: the later ones keep counting from 1
     page = browse.copies_page(rows.conn, library, limit=9)
     assert [(s.id, s.place) for s in page.sets] == [(sets[0], 1), (sets[1], 2), (sets[2], 3)]
