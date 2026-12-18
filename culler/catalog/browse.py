@@ -23,6 +23,7 @@ from culler.analyze.runner import IS_SOURCE_SQL, heic_waiting, unopened, waiting
 from culler.catalog.flags import KEEP, SET_ASIDE
 from culler.catalog.names import original
 from culler.group.notes import Measures, Note, pile_notes
+from culler.group.soft import ALONE_LINE, PILE_LINE, soft_alone, soft_in_pile
 
 PileKind = Literal["burst", "lookalikes"]
 
@@ -468,15 +469,19 @@ class PhotoFilters:
     no_camera: int
 
 
-def photo_filters(conn: sqlite3.Connection, library_id: int) -> PhotoFilters:
-    """The months and cameras of a library's current photos, and how many have none. A time
-    with no real month counts as no time."""
+def photo_filters(
+    conn: sqlite3.Connection, library_id: int, *, flag: int | None = None
+) -> PhotoFilters:
+    """The months and cameras of a library's current photos (only those with this mark, if
+    `flag` is given), and how many have none. A time with no real month counts as no time."""
+    marked = "" if flag is None else "AND p.flag = ?"
+    args = (library_id,) if flag is None else (library_id, flag)
     with one_moment(conn):
         found = conn.execute(
             f"SELECT CASE WHEN {_HAS_MONTH} THEN substr(at, 1, 7) END, camera, count(*) "
             f"FROM (SELECT {_AT} AS at, {_CAMERA} AS camera FROM {_FROM_PICK} "
-            f"WHERE p.library_id = ? AND {CURRENT_SQL}) GROUP BY 1, 2",
-            (library_id,),
+            f"WHERE p.library_id = ? AND {CURRENT_SQL} {marked}) GROUP BY 1, 2",
+            args,
         ).fetchall()
     months: dict[str, int] = {}
     cameras: dict[str, int] = {}
@@ -697,6 +702,113 @@ def piles_page(
                 )
             )
         return PilePage(tuple(piles), next_id, int(total), int(left))
+
+
+# --- Soft ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SoftPhoto:
+    photo: PhotoCard
+    place: int  # 1-based among the library's soft photos in id order, decided or not
+    left: bool  # it has no mark yet
+    why: Literal["pile", "alone"]
+    line: str  # what follows its name in the reason line
+    pile_kind: PileKind | None  # None when alone
+    sharpest: PhotoCard | None  # its pile's sharpest measured photo; None when alone
+
+
+@dataclass(frozen=True)
+class SoftPage:
+    photos: tuple[SoftPhoto, ...]
+    next: int | None
+    total: int  # every soft photo of the library, whatever `after` and `left_only` say
+    left: int  # those of them without a mark
+
+
+@dataclass(frozen=True)
+class _Soft:
+    photo_id: int
+    unmarked: bool
+    pile_kind: PileKind | None
+    sharpest: int | None
+
+
+def _find_soft(conn: sqlite3.Connection, library_id: int) -> list[_Soft]:
+    """Every soft photo of the library, in id order (culler/group/soft.py). One statement reads
+    each current photo with its pile and what analysis measured of it; the rest is Python."""
+    photos: dict[int, tuple[bool, Measures]] = {}
+    piles: dict[int, tuple[PileKind, int, list[tuple[int, float]]]] = {}
+    for r in conn.execute(
+        f"""
+        SELECT p.id, p.flag = 0, a.sharpness, a.highlights, a.shadows, a.error,
+               m.stack_id, m.score, s.kind, s.pick_photo_id
+        FROM {_FROM_PICK}
+        LEFT JOIN stack_members m ON m.photo_id = p.id LEFT JOIN stacks s ON s.id = m.stack_id
+        WHERE p.library_id = ? AND {CURRENT_SQL}
+        """,
+        (library_id,),
+    ):
+        pid = int(r[0])
+        photos[pid] = (bool(r[1]), Measures(r[2], r[3], r[4], r[5]))
+        if r[6] is not None:
+            pile = piles.setdefault(int(r[6]), (r[8], int(r[9]), []))
+            pile[2].append((pid, float(r[7])))
+    found: dict[int, _Soft] = {}
+    in_piles: set[int] = set()
+    for kind, stored, members in piles.values():
+        if len(members) < 2:
+            continue  # not shown: its photo is on its own
+        members.sort(key=lambda m: (-m[1], m[0]))  # best first, as `_members`
+        order = [pid for pid, _ in members]
+        in_piles.update(order)
+        soft, sharpest = soft_in_pile(
+            {pid: photos[pid][1] for pid in order}, _pick(stored, members), order
+        )
+        for pid in soft:
+            found[pid] = _Soft(pid, photos[pid][0], kind, sharpest)
+    for pid, (unmarked, measures) in photos.items():
+        if pid not in in_piles and soft_alone(measures):
+            found[pid] = _Soft(pid, unmarked, None, None)
+    return [found[pid] for pid in sorted(found)]
+
+
+def soft_page(
+    conn: sqlite3.Connection,
+    library_id: int,
+    *,
+    after: int | None = None,
+    limit: int,
+    left_only: bool = False,
+) -> SoftPage:
+    """A library's soft photos in id order, after the photo id `after` (which may have left the
+    list since). `place`, `total` and `left` count every one of them."""
+    with one_moment(conn):
+        every = _find_soft(conn, library_id)
+        listed = [
+            (place, s)
+            for place, s in enumerate(every, 1)
+            if s.photo_id > (after or 0) and (s.unmarked or not left_only)
+        ][: limit + 1]
+        ids, next_id = _cut([s.photo_id for _, s in listed], limit)
+        page = listed[:limit]
+        cards = _cards(
+            conn,
+            sorted({*ids, *(s.sharpest for _, s in page if s.sharpest is not None)}),
+        )
+        photos = tuple(
+            SoftPhoto(
+                photo=cards[s.photo_id],
+                place=place,
+                left=s.unmarked,
+                why="alone" if s.pile_kind is None else "pile",
+                line=ALONE_LINE if s.pile_kind is None else PILE_LINE,
+                pile_kind=s.pile_kind,
+                sharpest=None if s.sharpest is None else cards[s.sharpest],
+            )
+            for place, s in page
+        )
+        return SoftPage(photos, next_id, len(every), sum(s.unmarked for s in every))
 
 
 # --- Copies --------------------------------------------------------------------------------

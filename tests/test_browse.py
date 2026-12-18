@@ -76,6 +76,21 @@ class Rows:
             )
         return photo
 
+    def measure(
+        self,
+        photo: int,
+        sharpness: float | None,
+        highlights: float | None = 0.0,
+        shadows: float | None = 0.0,
+        error: str | None = None,
+    ) -> None:
+        """What analysis measured of the photo's measured file."""
+        self.conn.execute(
+            "UPDATE analysis SET sharpness = ?, highlights = ?, shadows = ?, error = ? "
+            "WHERE file_id IN (SELECT id FROM files WHERE photo_id = ?)",
+            (sharpness, highlights, shadows, error, photo),
+        )
+
     def file(
         self, library: int, photo: int, rel: str, size: int = 10, missing: bool = False
     ) -> int:
@@ -343,6 +358,26 @@ def test_photo_filters_counts(rows: Rows) -> None:
     )
     empty = rows.library("/photos/Empty")
     assert browse.photo_filters(rows.conn, empty) == browse.PhotoFilters((), 0, (), 0)
+
+
+def test_photo_filters_by_mark(rows: Rows) -> None:
+    library = rows.library()
+    rows.photo(library, taken="2024-06-02 10:00:00", camera="Canon R5", flag=KEEP)
+    rows.photo(library, taken="2024-06-03 10:00:00", camera="A7", flag=KEEP)
+    rows.photo(library, camera="A7", flag=KEEP)
+    rows.photo(library, taken="2023-01-01 10:00:00", camera="Pixel 8")
+    rows.photo(library, taken="2022-01-01 10:00:00", camera="Nikon", flag=SET_ASIDE)
+    rows.hold(library, rows.photo(library, taken="2021-01-01 00:00:00", camera="Held", flag=KEEP))
+    kept = browse.PhotoFilters(
+        months=(("2024-06", 2),), no_time=1, cameras=(("A7", 2), ("Canon R5", 1)), no_camera=0
+    )
+    assert browse.photo_filters(rows.conn, library, flag=KEEP) == kept
+    aside = browse.photo_filters(rows.conn, library, flag=SET_ASIDE)
+    assert aside == browse.PhotoFilters((("2022-01", 1),), 0, (("Nikon", 1),), 0)
+    none = browse.photo_filters(rows.conn, library, flag=NONE)
+    assert none == browse.PhotoFilters((("2023-01", 1),), 0, (("Pixel 8", 1),), 0)
+    every = browse.photo_filters(rows.conn, library)
+    assert sum(n for _, n in every.months) + every.no_time == 5
 
 
 def test_paging_goes_on_after_a_photo_that_left_the_list(rows: Rows) -> None:
@@ -1034,6 +1069,211 @@ def test_the_engine_has_no_web_code() -> None:
     assert not [n for n in names if n.split(".")[0] in web or n.startswith("culler.server")]
 
 
+# --- Soft ----------------------------------------------------------------------------------
+
+
+def _soft(rows: Rows, library: int, limit: int = 99, **kw: Any) -> browse.SoftPage:
+    return browse.soft_page(rows.conn, library, limit=limit, **kw)
+
+
+def _soft_ids(page: browse.SoftPage) -> list[int]:
+    return [s.photo.id for s in page.photos]
+
+
+def _loner(rows: Rows, library: int, sharpness: float | None = 1.0, **kw: Any) -> int:
+    photo = rows.photo(library)
+    rows.measure(photo, sharpness, **kw)
+    return photo
+
+
+def test_soft_photos_of_a_pile_and_alone(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c = (rows.photo(library) for _ in range(3))
+    for photo, sharp in ((a, 40.0), (b, 30.0), (c, 12.0)):  # c is 0.3 of the sharpest
+        rows.measure(photo, sharp)
+    rows.pile(library, {a: 0.9, b: 0.5, c: 0.2}, pick=a, kind="lookalikes")
+    blurry = _loner(rows, library, 2.0)
+    _loner(rows, library, 2.0, shadows=0.3)  # dark parts lost: that explains it
+    _loner(rows, library, 50.0)
+    rows.photo(rows.library("/photos/Other"))
+    page = _soft(rows, library)
+    assert (_soft_ids(page), page.next, page.total, page.left) == ([c, blurry], None, 2, 2)
+    in_pile, alone = page.photos
+    assert in_pile.photo == browse.photo(rows.conn, c).photo
+    assert (in_pile.place, in_pile.left, in_pile.why, in_pile.line, in_pile.pile_kind) == (
+        1,
+        True,
+        "pile",
+        "is blurry, probably a miss.",
+        "lookalikes",
+    )
+    assert in_pile.sharpest == browse.photo(rows.conn, a).photo
+    assert alone.photo == browse.photo(rows.conn, blurry).photo
+    assert (alone.place, alone.left, alone.why, alone.line, alone.pile_kind, alone.sharpest) == (
+        2,
+        True,
+        "alone",
+        "has little sharp detail anywhere.",
+        None,
+        None,
+    )
+
+
+def test_soft_reads_what_piles_read(rows: Rows) -> None:
+    """In a pile, Soft lists exactly what Bursts captions "Blurry, probably a miss"."""
+    library = rows.library()
+    shapes: list[tuple[list[tuple[float | None, str | None]], int, str]] = [
+        ([(40.0, None), (30.0, None), (2.0, None)], 0, "burst"),
+        ([(5.0, None), (40.0, None), (1.0, None), (15.9, None)], 0, "burst"),  # pick not sharpest
+        ([(40.0, None), (40.0, None), (16.0, None)], 1, "lookalikes"),  # a tie, 0.4 exactly
+        (
+            [(30.0, None), (1.0, "Couldn't open the photo: x"), (None, None), (3.0, None)],
+            0,
+            "burst",
+        ),
+        ([(0.0, None), (0.0, None)], 1, "burst"),
+    ]
+    for measures, pick, kind in shapes:
+        photos = [rows.photo(library) for _ in measures]
+        for photo, (sharp, error) in zip(photos, measures, strict=True):
+            rows.measure(photo, sharp, error=error)
+        scores = {p: 1.0 - i / 10 for i, p in enumerate(photos)}
+        rows.pile(library, scores, pick=photos[pick], kind=kind)
+    soft = _soft(rows, library)
+    by_photo = {s.photo.id: s for s in soft.photos}
+    misses = set()
+    for pile in browse.piles_page(rows.conn, library, limit=99).piles:
+        best = max(
+            (
+                m
+                for m in pile.photos
+                if m.measures.error is None and m.measures.sharpness is not None
+            ),
+            key=lambda m: m.measures.sharpness or 0.0,
+        )
+        for m in pile.photos:
+            if m.note.note == "Blurry, probably a miss":
+                misses.add(m.photo.id)
+                assert by_photo[m.photo.id].pile_kind == pile.kind
+                assert by_photo[m.photo.id].line == m.note.line
+                sharpest = by_photo[m.photo.id].sharpest
+                assert sharpest is not None
+                assert sharpest.id in (best.photo.id, pile.pick_photo_id)
+    assert set(by_photo) == misses
+    assert len(misses) == 4
+    assert all(s.why == "pile" for s in soft.photos)
+
+
+def test_a_pile_whose_pick_has_left(rows: Rows) -> None:
+    library = rows.library()
+    pick, a, b, c = (rows.photo(library) for _ in range(4))
+    for photo, sharp in ((pick, 40.0), (a, 5.0), (b, 30.0), (c, 4.0)):
+        rows.measure(photo, sharp)
+    rows.pile(library, {pick: 0.9, a: 0.5, b: 0.4, c: 0.3}, pick=pick)
+    rows.hold(library, pick)
+    [pile] = browse.piles_page(rows.conn, library, limit=9).piles
+    assert pile.pick_photo_id == a  # the best left: soft as it is, it is our pick now
+    page = _soft(rows, library)
+    assert _soft_ids(page) == [c]
+    assert page.photos[0].sharpest == browse.photo(rows.conn, b).photo
+    # A pile left with one current photo is no pile: its photo is on its own.
+    x, y = rows.photo(library), rows.photo(library)
+    rows.measure(x, 1.0)
+    rows.measure(y, 40.0)
+    rows.pile(library, {x: 0.2, y: 0.9}, pick=y)
+    assert _soft_ids(_soft(rows, library)) == [c, x]
+    rows.hold(library, y)
+    page = _soft(rows, library)
+    assert _soft_ids(page) == [c, x]
+    alone = page.photos[1]
+    assert (alone.why, alone.pile_kind, alone.sharpest, alone.photo.pile_id) == (
+        "alone",
+        None,
+        None,
+        None,
+    )
+
+
+def test_soft_leaves_out_held_missing_and_unmeasured(rows: Rows) -> None:
+    library = rows.library()
+    soft = _loner(rows, library)
+    rows.hold(library, _loner(rows, library))
+    gone = _loner(rows, library)
+    rows.conn.execute("UPDATE photos SET status = 'missing' WHERE id = ?", (gone,))
+    rows.conn.execute("UPDATE files SET state = 'missing' WHERE photo_id = ?", (gone,))
+    _loner(rows, library, error="Couldn't analyse the photo: x")
+    _loner(rows, library, None)
+    _loner(rows, library, highlights=None)
+    _loner(rows, library, shadows=None)
+    _loner(rows, library, highlights=0.2)  # a blown sky
+    _loner(rows, library, shadows=0.6)  # a night sky
+    bare = rows.photo(library, "NOANALYSIS.JPG")
+    rows.conn.execute(
+        "DELETE FROM analysis WHERE file_id IN (SELECT id FROM files WHERE photo_id = ?)", (bare,)
+    )
+    _loner(rows, rows.library("/photos/Other"))
+    # In a pile: a held miss is gone, a missing one too.
+    sharp, held, missing, miss = (rows.photo(library) for _ in range(4))
+    for photo, s in ((sharp, 40.0), (held, 1.0), (missing, 1.0), (miss, 1.0)):
+        rows.measure(photo, s)
+    rows.pile(library, {sharp: 0.9, held: 0.5, missing: 0.4, miss: 0.3}, pick=sharp)
+    rows.hold(library, held)
+    rows.conn.execute("UPDATE photos SET status = 'missing' WHERE id = ?", (missing,))
+    page = _soft(rows, library)
+    assert (_soft_ids(page), page.total, page.left) == ([soft, miss], 2, 2)
+
+
+def test_soft_place_left_and_pages(rows: Rows) -> None:
+    library = rows.library()
+    photos = [_loner(rows, library) for _ in range(5)]
+    set_flag(rows.catalog, [photos[0]], KEEP)
+    set_flag(rows.catalog, [photos[2]], SET_ASIDE)
+    every = _soft(rows, library)
+    assert [(s.photo.id, s.place, s.left) for s in every.photos] == [
+        (photos[0], 1, False),
+        (photos[1], 2, True),
+        (photos[2], 3, False),
+        (photos[3], 4, True),
+        (photos[4], 5, True),
+    ]
+    assert (every.total, every.left, every.next) == (5, 3, None)
+    left = _soft(rows, library, left_only=True)
+    assert [(s.photo.id, s.place) for s in left.photos] == [
+        (photos[1], 2),
+        (photos[3], 4),
+        (photos[4], 5),
+    ]
+    assert (left.total, left.left) == (5, 3)
+    seen, after = [], None
+    for expect in (photos[:2], photos[2:4], photos[4:]):
+        page = _soft(rows, library, limit=2, after=after)
+        assert (_soft_ids(page), page.total, page.left) == (expect, 5, 3)
+        seen += _soft_ids(page)
+        after = page.next
+    assert (seen, after) == (photos, None)
+    first = _soft(rows, library, limit=2, left_only=True)
+    assert (_soft_ids(first), first.next) == ([photos[1], photos[3]], photos[3])
+    rest = _soft(rows, library, limit=2, left_only=True, after=first.next)
+    assert (_soft_ids(rest), rest.next, rest.total, rest.left) == ([photos[4]], None, 5, 3)
+    past = _soft(rows, library, limit=2, after=10**9)
+    assert (past.photos, past.next, past.total, past.left) == ((), None, 5, 3)
+    assert _soft(rows, rows.library("/photos/Empty")) == browse.SoftPage((), None, 0, 0)
+
+
+def test_soft_is_read_from_one_moment(rows: Rows) -> None:
+    library = rows.library()
+    _loner(rows, library)
+    seen: list[str] = []
+    rows.conn.set_trace_callback(seen.append)
+    try:
+        page = _soft(rows, library)
+    finally:
+        rows.conn.set_trace_callback(None)
+    assert page.total == 1
+    assert seen[0] == "BEGIN" and seen[-1] == "ROLLBACK"
+    assert not rows.conn.in_transaction
+
+
 # --- Speed ---------------------------------------------------------------------------------
 
 
@@ -1048,9 +1288,10 @@ def _big_library(tmp_path: Path, catalog: Catalog, photos: int) -> int:
     with catalog.write() as conn:
         conn.execute(
             "INSERT INTO analysis (file_id, width, height, taken_at, camera, sharpness, "
-            "sharp_tiles, thumb, analyzed_at) "
+            "highlights, shadows, sharp_tiles, thumb, analyzed_at) "
             "SELECT id, 6000, 4000, strftime('%Y-%m-%d %H:%M:%S', 1700000000 + id * 7919 % 900000, "
-            "'unixepoch'), 'Canon EOS R5', 100.0, zeroblob(96), 'thumbs/00/' || id || '.jpg', 1 "
+            "'unixepoch'), 'Canon EOS R5', 1.0 + id % 50, 0.0, 0.0, zeroblob(96), "
+            "'thumbs/00/' || id || '.jpg', 1 "
             "FROM files WHERE role = 'jpeg'"
         )
         conn.execute("UPDATE photos SET flag = id % 3 - 1")
@@ -1136,6 +1377,8 @@ def test_a_batch_of_10k_is_quick_to_browse(tmp_path: Path, catalog: Catalog) -> 
 def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> None:
     library = _big_library(tmp_path, catalog, 20_000)
     conn = catalog.conn
+    with catalog.write():  # every tenth pile broken up: photos on their own, for Soft
+        conn.execute("DELETE FROM stack_members WHERE stack_id % 10 = 3")
     http = client(make_ctx(catalog))
     here = f"/api/libraries/{library}"
     middle = browse.photos_page(conn, library, limit=500).next
@@ -1176,8 +1419,16 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "copies, past the end": _seconds(
             lambda: browse.copies_page(conn, library, after=10**9, limit=2)
         ),
+        "soft": _seconds(lambda: browse.soft_page(conn, library, limit=20)),
+        "soft, left_only": _seconds(
+            lambda: browse.soft_page(conn, library, limit=20, left_only=True)
+        ),
+        "photo_filters, kept": _seconds(lambda: browse.photo_filters(conn, library, flag=KEEP)),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
+    every = browse._find_soft(conn, library)
+    assert len(every) > 1_000
+    assert {s.pile_kind is None for s in every} == {True, False}  # in piles, and alone
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
     assert max(times.values()) < 0.5
 
