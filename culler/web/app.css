@@ -1054,6 +1054,15 @@ a.btn {
   border: 3px solid var(--keep);
 }
 
+/* A boxed tile next to another one shares that one's edge, so every edge is 3 px. */
+.sharp-cell.joins-left {
+  border-left-width: 0;
+}
+
+.sharp-cell.joins-top {
+  border-top-width: 0;
+}
+
 .sharp-score {
   visibility: hidden;
   padding: var(--gap-2) var(--gap-6);

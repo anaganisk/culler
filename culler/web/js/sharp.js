@@ -3,7 +3,8 @@
 
 import { el } from "./dom.js";
 
-const TILES = 6 * 4; // as Culler measures them, row by row
+const COLUMNS = 6;
+const TILES = COLUMNS * 4; // as Culler measures them, row by row
 const BOXED = 3;
 
 /** True for scores Culler can show: one per tile, and something sharp among them. */
@@ -24,10 +25,18 @@ export function sharpAreas(tiles) {
     .slice(0, BOXED)
     .map(([, n]) => n);
   const most = Math.max(...tiles);
+  // Two boxed tiles side by side share one 3 px edge: the later one leaves that side out.
+  const look = (n) => {
+    if (!best.includes(n)) return "sharp-cell";
+    const joins = [];
+    if (n % COLUMNS > 0 && best.includes(n - 1)) joins.push("joins-left");
+    if (n >= COLUMNS && best.includes(n - COLUMNS)) joins.push("joins-top");
+    return ["sharp-cell", "sharpest", ...joins].join(" ");
+  };
   const cells = tiles.map((score, n) =>
     el(
       "span",
-      { class: best.includes(n) ? "sharp-cell sharpest" : "sharp-cell" },
+      { class: look(n) },
       el("span", { class: "sharp-score" }, `${Math.round((score / most) * 100)}%`),
     ),
   );

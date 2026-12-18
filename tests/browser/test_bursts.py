@@ -26,6 +26,9 @@ Json = dict[str, Any]
 HINTS: Final = "Shortcuts: P keep, X set aside, A keep our pick, S sharp areas"
 LINE: Final = "Three shots in just over a second. Keep a favourite and set the others aside."
 DAY: Final = "2024-11-02"
+SORRY: Final = {
+    "error": {"code": "unexpected", "message": "Something went wrong in Culler. Try again."}
+}
 HTML: Final = "<img src=x onerror=\"console.error('run')\">"
 
 
@@ -187,6 +190,9 @@ class PileWorld:
         self.files: dict[int, list[Json]] = {}
         self.tiles: dict[int, list[float] | None] = {}  # sharp_tiles, else made up from the id
         self.portrait: set[int] = set()  # photos whose pictures stand upright
+        self.details_fail: set[int] = set()  # GET /api/photos/{id} answers 500 for these
+        self.holding_details = False  # GET /api/photos/{id} waits until `release_details`
+        self.held_details: list[Route] = []
         page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
@@ -257,6 +263,21 @@ class PileWorld:
         route.fulfill(json={"sets": [], "next": None, "total": 0, "bytes_back": 0})
 
     def _photo(self, route: Route) -> None:
+        if self.holding_details:
+            self.held_details.append(route)
+        else:
+            self._answer_photo(route)
+
+    def release_details(self) -> None:
+        """The photos held so far are answered, as they are now."""
+        self.holding_details = False
+        while self.held_details:
+            self._answer_photo(self.held_details.pop(0))
+
+    def _answer_photo(self, route: Route) -> None:
+        if int(route.request.url.rsplit("/", 1)[1]) in self.details_fail:
+            route.fulfill(status=500, json=SORRY)
+            return
         photo = self._find(int(route.request.url.rsplit("/", 1)[1]))
         if photo is None:
             route.fulfill(status=404, json=NOT_FOUND)
@@ -1617,7 +1638,9 @@ def test_sharp_areas(page: Page) -> None:
     for n in (3, 5, 9):
         cell = _cells(page).nth(n)
         for side in ("top", "right", "bottom", "left"):
-            expect(cell).to_have_css(f"border-{side}-width", "3px")
+            # The 10th tile is under the 4th: they share one 3 px edge, the 4th's, not two.
+            width = "0px" if (n, side) == (9, "top") else "3px"
+            expect(cell).to_have_css(f"border-{side}-width", width)
             expect(cell).to_have_css(f"border-{side}-color", keep)
             expect(cell).to_have_css(f"border-{side}-style", "solid")
     expect(_cells(page).nth(0)).to_have_css("border-top-width", "0px")
@@ -1725,6 +1748,7 @@ def test_it_stays_on_across_shots_and_piles(page: Page) -> None:
     expect(_title(page)).to_have_text("Burst of 4 at 7:45am")
     expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
     expect(_cells(page)).to_have_count(24)
+    _fits(page)
     page.keyboard.press("a")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 157 of 212")
     expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
@@ -1767,3 +1791,102 @@ def test_a_photo_without_sharp_areas(page: Page) -> None:
     _shot(page, "2041").click()
     expect(button).to_have_attribute("aria-pressed", "true")
     expect(_cells(page)).to_have_count(24)
+
+
+def test_s_while_the_details_are_on_their_way(page: Page) -> None:
+    """The button says on at once; the boxes come with the scores, on the picture."""
+    world = _world(page)
+    world.tiles[PICK] = TILES
+    world.holding_details = True
+    world.open()
+    _until(page, lambda: len(world.held_details) == 1)
+    page.keyboard.press("s")
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    expect(_overlay(page)).to_have_count(0)
+    world.release_details()
+    expect(_cells(page)).to_have_count(24)
+    assert _boxed(page) == [3, 5, 9]
+    _fits(page)
+
+
+def test_details_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
+    """S was pressed, then the scores couldn't be had: the button isn't left on with nothing
+    drawn, the reason line says so, and the next time the shot is on show they are asked for
+    again."""
+    world = _world(page)
+    world.holding_details = True
+    world.details_fail = {PICK}
+    world.open()
+    _until(page, lambda: len(world.held_details) == 1)
+    page.keyboard.press("s")
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    world.release_details()
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "false")
+    expect(_sharp(page)).to_have_attribute("aria-disabled", "true")
+    expect(_overlay(page)).to_have_count(0)
+    expect(_reason(page)).to_have_text(
+        f"DSCF2042 is the sharpest of the three, with no blown highlights. {NO_AREAS}"
+    )
+    world.details_fail = set()
+    _shot(page, "2041").click()
+    expect(_cells(page)).to_have_count(24)  # still on, as set
+    _shot(page, "2042").click()
+    expect(_sharp(page)).not_to_have_attribute("aria-disabled", "true")
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    expect(_reason(page)).to_have_text(
+        "DSCF2042 is the sharpest of the three, with no blown highlights."
+    )
+    _only_failed_requests(problems)
+
+
+def test_a_new_scan_keeps_the_boxes_until_new_ones_come(page: Page) -> None:
+    """No flicker: the old boxes stay on show while the photo's scores are asked for again,
+    then the new ones take their place."""
+    world = _world(page)
+    world.open()
+    page.keyboard.press("s")
+    expect(_cells(page)).to_have_count(24)
+    old = _boxed(page)
+    assert old != [3, 5, 9]
+    page.evaluate("""() => {
+      window.gone = 0;
+      new MutationObserver((changes) => {
+        for (const change of changes) {
+          for (const node of change.removedNodes) {
+            if (node.classList?.contains("sharp-areas") && !node.isConnected) window.gone += 1;
+          }
+        }
+      }).observe(document.querySelector("main"), { childList: true, subtree: true });
+    }""")
+    world.tiles[PICK] = TILES
+    world.holding_details = True
+    asked = len(_mine(world))
+    _a_new_scan(page, world)
+    _until(page, lambda: len(_mine(world)) > asked)
+    _until(page, lambda: len(world.held_details) >= 1)
+    page.wait_for_timeout(300)
+    expect(_cells(page)).to_have_count(24)
+    assert _boxed(page) == old
+    assert page.evaluate("window.gone") == 0
+    world.release_details()
+    _until(page, lambda: _boxed(page) == [3, 5, 9])
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    _fits(page)
+
+
+def test_a_mark_made_during_a_new_scan_moves_in(page: Page) -> None:
+    """The pile came again while the mark was made: the mark still moves in (--t-mark)."""
+    world = _world(page)
+    world.open()
+    _watch_motion(page)
+    world.holding_marks = True
+    page.keyboard.press("p")
+    _until(page, _sent(world, 1))
+    before = len(_mine(world))
+    _a_new_scan(page, world)
+    _until(page, lambda: len(_mine(world)) > before)
+    page.wait_for_timeout(300)
+    world.release_marks()
+    expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
+    _until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
