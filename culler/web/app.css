@@ -142,6 +142,30 @@ p {
   color: var(--ink);
 }
 
+/* Below 1280 px the shorter line, so the top bar stays one row (approved by the user). */
+.hints-short {
+  display: none;
+}
+
+@media (max-width: 1279.98px) {
+  .hints-long {
+    display: none;
+  }
+
+  .hints-short {
+    display: inline;
+  }
+}
+
+/* From 900 to 1279 px closer gaps, so that at 1024 px the bar is one row with the shorter
+   line. With much longer words in it, it wraps as it always did. */
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .top-bar,
+  .top-bar-end {
+    column-gap: var(--gap-6);
+  }
+}
+
 /* Grid */
 
 .grid {
@@ -672,9 +696,10 @@ p {
   }
 }
 
+/* The shots card is a third of the width here: two a row (approved by the user, 18 Dec). */
 @media (min-width: 900px) and (max-width: 1279.98px) {
   .pile-shots {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

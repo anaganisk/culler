@@ -448,6 +448,37 @@ def _shots(page: Page) -> Locator:
     return page.locator("main .pile-shot")
 
 
+def _labels(page: Page) -> list[str | None]:
+    """What each shot's button is called: one name, the alt text of B10."""
+    return [shot.get_attribute("aria-label") for shot in _shots(page).all()]
+
+
+def _per_row(page: Page) -> int:
+    """How many shots stand in the first row of the shots card."""
+    tops = _shots(page).evaluate_all("(shots) => shots.map((s) => s.getBoundingClientRect().top)")
+    return sum(1 for top in tops if abs(top - tops[0]) < 1)
+
+
+SHORT_HINTS: Final = "P keep · X set aside · A our pick · S sharp"
+
+
+def _hints_seen(page: Page) -> str:
+    return page.locator(".hints").inner_text()
+
+
+def _bar_is_one_row(page: Page) -> bool:
+    """The logo, the nav, the hints and the theme button share one line."""
+    return bool(
+        page.evaluate("""() => {
+          const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+            .map((s) => document.querySelector(s)).filter(Boolean);
+          const mids = parts.map((n) => { const b = n.getBoundingClientRect();
+                                          return b.top + b.height / 2; });
+          return Math.max(...mids) - Math.min(...mids) < 4;
+        }""")
+    )
+
+
 def _shot(page: Page, short: str) -> Locator:
     return _shots(page).filter(has=page.locator(".pile-shot-name", has_text=short))
 
@@ -550,7 +581,16 @@ def test_the_reference_layout(page: Page) -> None:
     assert max(card[3] for card in bottom) <= 900 - 20
     assert page.evaluate(STICKS_OUT) == []
 
+    assert _per_row(page) == 3
+    assert _hints_seen(page) == HINTS
+    assert _bar_is_one_row(page)
+
     page.set_viewport_size({"width": 1024, "height": 768})
+    # Below 1280 the shorter line, and the top bar stays one row; two shots a row.
+    assert _hints_seen(page) == SHORT_HINTS
+    expect(page.locator(".hints b:visible")).to_have_text(["P", "X", "A", "S"])
+    assert _bar_is_one_row(page)
+    assert _per_row(page) == 2
     photo, title, shots, decide, progress, so_far, about, up_next = _boxes(page).values()
     assert (photo[0], photo[2]) == (22, 1002)
     assert _near(title[1], shots[1]) and _near(shots[1], decide[1]) and title[1] > photo[3]
@@ -571,6 +611,18 @@ def test_the_reference_layout(page: Page) -> None:
     assert page.evaluate(STICKS_OUT) == []
 
 
+@pytest.mark.parametrize("width", [1279, 1024])
+def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
+    """User's choice (18 Dec): below 1280 the shorter line, and the top bar is one row."""
+    _world(page).open()
+    page.set_viewport_size({"width": width, "height": 800})
+    assert _hints_seen(page) == SHORT_HINTS
+    assert _bar_is_one_row(page)
+    assert page.evaluate(STICKS_OUT) == []
+    fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+    assert page.evaluate(fits)
+
+
 def test_the_first_pile_left_and_its_words(page: Page) -> None:
     world = _world(page)
     world.open()
@@ -580,8 +632,8 @@ def test_the_first_pile_left_and_its_words(page: Page) -> None:
     title = _card(page, "Burst of 3 at 7:42am")
     expect(title.locator("p:not(.pile-meta)")).to_have_text(LINE)
     expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 58 left")
-    expect(page.locator(".hints")).to_have_text(HINTS)
-    expect(page.locator(".hints b")).to_have_text(["P", "X", "A", "S"])
+    expect(page.locator(".hints-long")).to_have_text(HINTS)
+    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "A", "S"])
     assert _texts(_card(page, "So far")) == [
         "So far", "Kept", "1,094", "Set aside", "603", "Space back", "21.4 GB",
     ]  # fmt: skip
@@ -651,11 +703,15 @@ def test_shots_and_captions(page: Page) -> None:
         assert "line-through" not in _css_of(shot, "text-decoration-line")
     for img in _shots(page).locator("img").all():
         expect(img).to_have_attribute("src", re.compile(r"/thumb$"))
-    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [
+    assert _labels(page) == [
         "DSCF2042, our pick",
         "DSCF2041",
         "DSCF2043",
     ]
+    # One name each, said once: the picture inside says nothing of its own.
+    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [""] * 3
+    for name in ("DSCF2042, our pick", "DSCF2041", "DSCF2043"):
+        expect(page.get_by_role("button", name=name, exact=True)).to_have_count(1)
     expect(page.locator("main .shot-badge")).to_have_count(0)
 
     world.piles[2][54] = _reference(_2041="keep", _2043="set_aside")
@@ -670,7 +726,7 @@ def test_shots_and_captions(page: Page) -> None:
     assert _css_of(kept.locator(".shot-badge"), "background-color") == _token(page, "keep")
     assert _css_of(kept.locator(".pile-shot-frame"), "opacity") == "1"
     expect(page.locator("main .shot-badge")).to_have_count(1)
-    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [
+    assert _labels(page) == [
         "DSCF2042, our pick",
         "DSCF2041, kept",
         "DSCF2043, set aside",
@@ -908,11 +964,11 @@ def test_the_states(page: Page) -> None:
     shoot(page, "bursts-done")
     page.get_by_role("button", name="Go through them again").click()
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 1 of 2")
-    expect(page.locator(".hints")).to_have_text(HINTS)
-    expect(_shots(page).locator("img").first).to_have_attribute("alt", "IMG_10010, our pick, kept")
+    expect(page.locator(".hints-long")).to_have_text(HINTS)
+    expect(_shots(page).first).to_have_attribute("aria-label", "IMG_10010, our pick, kept")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
-    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [
+    assert _labels(page) == [
         "DSCF2042, our pick, kept",
         "DSCF2041, kept",
         "DSCF2043, set aside",
@@ -1085,6 +1141,7 @@ def test_a_pile_of_40_shots(page: Page, width: int) -> None:
     )
     PileWorld(page, (_library(1, "2023"), [many])).open()
     expect(_shots(page)).to_have_count(40)
+    assert _per_row(page) == (2 if width == 1024 else 3)
     shots = page.locator("main .pile-shots")
     assert shots.evaluate("(list) => list.scrollHeight > list.clientHeight + 10")
     fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
@@ -1110,7 +1167,7 @@ def test_names_with_html_in_them(page: Page) -> None:
     world.open()
     expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
     expect(_shots(page).locator(".pile-shot-name")).to_have_text([HTML, f"{HTML}2"])
-    expect(_shots(page).locator("img").first).to_have_attribute("alt", f"{HTML}, our pick")
+    expect(_shots(page).first).to_have_attribute("aria-label", f"{HTML}, our pick")
     expect(_big(page)).to_have_attribute("alt", f"{HTML}, our pick")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")

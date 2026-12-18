@@ -232,7 +232,11 @@ def test_shortcut_hints(page: Page) -> None:
     expect(page.locator(".hints")).to_be_hidden()  # no keys on this screen
     _sample(page)
     hints = page.locator(".hints")
-    expect(hints).to_have_text("Shortcuts: P keep, X set aside, A keep our pick")
+    expect(hints.locator(".hints-long")).to_have_text(
+        "Shortcuts: P keep, X set aside, A keep our pick"
+    )
+    # Below 1280 px the shorter line; without a short word, the word itself.
+    expect(hints.locator(".hints-short")).to_have_text("P keep · X set aside · A keep our pick")
     left = hints.bounding_box()
     toggle = page.get_by_role("button", name="Dark theme").bounding_box()
     assert left is not None

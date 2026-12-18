@@ -34,8 +34,8 @@ const BURSTS = JSON.stringify(["bursts"]);
 const KEYS = [
   ["P", "keep"],
   ["X", "set aside"],
-  ["A", "keep our pick"],
-  ["S", "sharp areas"],
+  ["A", "keep our pick", "our pick"],
+  ["S", "sharp areas", "sharp"],
 ];
 const isRunning = (some) => ["running", "stopping"].includes(some?.state);
 const isUpdating = (some) => isRunning(some) && ["update", "recover"].includes(some.kind);

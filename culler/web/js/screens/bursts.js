@@ -9,7 +9,7 @@ import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
 import { fitFrame, hasSharpAreas, sharpAreas } from "../sharp.js";
 import { count, number } from "../text.js";
-import { toast, toastError } from "../ui.js";
+import { toast } from "../ui.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
@@ -308,8 +308,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     try {
       await action();
     } catch (error) {
-      if (!closed) toastError(error);
-      else if (!(error instanceof ApiError)) throw error;
+      if (!(error instanceof ApiError)) throw error; // a mistake in Culler: to the console
+      if (!closed) toast(error.message);
     } finally {
       deciding = null;
       setBusy(id, null);

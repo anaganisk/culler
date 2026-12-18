@@ -212,13 +212,15 @@ export function shotsCard({ pile, shown, onChoose }) {
         class: look.filter(Boolean).join(" "),
         id: `shot-${photo.id}`,
         type: "button",
+        // One name, said once: the picture inside has none of its own (alt="").
+        "aria-label": altText(photo, pile.pick_photo_id),
         "aria-pressed": String(photo.id === shown),
         onclick: () => onChoose(photo.id),
       },
       el(
         "span",
         { class: "pile-shot-frame" },
-        thumbnail(photo, altText(photo, pile.pick_photo_id)),
+        thumbnail(photo, ""),
         photo.mark === "keep" && el("span", { class: "shot-badge" }, check()),
       ),
       el("span", { class: "pile-shot-bar" }),
