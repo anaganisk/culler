@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Final
 
 import pytest
-from playwright.sync_api import Browser, ConsoleMessage, Page, sync_playwright
+from playwright.sync_api import Browser, ConsoleMessage, Page, Route, sync_playwright
 
 from tests.fixtures import assert_in_temp
 from tests.test_server_run import _free_port, _running
 
 WIDE = 1440
+
+# What `new_tab` refuses, unless told otherwise: Empty on a real Culler would reach the real
+# Trash. Only the in-process server (inproc.py), whose Trash is a fake, may be sent it.
+EMPTY: Final = re.compile(r"/empty(\?|$)")
+EMPTY_SENT: Final = "request: Empty sent to a real Culler"
 
 
 # `culler`, but it looks at one file after the other and takes its time, so that a test can be
@@ -74,10 +80,17 @@ def problems() -> list[str]:
 
 @contextmanager
 def new_tab(
-    chromium: Browser, address: str, problems: list[str], *, touch: bool = False
+    chromium: Browser,
+    address: str,
+    problems: list[str],
+    *,
+    touch: bool = False,
+    allow_empty: bool = False,
 ) -> Iterator[Page]:
     """An empty tab of its own, 1440 px wide, on a light computer. Every console error, page
-    error, and request to another origin goes into `problems`."""
+    error, and request to another origin goes into `problems`. Unless `allow_empty`, a request
+    to Empty never leaves the tab, and goes into `problems` too. A fake routed later answers
+    it first."""
     context = chromium.new_context(
         base_url=address,
         viewport={"width": WIDE, "height": 900},
@@ -94,7 +107,13 @@ def new_tab(
         if not url.startswith(f"{address}/"):
             problems.append(f"request: {url}")
 
+    def refuse_empty(route: Route) -> None:
+        problems.append(EMPTY_SENT)
+        route.abort()
+
     try:
+        if not allow_empty:
+            context.route(EMPTY, refuse_empty)
         page = context.new_page()
         page.on("console", on_console)
         page.on("pageerror", lambda error: problems.append(f"page: {error}"))
