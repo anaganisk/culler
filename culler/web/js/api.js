@@ -45,10 +45,11 @@ function lose(error) {
 
 /**
  * These resolve to the answer's JSON, or throw an ApiError. With a `limit` in ms, reading gives
- * up after that. A change has none: Culler may still be at it when the page gives up.
+ * up after that. A change has none, as Culler may still be at it when the page gives up, unless
+ * it is answered at once, such as a request that starts a job.
  */
 export const get = (path, limit) => ask("GET", path, { limit });
-export const post = (path, body) => ask("POST", path, { body });
+export const post = (path, body, limit) => ask("POST", path, { body, limit });
 export const put = (path, body) => ask("PUT", path, { body });
 
 async function ask(method, path, { body, limit }) {

@@ -785,6 +785,11 @@ p {
   opacity: 0.55;
 }
 
+/* In the Holding area every photo is set aside: the picture dimmed, the name as it is. */
+.pile-shot.dim .pile-shot-frame {
+  opacity: 0.55;
+}
+
 .pile-shot.set-aside .pile-shot-name {
   text-decoration: line-through;
 }

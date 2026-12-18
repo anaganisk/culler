@@ -12,6 +12,7 @@ import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { count, number } from "../text.js";
 import { toast } from "../ui.js";
+import { pager, pageWords, paintTile, photoTile } from "./grid_cards.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
@@ -82,7 +83,7 @@ export function openEveryPhoto({
   let turn = 0; // counts loads: only the last one counts
   let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
   let tileList = null; // the tiles of the page on screen, kept while it is (they change in place)
-  let tiles = new Map(); // photo id -> its tile
+  let tiles = new Map(); // photo id -> its tile's list item
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
   const details = new Map(); // photo id -> GET /api/photos/{id}, for B7's files
@@ -222,12 +223,14 @@ export function openEveryPhoto({
     return load({ again: true });
   }
 
-  /** "Photos 121–240 of 52,310" */
-  function countLine() {
+  /** The first and last photo of the page on screen, and how many there are. */
+  function pagePlace() {
     const first = (cursors.length - 1) * PAGE + 1;
-    const last = first + page.photos.length - 1;
-    return `Photos ${number(first)}–${number(last)} of ${number(page.total)}`;
+    return { first, last: first + page.photos.length - 1, total: page.total };
   }
+
+  /** "Photos 121–240 of 52,310" */
+  const countLine = () => pageWords(pagePlace());
 
   // --- Moving: pages, filters, libraries ---------------------------------------------------
 
@@ -340,45 +343,27 @@ export function openEveryPhoto({
     }
   }
 
-  /** Sketch H's tiles: the picture on its mat, the name under it. They are made once a page,
-   * and paintTiles gives them their marks. */
+  /** The tile of `photo` as it is now: the marks as in §7, named as shown (C11). */
+  const tileLook = (photo) => ({ photo, pressed: photo.id === selected, extra: states(photo) });
+
+  /** Sketch H's tiles (grid_cards.js). They are made once a page, and paintTiles gives them
+   * their marks. */
   function makeTiles(photos) {
     tiles = new Map();
     const items = photos.map((photo) => {
-      const tile = el(
-        "button",
-        { id: `tile-${photo.id}`, type: "button", onclick: () => choose(photo.id) },
-        el("span", { class: "pile-shot-frame" }, cards.thumbnail(photo, "", { lazy: true })),
-        el("span", { class: "pile-shot-bar" }),
-        el("span", { class: "pile-shot-name" }, cards.stem(photo.name)),
-      );
-      tiles.set(photo.id, tile);
-      return el("li", {}, tile);
+      const item = photoTile({ ...tileLook(photo), onChoose: choose });
+      tiles.set(photo.id, item);
+      return item;
     });
     return el("ul", { class: "photo-tiles" }, ...items);
   }
 
-  /** The marks as in §7 (a check, or 55% and struck through), named as shown (C11). */
   function paintTiles() {
     for (const photo of page.photos) {
-      const tile = tiles.get(photo.id);
-      const look = [
-        "pile-shot photo-tile",
-        photo.mark === "keep" && "kept",
-        photo.mark === "set_aside" && "set-aside",
-      ];
-      tile.className = look.filter(Boolean).join(" ");
-      tile.setAttribute("aria-label", cards.buttonName([cards.stem(photo.name)], states(photo)));
-      tile.setAttribute("aria-pressed", String(photo.id === selected));
-      const frame = tile.querySelector(".pile-shot-frame");
-      const badge = frame.querySelector(".shot-badge");
-      if (photo.mark === "keep" && !badge) {
-        frame.append(el("span", { class: "shot-badge" }, cards.check()));
-      } else if (photo.mark !== "keep") {
-        badge?.remove();
-      }
+      const item = tiles.get(photo.id);
+      paintTile(item, tileLook(photo));
       const since = marked?.id === photo.id ? marked.at : null;
-      moves.inMotion(tile, "just-marked", since, "--t-mark");
+      moves.inMotion(item.firstElementChild, "just-marked", since, "--t-mark");
     }
   }
 
@@ -403,17 +388,11 @@ export function openEveryPhoto({
       { class: look },
       head,
       tileList,
-      el(
-        "div",
-        { class: "pager" },
-        el("p", { class: "page-count" }, countLine()),
-        el(
-          "div",
-          { class: "pager-moves" },
-          cards.moveButton("previous-page", "Previous page", cursors.length > 1 && previousPage),
-          cards.moveButton("next-page", "Next page", page.next !== null && nextPage),
-        ),
-      ),
+      pager({
+        ...pagePlace(),
+        onPrevious: cursors.length > 1 && previousPage,
+        onNext: page.next !== null && nextPage,
+      }),
     );
   }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Final
 
 import pytest
@@ -557,3 +558,165 @@ def test_motion_goes_on_where_it_was_on_a_card_drawn_again_in_place(page: Page) 
     (kept_at, kept_since), (new_at, new_since) = page.evaluate(MOTION)
     assert abs(kept_at - kept_since) <= 40, (kept_at, kept_since)
     assert abs(new_at - new_since) <= 40, (new_at, new_since)
+
+
+# --- Removal: what was typed, reasons, batch titles, waiting for a job (6c-2) ---------------
+
+REMOVAL: Final = """async ([name, args]) => (await import("/app/js/removal.js"))[name](...args)"""
+
+
+def removal(page: Page, name: str, *args: Any) -> Any:
+    return page.evaluate(REMOVAL, [name, list(args)])
+
+
+def test_typed_count(page: Page) -> None:
+    """H6: the digits of the count, with commas and spaces left out; nothing else, and never
+    for no photos."""
+    ready(page)
+    for text, n in [("312", 312), ("3,12", 312), (" 312 ", 312), ("1,240", 1240)]:
+        assert removal(page, "typedCount", text, n) is True, (text, n)
+    for text, n in [
+        ("31", 312),
+        ("3120", 312),
+        ("312.0", 312),
+        ("", 0),
+        ("0", 0),
+        ("-312", 312),
+        ("\uff13\uff11\uff12", 312),  # full-width digits
+    ]:
+        assert removal(page, "typedCount", text, n) is False, (text, n)
+
+
+def test_typed_empty(page: Page) -> None:
+    """H11: "empty" in any case, with spaces around it; nothing else."""
+    ready(page)
+    for text in ["empty", "Empty", " EMPTY "]:
+        assert removal(page, "typedEmpty", text) is True, text
+    for text in ["empt", "empty!", "emptyy", "e m p t y", ""]:
+        assert removal(page, "typedEmpty", text) is False, text
+
+
+REASONS_LIST: Final = """async (groups) => {
+  const list = (await import("/app/js/removal.js")).reasonsList(groups);
+  document.querySelector("main").append(list);
+  return [list.textContent, list.querySelectorAll("b").length];
+}"""
+
+
+def test_group_reasons(page: Page) -> None:
+    """H9: by reason in first-seen order, at most 5 names each, and how many more; a photo
+    without a name is one Culler no longer knows. Names and reasons stay text."""
+    ready(page)
+    changed = "It changed since Culler last looked. Scan again first."
+    last = "It's the last photo left in its burst or lookalikes."
+    items = [
+        {"name": "A.JPG", "reason": changed},
+        {"name": "B.JPG", "reason": last},
+        *({"name": f"C{n}.JPG", "reason": changed} for n in range(4)),
+        {"name": None, "reason": changed},
+    ]
+    groups = removal(page, "groupReasons", items)
+    assert groups == [
+        {
+            "reason": changed,
+            "count": 6,
+            "names": ["A.JPG", "C0.JPG", "C1.JPG", "C2.JPG", "C3.JPG"],
+            "more": 1,
+        },
+        {"reason": last, "count": 1, "names": ["B.JPG"], "more": 0},
+    ]
+    assert removal(page, "groupReasons", items[-1:]) == [
+        {"reason": changed, "count": 1, "names": ["A photo Culler no longer knows"], "more": 0}
+    ]
+    assert removal(page, "groupReasons", items, 2)[0]["names"] == ["A.JPG", "C0.JPG"]
+    html = [{"reason": "<i>why</i>", "count": 1, "names": ["<b>x</b>"], "more": 0}]
+    text, bold = page.evaluate(REASONS_LIST, html)
+    assert "<b>x</b>" in text
+    assert "<i>why</i> (1)" in text
+    assert bold == 0
+
+
+BATCH_TITLE: Final = """async ([made, now]) => {
+  const { batchTitle } = await import("/app/js/removal.js");
+  return batchTitle(new Date(...made).getTime() / 1000, new Date(...now));
+}"""
+
+
+def test_batch_title(page: Page) -> None:
+    """H2: the computer's own time of `created_at`; the year only when it isn't this one."""
+    ready(page)
+    assert page.evaluate(BATCH_TITLE, [[2025, 11, 18, 15, 42], [2025, 5, 1]]) == (
+        "Thu 18 Dec, 3:42pm"
+    )
+    assert page.evaluate(BATCH_TITLE, [[2025, 11, 17, 9, 10], [2026, 0, 2]]) == (
+        "Wed 17 Dec 2025, 9:10am"
+    )
+    assert page.evaluate(BATCH_TITLE, [[2025, 0, 5, 0, 5], [2025, 0, 5]]) == "Sun 5 Jan, 12:05am"
+
+
+RUN_JOB: Final = """async () => {
+  const { runJob } = await import("/app/js/job.js");
+  return runJob("/api/batches/3/put-back", { photo_ids: null });
+}"""
+
+
+def test_run_job_waits_for_its_own_job(page: Page) -> None:
+    """H7: the request starts job 7; an older job that ended, then 7 running, are passed by;
+    it resolves with job 7 once that has ended, failed or not."""
+    ready(page)
+    sent: list[Any] = []
+    answers: list[dict[str, Any]] = [
+        {"id": 6, "kind": "update", "state": "done", "error": None, "result": {}},
+        {"id": 7, "kind": "put_back", "state": "running", "error": None, "result": None},
+        {"id": 7, "kind": "put_back", "state": "failed", "error": "It went wrong.", "result": None},
+    ]
+    asked: list[int] = []
+
+    def start(route: Any) -> None:
+        sent.append([route.request.method, route.request.post_data_json])
+        route.fulfill(status=202, json=answers[1])
+
+    def job(route: Any) -> None:
+        one = answers[min(len(asked), len(answers) - 1)]
+        asked.append(one["id"])
+        route.fulfill(json={"job": one})
+
+    page.route("**/api/batches/3/put-back", start)
+    page.route(re.compile(r"/api/job$"), job)
+    assert page.evaluate(RUN_JOB) == answers[2]
+    assert sent == [["POST", {"photo_ids": None}]]
+    assert asked[:3] == [6, 7, 7]
+
+
+GRID_TILES: Final = """async () => {
+  const { pager, photoTile } = await import("/app/js/screens/grid_cards.js");
+  const photo = { id: 4, name: "DSCF2042.JPG", mark: "keep", has_thumb: false };
+  const chosen = [];
+  const look = (item) => {
+    const tile = item.querySelector("button");
+    return [tile.className, tile.getAttribute("aria-label"), tile.getAttribute("aria-pressed"),
+            tile.querySelector(".shot-badge") !== null];
+  };
+  const onChoose = (id) => chosen.push(id);
+  const kept = photoTile({ photo, pressed: true, extra: ["kept"], onChoose });
+  const held = photoTile({ photo: { ...photo, mark: "set_aside" }, pressed: false, dim: true,
+                           extra: ["in the Holding area"], onChoose: () => {} });
+  kept.querySelector("button").click();
+  const moves = pager({ first: 121, last: 240, total: 52310, onPrevious: () => {}, onNext: false });
+  return [kept.tagName, look(kept), look(held), chosen, moves.textContent,
+          [...moves.querySelectorAll("button")].map((b) => b.ariaDisabled)];
+}"""
+
+
+def test_grid_tiles_and_pager(page: Page) -> None:
+    """The tiles and pager Every photo and the Holding area share: a Holding tile is dimmed,
+    without a mark, and named "in the Holding area"."""
+    ready(page)
+    assert page.evaluate(GRID_TILES) == [
+        "LI",
+        ["pile-shot photo-tile kept", "DSCF2042, kept", "true", True],
+        ["pile-shot photo-tile dim", "DSCF2042, in the Holding area", "false", False],
+        [4],
+        "Photos 121\u2013240 of 52,310Previous pageNext page",
+        [None, "true"],
+    ]
