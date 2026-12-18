@@ -1,7 +1,7 @@
-// Walking through the piles, copy sets or soft photos of every sorted library as one list (B3, C4): the
-// libraries in the order they were added, each one's list in id order. Finds the one to show
-// and the one after it, steps on and wraps round, and remembers where Back goes. The screens
-// draw; this only finds.
+// Walking through the piles, copy sets or soft photos of every sorted library as one list (B3,
+// C4): the libraries in the order they were added, each one's list in id order. Finds the one
+// to show and the one after it, steps on and wraps round, and remembers where Back goes. The
+// screens draw; this only finds.
 
 import { get, LIMIT } from "./api.js";
 
@@ -10,9 +10,9 @@ const ADDRESSES = { piles: "piles", sets: "copies", soft: "soft" };
 const TOTALS = { piles: "piles", sets: "copy_sets", soft: "soft" };
 
 /**
- * `list` is "piles", "sets" or "soft", the key of the page. `ask(library, after, leftOnly)` asks for a
- * page of two from `after` (from the start when it is 0); without one, the list's own address
- * is asked. `libraries()` gives the sorted libraries as they are now.
+ * `list` is "piles", "sets" or "soft", the key of the page. `ask(library, after, leftOnly)`
+ * asks for a page of two from `after` (from the start when it is 0); without one, the list's
+ * own address is asked. `libraries()` gives the sorted libraries as they are now.
  * `total` is the field of a library that counts its whole list.
  */
 export function openWalk({ list, ask, libraries, total = TOTALS[list] }) {

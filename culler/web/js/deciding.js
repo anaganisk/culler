@@ -57,19 +57,7 @@ export function openDeciding(screen) {
   async function markShown(mark, words) {
     const at = screen.item();
     const id = screen.shown();
-    const photo = screen.photos(at).find((one) => one.id === id);
-    try {
-      await post("/api/photos/mark", { photo_ids: [id], mark });
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404) || screen.closed()) throw error;
-      toast(PHOTO_GONE);
-      screen.changed();
-      await screen.reload();
-      return;
-    }
-    if (screen.closed()) return;
-    screen.changed();
-    toast(words(photo, mark));
+    if (!(await postMark(mark, words))) return;
     if (overtaken(at)) {
       // Asked for again now, it has the mark: whatever was asked for before is left behind.
       await screen.reload();
@@ -125,6 +113,15 @@ export function openDeciding(screen) {
    */
   async function markAndMoveOn(mark, words) {
     const { from, target } = screen.leaving();
+    if (await postMark(mark, words)) await screen.moveOn(target, from);
+  }
+
+  /**
+   * POSTs `mark` for the photo on show and says it in `words(photo, mark)`. True if it was
+   * marked and the screen is still open; false if not. A photo that has gone: its words, and
+   * the same place loads again.
+   */
+  async function postMark(mark, words) {
     const id = screen.shown();
     const photo = screen.photos(screen.item()).find((one) => one.id === id);
     try {
@@ -134,12 +131,12 @@ export function openDeciding(screen) {
       toast(PHOTO_GONE);
       screen.changed();
       await screen.reload();
-      return;
+      return false;
     }
-    if (screen.closed()) return;
+    if (screen.closed()) return false;
     screen.changed();
     toast(words(photo, mark));
-    await screen.moveOn(target, from);
+    return true;
   }
 
   return { decide, markShown, markAndMoveOn, keepAll, busy: () => deciding };

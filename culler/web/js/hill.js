@@ -4,7 +4,9 @@ import { el, svg } from "./dom.js";
 import { count } from "./text.js";
 
 /** How far through the piles you are: the hill, a heading and what is left. `span` is the
- * number of grid columns the card takes; `unit` what is counted, such as "soft photo". */
+ * number of grid columns the card takes; `unit` what is counted, such as "soft photo". The
+ * empty state (`piles` is 0) speaks of piles whatever `unit` says: a screen counting something
+ * else says its own empty words instead. */
 export function progressCard({ piles, left, known, span = 7, unit = "pile" }) {
   const final = known === "final";
   if (piles === 0) {
