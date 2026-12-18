@@ -11,6 +11,7 @@ from typing import Any, Final
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from culler.safety.checks import Reasons
 from culler.server import jobs, routes_remove
 from tests.browser.helpers import (
     focus_by_keyboard,
@@ -20,7 +21,7 @@ from tests.browser.helpers import (
     toast_of,
     until,
 )
-from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan
+from tests.browser.hold_world import EXPIRED, HoldWorld, a_batch, a_job, a_plan, blocked
 from tests.browser.holding_helpers import (
     NEWEST,
     WEDDING,
@@ -29,6 +30,7 @@ from tests.browser.holding_helpers import (
     grid_title,
     held_photos,
     open_holding,
+    pictures_shown,
     put_back_button,
     reasons_in,
     set_aside_card,
@@ -420,11 +422,9 @@ def test_the_trash_dialog_words(page: Page) -> None:
     assert texts.index(PERMANENTLY) < texts.index('Type "empty"')  # the order of sketch O
     _field(dialog).fill("empty")
     focus_by_keyboard(page, _confirm(dialog))
-    shoot(page, "trash-dialog")
     _box(dialog).check()
     expect(dialog.locator(".trash-what")).to_have_text(GONE_WHAT.format(title=TITLES[0]))
     focus_by_keyboard(page, _box(dialog))
-    shoot(page, "trash-dialog-permanent")
 
 
 def test_one_photo_words(page: Page) -> None:
@@ -469,7 +469,6 @@ def test_photos_left_in_the_holding_area(page: Page) -> None:
     assert after.locator("img, b").count() == 0
     assert _buttons(after) == ["Close"]
     expect(toast_of(page)).to_have_text("Sent 309 photos to the Trash")
-    shoot(page, "trash-stayed")
     after.get_by_role("button", name="Close").click()
     expect(page.locator("dialog")).to_have_count(0)
     expect(page.locator("main .page-count")).to_have_text("Photos 1\N{EN DASH}3 of 3")
@@ -511,3 +510,98 @@ def test_nothing_emptied_at_all(page: Page) -> None:
     page.wait_for_timeout(300)
     expect(toast_of(page)).to_have_count(0)
     expect(put_back_button(page)).to_be_visible()
+
+
+# --- Screenshots ---------------------------------------------------------------------------
+
+
+def _three_blocked() -> list[Json]:
+    """Sketch N's: two photos last in their pile, one changed."""
+    return [
+        blocked(2044, "DSCF2044.JPG", Reasons.LAST_IN_STACK),
+        blocked(42, "IMG_0042.JPG", Reasons.CHANGED),
+        blocked(2101, "DSCF2101.JPG", Reasons.LAST_IN_STACK),
+    ]
+
+
+def _move_dialog(page: Page, world: HoldWorld, plan: Json) -> Locator:
+    """The Move dialog of `plan`, opened from the Holding area."""
+    world.planned[WEDDING] = plan
+    set_aside_card(page).get_by_role("button", name="Move them to the Holding area").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def _close(page: Page) -> None:
+    page.locator("dialog[open]").get_by_role("button", name=re.compile("Cancel|Close")).click()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def test_screenshots_of_the_removal_dialogs(page: Page) -> None:
+    """With CULLER_SHOTS set: sketches N, O and P, each with the keyboard focus on a control
+    reached with Tab, opened from the Holding area."""
+    world = open_holding(page, wedding_copy(set_aside=312, set_aside_bytes=4_100_000_000))
+    plan = a_plan(312, first=2001, total_bytes=4_100_000_000, blocked=_three_blocked())
+
+    dialog = _open_dialog(page)
+    expect(dialog.locator("h2")).to_have_text("Send 312 photos to the Trash?")
+    focus_by_keyboard(page, _box(dialog))
+    pictures_shown(page)
+    shoot(page, "trash-dialog")
+    _box(dialog).check()
+    _field(dialog).fill("empty")
+    expect(dialog.locator("h2")).to_have_text("Delete 312 photos permanently?")
+    focus_by_keyboard(page, _confirm(dialog))
+    pictures_shown(page)
+    shoot(page, "trash-dialog-permanent")
+    _close(page)
+    dialog = _move_dialog(page, world, plan)
+    dialog.locator("input").fill("312")
+    focus_by_keyboard(page, dialog.locator("input"))
+    page.keyboard.press("End")  # Tab selects what is typed; the shot shows it as typed
+    pictures_shown(page)
+    shoot(page, "move-dialog")
+    _close(page)
+
+    stuck = [
+        *[blocked(n, f"A{n:05d}.JPG", Reasons.LAST_IN_STACK) for n in range(20_001, 20_201)],
+        *[blocked(n, f"B{n:05d}.JPG", Reasons.CHANGED) for n in range(30_001, 30_151)],
+        *[blocked(n, None, Reasons.MISSING) for n in range(40_001, 40_051)],
+        *[blocked(n, f"C{n:05d}.JPG", Reasons.NO_ACCESS) for n in range(50_001, 50_004)],
+    ]
+    dialog = _move_dialog(page, world, a_plan(12_600, files_each=1, blocked=stuck))
+    focus_by_keyboard(page, dialog.locator("input"))
+    pictures_shown(page)
+    shoot(page, "move-dialog-blocked")
+    _close(page)
+
+    dialog = _move_dialog(page, world, a_plan(0, blocked=_three_blocked()))
+    expect(dialog.locator("h2")).to_have_text("Culler can't move these photos")
+    focus_by_keyboard(page, dialog.get_by_role("button", name="Close"))
+    pictures_shown(page)
+    shoot(page, "move-dialog-nothing")
+    _close(page)
+
+    dialog = _move_dialog(page, world, plan)
+    world.expired.add(list(world.plans)[-1])
+    dialog.locator("input").fill("312")
+    dialog.locator(".dialog-actions .btn-set-aside").click()
+    expect(dialog.locator(".dialog-message")).to_have_text(EXPIRED)
+    focus_by_keyboard(page, dialog.locator(".dialog-actions .btn-set-aside"))
+    pictures_shown(page)
+    shoot(page, "move-failed")
+    _close(page)
+
+    world.skip = {2001: Reasons.CHANGED, 2002: Reasons.MISSING, 2003: Reasons.CHANGED}
+    dialog = _move_dialog(page, world, a_plan(312, first=2001, total_bytes=4_100_000_000))
+    dialog.locator("input").fill("312")
+    dialog.locator(".dialog-actions .btn-set-aside").click()
+    after = page.locator("dialog[open]")
+    expect(after.locator("h2")).to_have_text("Moved 309 photos")
+    focus_by_keyboard(page, after.get_by_role("button", name="Close"))
+    pictures_shown(page)
+    shoot(page, "moved-some-skipped")
+    _close(page)
+
+    assert world.posted("empty") == []

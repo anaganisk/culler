@@ -357,6 +357,10 @@ class HoldWorld:
         self._now += 60
         batches.insert(0, a_batch(batch_id, self._now, photos))
         self._remember(batches[0])
+        # As the server counts them: set-aside photos still in place, no longer these.
+        row = self.library(plan["library_id"])
+        row["set_aside"] = max(0, row["set_aside"] - len(photos))
+        row["set_aside_bytes"] = max(0, row["set_aside_bytes"] - sum(p["bytes"] for p in photos))
         moved = [p["photo_id"] for p in moving]
         return {"batch_id": batch_id, "moved": moved, "skipped": skipped}
 

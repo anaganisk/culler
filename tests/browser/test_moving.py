@@ -23,7 +23,6 @@ from tests.browser.hold_world import EXPIRED, HoldWorld, a_job, a_plan, blocked
 from tests.browser.holding_helpers import (
     reasons_in,
 )
-from tests.browser.shots import shoot
 
 pytestmark = pytest.mark.browser
 
@@ -264,7 +263,6 @@ def test_a_move_that_failed_keeps_the_dialog(page: Page) -> None:
     expect(toast_of(page)).to_have_count(0)
     assert world.batches[WEDDING] == []  # nothing moved
     expect(_move(dialog)).not_to_have_attribute("aria-disabled", "true")
-    shoot(page, "move-failed")
 
 
 def test_a_plan_that_is_gone(page: Page, problems: list[str]) -> None:
@@ -358,7 +356,6 @@ def test_the_move_dialog_words(page: Page) -> None:
         "(n) => getComputedStyle(n.previousElementSibling).color"
     )  # the names are muted under their reason
     _field(dialog).fill("312")
-    shoot(page, "move-dialog")
 
 
 def test_one_photo_and_nothing_blocked(page: Page) -> None:
@@ -397,7 +394,8 @@ def test_reasons_are_grouped_and_capped(page: Page) -> None:
     assert body.evaluate("(b) => b.scrollHeight > b.clientHeight")
     box = dialog.bounding_box()
     assert box is not None and box["y"] >= 0 and box["y"] + box["height"] <= 480
-    expect(dialog.get_by_label("Type 13,000 to move them")).to_have_count(1)
+    # Question 7: the number to type has no separators; one typed with them still counts.
+    expect(dialog.get_by_label("Type 13000 to move them")).to_have_count(1)
     for _ in range(6):
         if _field(dialog).evaluate("(f) => f === document.activeElement"):
             break
@@ -446,7 +444,6 @@ def test_skipped_photos_after_a_move(page: Page) -> None:
     ]
     assert _buttons(after) == ["Close"]
     expect(toast_of(page)).to_have_text("Moved 309 photos to the Holding area")
-    shoot(page, "move-skipped")
     after.get_by_role("button", name="Close").click()
     expect(page.locator("dialog")).to_have_count(0)
     assert len(world.batches[WEDDING][0]["photos"]) == 309

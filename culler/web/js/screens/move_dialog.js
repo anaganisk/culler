@@ -6,7 +6,7 @@ import { el } from "../dom.js";
 import { runJob } from "../job.js";
 import { announce } from "../live.js";
 import { groupReasons, reasonsList, typedCount } from "../removal.js";
-import { count, number, size } from "../text.js";
+import { count, size } from "../text.js";
 import { closeDialog, openDialog, toast } from "../ui.js";
 import { openWhatDidntHappen } from "./what_didnt_happen.js";
 
@@ -51,7 +51,8 @@ export function openMoveDialog({ library, plan, onDone }) {
     `${count(n, "photo")}, ${count(plan.file_count, "file")}, ${size(plan.total_bytes)}, ` +
     `from ${library.name}. They go to a folder named .culler-holding inside it. You can put ` +
     "them back at any time. Nothing is deleted until you say so.";
-  const label = `Type ${number(n)} to move ${n === 1 ? "it" : "them"}`;
+  // Question 7: the digits alone, as typed most easily; commas and spaces typed are ignored.
+  const label = `Type ${n} to move ${n === 1 ? "it" : "them"}`;
 
   openDialog({
     title: `Move ${count(n, "photo")} to the Holding area?`,

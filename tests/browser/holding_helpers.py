@@ -4,6 +4,7 @@ screen with a HoldWorld, and finding its cards, rows and buttons."""
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 from typing import Any, Final
 from urllib.parse import parse_qs
@@ -90,3 +91,16 @@ def reasons_in(dialog: Locator) -> list[tuple[str, str]]:
         (r.locator(".reason-why").inner_text(), r.locator(".reason-names").inner_text())
         for r in dialog.locator(".reason").all()
     ]
+
+
+PICTURES_IN_VIEW: Final = """() => [...document.querySelectorAll("main img")]
+  .filter((img) => img.getBoundingClientRect().top < innerHeight)
+  .every((img) => img.complete && img.naturalWidth > 0)"""
+
+
+def pictures_shown(page: Page) -> None:
+    """Every picture of the screen that is in the window has come (a screenshot waits)."""
+    deadline = time.monotonic() + 10
+    while not page.evaluate(PICTURES_IN_VIEW):
+        assert time.monotonic() < deadline, "the pictures never came"
+        page.wait_for_timeout(50)

@@ -911,6 +911,7 @@ def test_decided_states_link_here(page: Page) -> None:
     expect(link).to_have_attribute("href", "#/holding")
     assert _state(page)[-2:] == ["Go through them again", "Go to the Holding area"]
     _tab_to(page, link)
+    shoot(page, "bursts-decided-holding-link")
     world.libraries = [a_library(1, "2023", keep=2, set_aside=0)]
     page.reload()
     expect(_title(page)).to_have_text("Every pile is decided")

@@ -38,6 +38,7 @@ from tests.browser.holding_helpers import (
     held_photos,
     holding_drawn,
     open_holding,
+    pictures_shown,
     put_back_button,
     reasons_in,
     set_aside_card,
@@ -514,7 +515,6 @@ def test_photos_that_couldnt_go_back(page: Page) -> None:
     assert after.locator("img, b").count() == 0
     assert [b.inner_text() for b in after.locator(".dialog-actions button").all()] == ["Close"]
     expect(toast_of(page)).to_have_text("Put back 309 photos")
-    shoot(page, "put-back-stayed")
     after.get_by_role("button", name="Close").click()
     expect(page.locator("dialog")).to_have_count(0)
     expect(batch_rows(page).nth(0).locator(".batch-line")).to_have_text(
@@ -940,26 +940,64 @@ def test_the_whole_flow_by_keyboard(page: Page, scheme: Literal["light", "dark"]
 
 
 def test_screenshots_of_the_holding_area(page: Page) -> None:
-    """With CULLER_SHOTS set: the screen with three batches, with notices, busy, and empty."""
+    """With CULLER_SHOTS set: the Holding area's seven states (sketches M, Q and R), each with
+    the keyboard focus on a control reached with Tab."""
     world = open_holding(page)
-    focus_by_keyboard(page, _move(page))
-    shoot(page, "holding")
+    focus_by_keyboard(page, batch_rows(page).nth(0).get_by_role("button", name="Send to Trash"))
+    pictures_shown(page)
+    shoot(page, "holding-batches")
+
     page.locator("#tile-2").click()
-    focus_by_keyboard(page, _row_button(page, 1))
-    shoot(page, "holding-chosen")
+    focus_by_keyboard(page, _put_this_back(page))
+    pictures_shown(page)
+    shoot(page, "holding-photo-chosen")
+
     world.notices[WEDDING] = [
-        _notice("name_taken", 12, [3], "A file with the same name is there now.")
+        _notice("name_taken", 12, [3], "A file with the same name is there now."),
+        _notice("files_gone", 12, [4], "DSCF0004 is gone from the Holding area."),
     ]
-    world.job = a_job(5, "update", WEDDING)
     page.reload()
     holding_drawn(page)
     expect(card_titled(page, "Needs a look")).to_be_visible()
-    shoot(page, "holding-notices-busy")
-    world.job = None
+    # The last row's button: at 1024 px the notices below it are in view with it.
+    focus_by_keyboard(page, batch_rows(page).nth(2).get_by_role("button", name="Send to Trash"))
+    pictures_shown(page)
+    shoot(page, "holding-notices")
+
     world.notices[WEDDING] = []
-    world.batches[WEDDING] = []
+    world.job = a_job(5, "update", WEDDING)
+    page.reload()
+    holding_drawn(page)
+    expect(set_aside_card(page)).to_contain_text(BUSY)
+    focus_by_keyboard(page, _move(page))
+    pictures_shown(page)
+    shoot(page, "holding-busy")
+
+    world.job = None
     world.libraries[0].update(set_aside=0, set_aside_bytes=0)
     page.reload()
     holding_drawn(page)
     focus_by_keyboard(page, set_aside_card(page).get_by_role("link", name="Go through bursts"))
+    pictures_shown(page)
+    shoot(page, "holding-nothing-set-aside")
+
+    world.batches[WEDDING] = []
+    world.libraries[0].update(set_aside=48, set_aside_bytes=1_200_000_000, held=0)
+    page.reload()
+    holding_drawn(page)
+    expect(grid_title(page)).to_have_text(EMPTY_TITLE)
+    focus_by_keyboard(page, _move(page))
+    pictures_shown(page)
     shoot(page, "holding-empty")
+
+
+def test_screenshots_of_two_libraries(page: Page) -> None:
+    """With CULLER_SHOTS set: the Library select, with the keyboard focus on it."""
+    first = (
+        a_library(1, "2023", set_aside=3, set_aside_bytes=78_000_000),
+        [a_batch(20, OLDER, held_photos(5, 7001, size=1_000_000))],
+    )
+    open_holding(page, first, wedding_copy())
+    focus_by_keyboard(page, set_aside_card(page).get_by_label("Library", exact=True))
+    pictures_shown(page)
+    shoot(page, "holding-two-libraries")
