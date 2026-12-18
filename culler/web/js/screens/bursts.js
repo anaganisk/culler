@@ -27,6 +27,7 @@ export function openBursts({ render }) {
   let all = []; // every library
   let libs = []; // the sorted ones: only their piles are final (U12)
   let seen = null; // what of the libraries decides which piles there are
+  let counted = null; // what of them the cards show: a running job's polls change neither
   let place = null; // {library, after}: the pile on screen is the first after `after`
   const history = []; // {library, after, id} of the piles shown before, in this visit
   let pile = null; // on screen: {pile, place, total}, `place` counted over every library
@@ -40,6 +41,7 @@ export function openBursts({ render }) {
   let moving = false; // Back or Next pile is under way
   let closed = false;
   let big = null; // {id, img}: the big picture, kept while the same photo is on show
+  let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
   const details = new Map(); // photo id -> GET /api/photos/{id}
   const previews = new Map(); // photo id -> {state: "loading" | "shown" | "failed", tries, message}
   const timers = new Set();
@@ -52,8 +54,13 @@ export function openBursts({ render }) {
     all = libraries ?? [];
     libs = all.filter((library) => library.sorted);
     const now = JSON.stringify(all.map(({ id, sorted, last_scan }) => [id, sorted, last_scan]));
+    const counts = JSON.stringify(
+      libs.map((one) => [one.keep, one.set_aside, one.set_aside_bytes, one.piles, one.left]),
+    );
+    const newCounts = counts !== counted;
+    counted = counts;
     if (now === seen) {
-      if (state) draw(); // new counts
+      if (state && newCounts) draw();
       return;
     }
     const before = seen;
@@ -300,7 +307,11 @@ export function openBursts({ render }) {
     if (state === "problem") {
       render(problem({ message: failure.message, onRetry: () => load(place) }));
     } else if (state === "pile") {
+      // Taken off the page and put back, a list forgets how far it was scrolled.
+      const kept = shotsKept?.card.querySelector(".pile-shots");
+      const top = kept?.scrollTop ?? 0;
       render(pileCards());
+      if (kept?.isConnected && top) kept.scrollTop = top;
     } else if (state) {
       render([stateCard()]);
     }
@@ -323,7 +334,7 @@ export function openBursts({ render }) {
         onBack: history.length > 0 && back,
         onNext: next && nextPile,
       }),
-      cards.shotsCard({ pile: current, shown, onChoose: choose }),
+      shotsCard(current),
       cards.decideCard(),
       progressCard({
         piles: sum("piles"),
@@ -339,6 +350,22 @@ export function openBursts({ render }) {
       cards.aboutCard(details.get(shown) ?? photo),
       cards.upNextCard(next?.pile),
     ];
+  }
+
+  /**
+   * The same card while the pile and its marks and notes are the same, so the shots stay where
+   * they were scrolled to and keep the pointer: only which one is on show changes.
+   */
+  function shotsCard(current) {
+    const look = current.photos.map(({ id, mark, note, has_thumb }) => [id, mark, note, has_thumb]);
+    const key = JSON.stringify([current.id, look]);
+    if (shotsKept?.key !== key) {
+      shotsKept = { key, card: cards.shotsCard({ pile: current, shown, onChoose: choose }) };
+    }
+    for (const button of shotsKept.card.querySelectorAll(".pile-shot")) {
+      button.setAttribute("aria-pressed", String(button.id === `shot-${shown}`));
+    }
+    return shotsKept.card;
   }
 
   function stateCard() {

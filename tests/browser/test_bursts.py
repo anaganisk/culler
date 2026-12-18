@@ -556,12 +556,27 @@ def test_the_mark_pill(page: Page) -> None:
     _shot(page, "2043").click()
     aside = page.locator("main .pile-photo .pill-mark")
     expect(aside).to_have_text("Set aside")
-    assert _css_of(aside, "background-color") == _token(page, "set-aside-fill")
-    assert _css_of(aside, "color") == _token(page, "ink")
-    assert _css_of(_big(page), "opacity") == "1"
-    assert _css_of(page.locator("main .pile-photo .photo-frame"), "opacity") == "1"
+    expect(aside).to_have_css("background-color", _token(page, "set-aside-fill"))
+    expect(aside).to_have_css("color", _token(page, "ink"))
+    expect(_big(page)).to_have_css("opacity", "1")
+    expect(page.locator("main .pile-photo .photo-frame")).to_have_css("opacity", "1")
     expect(_big(page)).to_have_attribute("alt", "DSCF2043, set aside")
     shoot(page, "bursts-set-aside")
+    # In the dark the ink is light: the words stay dark on the orange, and easy to read.
+    for theme in ("dark", "system dark"):
+        if theme == "dark":
+            page.evaluate("document.documentElement.dataset.theme = 'dark'")
+        else:
+            page.evaluate("delete document.documentElement.dataset.theme")
+            page.emulate_media(color_scheme="dark")
+        expect(aside).to_have_css("color", _token(page, "bg"))
+        front = _luminance(_channels(_token(page, "bg")))
+        back = _luminance(_channels(_token(page, "set-aside-fill")))
+        assert (max(front, back) + 0.05) / (min(front, back) + 0.05) >= 4.5, theme
+
+
+def _channels(css: str) -> list[float]:
+    return [float(n) for n in re.findall(r"[\d.]+", css)[:3]]
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
@@ -782,6 +797,48 @@ def test_a_pile_without_any_pictures(page: Page, problems: list[str]) -> None:
     _only_failed_requests(problems)
 
 
+def _forty(page: Page) -> PileWorld:
+    many = _pile(
+        1,
+        "burst",
+        *[_photo(900 + n, f"DSCF{900 + n}.JPG", f"{DAY} 07:00:{n:02}") for n in range(40)],
+    )
+    world = PileWorld(page, (_library(1, "2023"), [many]))
+    world.open()
+    return world
+
+
+def test_choosing_a_shot_low_down_keeps_the_list_where_it_is(page: Page) -> None:
+    _forty(page)
+    shots = page.locator("main .pile-shots")
+    low = page.locator("#shot-930")
+    low.evaluate("(shot) => shot.scrollIntoView({ block: 'center' })")
+    top = shots.evaluate("(list) => list.scrollTop")
+    assert top > 100
+    low.click()
+    expect(low).to_have_attribute("aria-pressed", "true")
+    expect(_reason(page)).to_contain_text("DSCF930")
+    assert shots.evaluate("(list) => list.scrollTop") == top
+    expect(low).to_be_in_viewport()
+    page.keyboard.press("Shift+Tab")
+    top = shots.evaluate("(list) => list.scrollTop")  # the browser shows what has the focus
+    page.keyboard.press("Enter")
+    expect(page.locator("#shot-929")).to_have_attribute("aria-pressed", "true")
+    assert shots.evaluate("(list) => list.scrollTop") == top
+
+
+def test_a_running_job_doesnt_draw_the_pile_again(page: Page) -> None:
+    """Polled twice a second, the same libraries change nothing on screen."""
+    world = _forty(page)
+    page.evaluate("window.shots = document.querySelector('main .pile-shots')")
+    world.job = _job(library_id=7, done=1, total=4)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("window.shots === document.querySelector('main .pile-shots')")
+    world.libraries[0] = {**world.libraries[0], "keep": 7}  # new counts are drawn
+    expect(_card(page, "So far").locator("dd").first).to_have_text("7")
+
+
 @pytest.mark.parametrize("width", [1440, 1024, 800])
 def test_a_pile_of_40_shots(page: Page, width: int) -> None:
     """Review Focus 5: the shots card scrolls in itself, nothing scrolls sideways."""
@@ -821,6 +878,7 @@ def test_names_with_html_in_them(page: Page) -> None:
     expect(_shots(page).locator("img").first).to_have_attribute("alt", f"{HTML}, our pick")
     expect(_big(page)).to_have_attribute("alt", f"{HTML}, our pick")
     _press(page, "Next pile")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
     _press(page, "Back")
     expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
     expect(page.locator("main img:not([src^='/api/photos/'])")).to_have_count(0)
