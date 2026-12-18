@@ -17,8 +17,8 @@ import { openFolderPicker } from "./screens/folder_picker.js";
 import { openHolding } from "./screens/holding.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
 import { problem } from "./screens/problem.js";
-import { soon } from "./screens/soon.js";
-import { renderShell, SCREENS, setActive, setHints, setScreen } from "./shell.js";
+import { openSoft } from "./screens/soft.js";
+import { renderShell, setActive, setHints, setScreen } from "./shell.js";
 import { count, number } from "./text.js";
 
 let screen = "home"; // the name in the address
@@ -30,7 +30,7 @@ let shown = null; // what is on screen, so that the same isn't drawn again
 let turn = 0; // counts loads: only the last one counts
 let loading = 0; // loads under way
 let later = 0; // timer: another load, while the running job's library isn't known yet
-let opened = null; // the Bursts, Copies, Holding area or Every photo screen, while it is open
+let opened = null; // the screen of OWN that is open (Bursts, Soft, …), while it is open
 
 const AGAIN = 500; // ms, as often as the job is asked for
 /** The screens that draw themselves, with their keys and what is left on their pill. */
@@ -53,6 +53,15 @@ const OWN = {
       ["A", "keep this copy", "this copy"],
     ],
     left: "copies_left",
+  },
+  soft: {
+    open: openSoft,
+    keys: [
+      ["P", "keep anyway", "keep"],
+      ["X", "set aside"],
+      ["S", "sharp areas", "sharp"],
+    ],
+    left: "soft_left",
   },
   holding: {
     open: openHolding,
@@ -141,8 +150,6 @@ function draw() {
     show(["first run"], () => firstRun({ onChoose: choose }));
   } else if (OWN[screen]) {
     showOwn(screen);
-  } else if (screen !== "home") {
-    show(["soon", screen], () => soon(SCREENS.get(screen)));
   } else if (updating) {
     const cards = analysing({ job, name: nameOf(job.library_id) ?? "your photos" });
     show(["analysing"], () => cards);
@@ -164,9 +171,9 @@ function show(what, cards) {
   setScreen(...cards());
 }
 
-/** Bursts, Copies, the Holding area and Every photo draw themselves, as their piles, sets and
- * pages come. What is left is on the pill of Bursts and Copies; the others put their count
- * there themselves. */
+/** Bursts, Copies, Soft, the Holding area and Every photo draw themselves, as their piles,
+ * sets, photos and pages come. What is left is on the pill of Bursts, Copies and Soft; the
+ * others put their count there themselves. */
 function showOwn(name) {
   const own = OWN[name];
   if (own.left) {

@@ -942,21 +942,6 @@ def test_without_a_library_it_is_always_first_run(page: Page, screen: str) -> No
     expect(page.get_by_role("heading", level=1)).to_have_text("Start with a folder of photos")
 
 
-def test_other_screens_are_coming_soon(page: Page) -> None:
-    """Also while an update runs, which Home shows."""
-    World(page, _library(), job=_job(done=1, total=4)).open("soft")
-    heading = page.get_by_role("heading", level=1)
-    expect(heading).to_have_text("Soft")
-    expect(page.locator("main")).to_contain_text("Coming soon")
-    shoot(page, "soon")
-    page.get_by_role("link", name="Home").click()
-    expect(heading).to_have_text("Looking through Wedding copy")
-    page.get_by_role("link", name="Keepers").click()
-    expect(heading).to_have_text("Keepers")
-    page.go_back()
-    expect(heading).to_have_text("Looking through Wedding copy")
-
-
 def test_a_library_from_another_tab(page: Page) -> None:
     world = World(page)
     world.open()

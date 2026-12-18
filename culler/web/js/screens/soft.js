@@ -1,0 +1,281 @@
+// The Soft screen: one soft photo at a time. The soft photos of every sorted library are one
+// list, the libraries in the order they were added, their photos in id order (S5). Each
+// request asks for the photo on screen and the one after it, no more.
+
+import { ApiError } from "../api.js";
+import { el } from "../dom.js";
+import { progressCard } from "../hill.js";
+import { onKeys } from "../keys.js";
+import { announce } from "../live.js";
+import { openMotion } from "../motion.js";
+import { openPreviews } from "../previews.js";
+import { openSharpView } from "../sharp_view.js";
+import { number } from "../text.js";
+import { openWalk } from "../walk.js";
+import * as cards from "./pile_cards.js";
+import { problem } from "./problem.js";
+import * as softCards from "./soft_cards.js";
+
+const NO_SHARP_AREAS = "Culler has no sharp areas for this photo.";
+const LABELS = { primary: null, keep: "Keep anyway", setAside: "Set aside" };
+
+/**
+ * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
+ * job})` gives it the libraries as libraries.js has them: the photo on screen is loaded again
+ * only when a library was added, sorted or looked through since. `close()` stops its keys and
+ * timers; nothing is drawn after it. `showKeys(on)`: whether the shortcut keys have something
+ * to do, only with a photo on screen.
+ */
+export function openSoft({ render, showKeys = () => {} }) {
+  let all = []; // every library
+  let libs = []; // the sorted ones: only their piles are final, so only theirs are asked (U12)
+  let seen = null; // what of the libraries decides which soft photos there are
+  let counted = null; // what of them the cards show: a running job's polls change neither
+  let place = null; // {library, after}: the photo on screen is the first after `after`
+  let current = null; // on screen: {photo, place, total, library}, `place` over every library
+  let next = null; // {photo, library, after}, or null if there is no other one
+  let state = null; // "photo", "not known", "none", "done" or "problem"; null until loaded
+  let failure = null; // the ApiError of "problem"
+  let turn = 0; // counts loads: only the last one counts
+  let moving = false; // Back or Next photo is under way
+  let slid = null; // performance.now() when the photo on screen began to slide in
+  let closed = false;
+  const shownId = () => current?.photo.id ?? null;
+  // The sharp areas (B9), on at the start (question 5), and the details of the photo on show.
+  const sharp = openSharpView({
+    isShown: (id) => shownId() === id,
+    redraw: () => draw(),
+    on: true,
+  });
+  const moves = openMotion(); // the next one slides in
+  // The big picture (B6). A file that can't be read says why, if it is on show.
+  const previews = openPreviews({ onMessage: (id) => shownId() === id && draw() });
+  // Back goes to the photos shown before, in this visit.
+  const walk = openWalk({ list: "soft", libraries: () => libs });
+  const stopKeys = onKeys({ s: toggleSharp });
+  const thisYear = new Date().getFullYear();
+
+  render([el("h1", { class: "visually-hidden" }, "Soft")]);
+
+  function update({ libraries }) {
+    all = libraries ?? [];
+    libs = all.filter((library) => library.sorted);
+    const now = JSON.stringify(all.map(({ id, sorted, last_scan }) => [id, sorted, last_scan]));
+    const counts = JSON.stringify(
+      libs.map((one) => [one.keep, one.set_aside, one.soft, one.soft_left, one.name]),
+    );
+    const newCounts = counts !== counted;
+    counted = counts;
+    if (now === seen) {
+      if (state && newCounts) draw();
+      return;
+    }
+    const before = seen;
+    seen = now;
+    sharp.newScan(); // the details there are stay shown until new ones come
+    previews.clear(); // a file that couldn't be read may have been put right
+    load(before === null ? null : place); // a library looked through again: the same place
+  }
+
+  function close() {
+    closed = true;
+    stopKeys();
+    sharp.close();
+    previews.close();
+  }
+
+  // --- Loading soft photos: walk.js finds them --------------------------------------------
+
+  const sum = (name) => libs.reduce((total, library) => total + library[name], 0);
+  const nameOf = (id) => all.find((library) => library.id === id)?.name ?? "";
+
+  /**
+   * Shows the photo at `target`, or the first one after it. `exact`: that very one (Back).
+   * `from`: the photo to go Back to once another one is on screen. `slide`: it slides in.
+   */
+  async function load(target, { exact = false, from = null, slide = false } = {}) {
+    turn += 1;
+    const mine = turn;
+    let found;
+    try {
+      found = await walk.find(target, exact);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      if (mine !== turn || closed) return;
+      state = "problem";
+      failure = error;
+      draw();
+      return;
+    }
+    if (mine !== turn || closed) return;
+    const before = current;
+    if (!found) {
+      current = null;
+      next = null;
+      state = emptyState();
+      draw();
+      return;
+    }
+    place = found.place;
+    const { one, place: at, total } = found.item;
+    current = { photo: one, place: at, total, library: found.place.library };
+    next = found.next && { ...found.next, photo: found.next.one };
+    walk.show(found, from); // Back goes to `from` only once the one it leads from is left
+    state = "photo";
+    const same = before?.photo.id === one.id;
+    if (slide && !same) slid = performance.now();
+    draw();
+    if (before && !same) {
+      announce(`${number(at)} of ${number(total)}. ${softCards.titleOf(one)}.`);
+    }
+    lookCloser(one.id);
+    if (next) previews.load(next.photo.id); // so that it is there at once
+  }
+
+  function emptyState() {
+    if (!libs.length) return "not known";
+    if (sum("soft") > 0) return "done";
+    return libs.length === all.length ? "none" : "not known";
+  }
+
+  // --- Moving ----------------------------------------------------------------------------
+
+  async function move(target, how) {
+    if (moving) return;
+    moving = true;
+    try {
+      await load(target, how);
+    } finally {
+      moving = false;
+    }
+  }
+
+  function nextPhoto() {
+    if (moving || !next) return;
+    const { from, to } = walk.next();
+    move(to, { from });
+  }
+
+  function back() {
+    if (moving || !walk.history.length) return;
+    move(walk.back(), { exact: true });
+  }
+
+  function goThroughAgain() {
+    walk.review(true);
+    return load(null);
+  }
+
+  /** B9: on or off while the screen is open. S does this. */
+  function toggleSharp() {
+    if (closed || state !== "photo" || sharp.noSharpAreas(shownId())) return;
+    sharp.toggle();
+    draw();
+  }
+
+  // --- The photo on show -----------------------------------------------------------------
+
+  function lookCloser(id) {
+    sharp.load(id);
+    previews.load(id);
+  }
+
+  // --- Drawing ---------------------------------------------------------------------------
+
+  function draw() {
+    if (closed) return;
+    moves.fresh(); // less motion may have been asked for since
+    showKeys(state === "photo"); // with no photo on screen the keys have nothing to do
+    if (state === "problem") {
+      render(problem({ message: failure.message, onRetry: () => load(place) }));
+    } else if (state === "photo") {
+      render(photoCards());
+    } else if (state) {
+      render([stateCard()]);
+    }
+  }
+
+  function photoCards() {
+    const { photo, place: at, total } = current;
+    const id = photo.id;
+    const none = sharp.noSharpAreas(id);
+    const picture = previews.bigPicture(photo, softCards.altText(photo));
+    const overlay = sharp.overlay(id, picture);
+    const photoCard = cards.photoCard({
+      photo,
+      pick: null, // a soft photo is never our pick
+      picture,
+      overlay,
+      message: previews.message(id),
+      more: none && NO_SHARP_AREAS,
+      tools: [cards.sharpButton({ on: sharp.isOn() && !none, off: none, onToggle: toggleSharp })],
+    });
+    const photoOnly = [
+      photoCard,
+      softCards.titleCard({
+        photo,
+        place: at,
+        total,
+        thisYear,
+        onBack: walk.history.length > 0 && back,
+        onNext: next && nextPhoto,
+      }),
+      softCards.whyCard(photo, { boxes: Boolean(overlay) }),
+      softCards.upNextCard(next?.photo, nameOf(next?.library)),
+    ];
+    for (const card of photoOnly) moves.inMotion(card, "slide-in", slid, "--t-next");
+    const [, title, why, upNext] = photoOnly;
+    return [
+      photoCard,
+      title,
+      why,
+      cards.decideCard({ labels: LABELS }),
+      progressCard({
+        piles: sum("soft"),
+        left: sum("soft_left"),
+        known: libs.length === all.length ? "final" : "so far",
+        span: 7,
+        unit: "soft photo",
+      }),
+      upNext,
+    ];
+  }
+
+  /** Sketch V. Its own words, not the hill's: the hill's empty state speaks of piles. */
+  function stateCard() {
+    const home = el("a", { class: "btn", href: "#/home" }, "Go to Home");
+    if (state === "not known") {
+      return cards.stateCard({
+        title: "Not known yet",
+        text: "Not known yet. Culler hasn't finished looking.",
+        action: home,
+      });
+    }
+    if (state === "none") {
+      return cards.stateCard({
+        title: "No soft photos",
+        text: "Culler found no photos that look soft.",
+        action: home,
+      });
+    }
+    const decided = `Kept ${number(sum("keep"))}, set aside ${number(sum("set_aside"))}.`;
+    const again = el(
+      "button",
+      { class: "btn", id: "again", type: "button", onclick: () => goThroughAgain() },
+      "Go through them again",
+    );
+    // Sketch S: photos set aside wait to be moved there.
+    const held = libs.some((library) => library.set_aside > 0) && holdingLink();
+    return cards.stateCard({
+      title: "Every soft photo is decided",
+      text: `${decided} ${cards.REASSURE}`,
+      action: held ? el("div", { class: "state-actions" }, again, held) : again,
+    });
+  }
+
+  function holdingLink() {
+    return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
+  }
+
+  return { update, close };
+}

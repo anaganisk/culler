@@ -1,0 +1,641 @@
+"""The Soft screen: one soft photo at a time, with answers made up by the test (SoftWorld). A
+real library is in test_soft_real.py."""
+
+from __future__ import annotations
+
+import copy
+import re
+from datetime import datetime
+from typing import Any, Final
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from playwright.sync_api import Locator, Page, Route, expect
+
+from tests.browser.helpers import (
+    a_library,
+    card_titled,
+    listen,
+    picture,
+    round_trip,
+    texts_of,
+    until,
+)
+from tests.browser.shots import shoot
+from tests.browser.test_shell import STICKS_OUT
+
+pytestmark = pytest.mark.browser
+
+Json = dict[str, Any]
+HINTS: Final = "Shortcuts: P keep anyway, X set aside, S sharp areas"
+SHORT_HINTS: Final = "P keep · X set aside · S sharp"
+LINE: Final = "Have a look, then keep it anyway or set it aside."
+BURST: Final = "Soft next to the rest of its burst"
+LOOKALIKES: Final = "Soft next to its lookalikes"
+ALONE: Final = "Soft all over"
+MISS: Final = "is blurry, probably a miss."
+LITTLE: Final = "has little sharp detail anywhere."
+WHY_ALONE: Final = (
+    "Culler found little sharp detail anywhere in it. A clear sky, fog, a dark scene or a blur "
+    "you meant can look like this too."
+)
+BOXES_SAY: Final = "The boxes show its sharpest parts."
+NO_AREAS: Final = "Culler has no sharp areas for this photo."
+SHARP: Final = "Show sharp areas"
+REASSURE: Final = "Nothing is deleted until you say so."
+DAY: Final = "2024-06-01"
+HTML: Final = "<img src=x onerror=\"console.error('run')\">"
+INVALID: Final = {"error": {"code": "invalid", "message": "Culler didn't understand that."}}
+NOT_FOUND: Final = {"error": {"code": "not_found", "message": "Culler can't find that."}}
+BOOLS: Final = {"true": True, "1": True, "yes": True, "on": True,
+                "false": False, "0": False, "no": False, "off": False}  # fmt: skip
+SOFT_ONLY: Final = ("why", "line", "pile_kind", "sharpest")
+
+
+# --- Made-up answers ---------------------------------------------------------------------
+
+
+def _photo(photo_id: int, name: str, taken: str | None = None, **changes: object) -> Json:
+    """A photo as the server has it (photo_json)."""
+    return {
+        "id": photo_id,
+        "name": name,
+        "folder": "2024/Wedding",
+        "mark": "none",
+        "taken_at": taken,
+        "camera": "Fujifilm X-T5",
+        "width": 6240,
+        "height": 4160,
+        "has_raw": True,
+        "has_thumb": True,
+        "pile_id": None,
+        "copy_set_id": None,
+        "error": None,
+        **changes,
+    }
+
+
+def _soft(
+    photo_id: int,
+    name: str,
+    taken: str | None = f"{DAY} 07:42:14",
+    *,
+    kind: str | None = "burst",
+    sharpest: Json | None = None,
+    **changes: object,
+) -> Json:
+    """A soft photo, without `place` and `left` (the world adds them). `kind` None: alone."""
+    if kind is not None and sharpest is None:
+        sharpest = _photo(photo_id + 1, f"DSCF{photo_id + 1}.JPG", taken, pile_id=7)
+    return {
+        **_photo(photo_id, name, taken, pile_id=7 if kind else None, **changes),
+        "why": "pile" if kind else "alone",
+        "line": MISS if kind else LITTLE,
+        "pile_kind": kind,
+        "sharpest": sharpest,
+    }
+
+
+def _plain(photo_id: int, *, decided: bool = False) -> Json:
+    return _soft(photo_id, f"IMG_{photo_id}.JPG", kind=None, mark="keep" if decided else "none")
+
+
+def _reference_world() -> list[tuple[Json, list[Json]]]:
+    """Two libraries, 310 soft photos. The 11 of the first are decided, so the first one left is
+    the second's first: 12 of 310, with 58 left (the second's first 58)."""
+    first = a_library(1, "2023", keep=600, set_aside=300)
+    second = a_library(2, "Wedding copy", keep=494, set_aside=303)
+    old = [_plain(1000 + n, decided=True) for n in range(1, 12)]
+    sharpest = _photo(2042, "DSCF2042.JPG", f"{DAY} 07:42:13", pile_id=7)
+    lookalike = _photo(3001, "DSCF3001.JPG", f"{DAY} 18:20:00", pile_id=8, folder="2024/Trip")
+    wedding = [
+        _soft(2041, "DSCF2041.JPG", sharpest=sharpest),
+        _soft(3002, "DSCF3002.JPG", f"{DAY} 18:20:05", kind="lookalikes", sharpest=lookalike,
+              folder="2024/Trip"),
+        _soft(4100, "DSCF4100.JPG", f"{DAY} 21:00:00", kind=None),
+        *[_plain(5000 + n) for n in range(55)],
+        *[_plain(6000 + n, decided=True) for n in range(241)],
+    ]  # fmt: skip
+    return [(first, old), (second, wedding)]
+
+
+class SoftWorld:
+    """What the server says about libraries, soft photos and photos, until the test changes
+    it. Refuses as the server does (S2)."""
+
+    def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
+        self.page = page
+        self.libraries = [row for row, _ in libraries]
+        self.soft = {row["id"]: soft for row, soft in libraries}
+        self.asked: list[str] = []  # the soft photos asked for, as "{library}?{query}"
+        self.tiles: dict[int, list[float] | None] = {}  # sharp_tiles, else made up from the id
+        self.job: Json | None = None
+        self.sent: list[tuple[str, Json]] = []  # POSTs: (path, body)
+        page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
+        page.route("**/api/libraries", self._libraries)
+        page.route(re.compile(r"/api/libraries/\d+/soft(\?|$)"), self._soft)
+        page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
+        page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._copies)
+        page.route(re.compile(r"/api/photos/\d+$"), self._photo)
+        page.route(re.compile(r"/api/photos/\d+/(thumb|preview)$"), self._picture)
+        page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
+        page.route("**/api/photos/mark", self._mark)
+
+    def open(self, screen: str = "soft") -> None:
+        self.page.goto(f"/#/{screen}")
+        shown = "main h1" if screen == "home" else "main h1:not(.visually-hidden)"
+        expect(self.page.locator(shown)).to_have_count(1)
+
+    def _libraries(self, route: Route) -> None:
+        route.fulfill(json={"libraries": self.libraries})
+
+    def _soft(self, route: Route) -> None:
+        url = urlparse(route.request.url)
+        library_id = int(url.path.split("/")[3])
+        self.asked.append(f"{library_id}?{url.query}")
+        asked = {name: values[0] for name, values in parse_qs(url.query).items()}
+        try:
+            after = int(asked.get("after", "1"))
+            limit = int(asked.get("limit", "20"))
+            left_only = BOOLS[asked.get("left_only", "false").lower()]
+        except (KeyError, ValueError):
+            route.fulfill(status=422, json=INVALID)
+            return
+        if after < 1 or not 1 <= limit <= 100:  # as the server: an id is 1 or more
+            route.fulfill(status=422, json=INVALID)
+            return
+        if library_id not in self.soft:
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        after = after if "after" in asked else 0
+        rows = [
+            {**one, "place": n + 1, "left": one["mark"] == "none"}
+            for n, one in enumerate(self.soft[library_id])
+        ]
+        chosen = [r for r in rows if r["id"] > after and (r["left"] or not left_only)]
+        page = chosen[:limit]
+        route.fulfill(
+            json={
+                "soft": copy.deepcopy(page),
+                "next": page[-1]["id"] if len(chosen) > limit else None,
+                "total": len(rows),
+                "left": sum(r["left"] for r in rows),
+            }
+        )
+
+    def _piles(self, route: Route) -> None:
+        route.fulfill(json={"piles": [], "next": None, "total": 0, "left": 0})
+
+    def _copies(self, route: Route) -> None:
+        route.fulfill(json={"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0})
+
+    def _find(self, photo_id: int) -> Json | None:
+        found = (one for soft in self.soft.values() for one in soft)
+        return next((one for one in found if one["id"] == photo_id), None)
+
+    def _photo(self, route: Route) -> None:
+        photo_id = int(route.request.url.rsplit("/", 1)[1])
+        one = self._find(photo_id)
+        if one is None:
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        stem = one["name"].rsplit(".", 1)[0]
+        tiles = self.tiles.get(photo_id, [float((photo_id * 7 + n * 13) % 50) for n in range(24)])
+        photo = {key: value for key, value in one.items() if key not in SOFT_ONLY}
+        files = [{"rel_path": f"{stem}.JPG", "role": "jpeg", "size": 7_600_000}]
+        route.fulfill(json={**photo, "files": files, "noise": None, "sharp_tiles": tiles})
+
+    def _picture(self, route: Route) -> None:
+        photo_id = int(route.request.url.split("/")[-2])
+        long = 600 if route.request.url.endswith("/preview") else 300
+        route.fulfill(body=picture(photo_id, long, long * 2 // 3), content_type="image/jpeg")
+
+    def _mark(self, route: Route) -> None:
+        body: Json = route.request.post_data_json or {}
+        self.sent.append(("/api/photos/mark", body))
+        if any(self._find(photo_id) is None for photo_id in body["photo_ids"]):
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        for photo_id in body["photo_ids"]:
+            one = self._find(photo_id)
+            assert one is not None
+            one["mark"] = body["mark"]
+        route.fulfill(json={"changed": len(body["photo_ids"])})
+
+
+def _of_libraries(asked: str) -> bool:
+    """libraries.js asks each sorted library for one, for its counts (S6); the screen never."""
+    return asked.partition("?")[2] == "limit=1"
+
+
+def _world(page: Page) -> SoftWorld:
+    return SoftWorld(page, *_reference_world())
+
+
+def _title(page: Page) -> Locator:
+    return page.locator("main h1")
+
+
+def _meta(page: Page) -> Locator:
+    return page.locator("main .pile-meta span")
+
+
+def _big(page: Page) -> Locator:
+    return page.locator("main .pile-photo .photo-frame img")
+
+
+def _reason(page: Page) -> Locator:
+    return page.locator("main .pile-photo .reason")
+
+
+def _press(page: Page, name: str) -> None:
+    page.get_by_role("button", name=name, exact=True).press("Enter")
+
+
+def _sharp(page: Page) -> Locator:
+    return page.get_by_role("button", name=SHARP, exact=True)
+
+
+def _cells(page: Page) -> Locator:
+    return page.locator("main .pile-photo .photo-frame .sharp-areas .sharp-cell")
+
+
+def _hints_seen(page: Page) -> str:
+    return page.locator(".hints").inner_text()
+
+
+def _bar_is_one_row(page: Page) -> bool:
+    """The logo, the nav, the hints and the theme button share one line."""
+    return bool(
+        page.evaluate("""() => {
+          const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+            .map((s) => document.querySelector(s)).filter(Boolean);
+          const mids = parts.map((n) => { const b = n.getBoundingClientRect();
+                                          return b.top + b.height / 2; });
+          return Math.max(...mids) - Math.min(...mids) < 4;
+        }""")
+    )
+
+
+# --- Layout ------------------------------------------------------------------------------
+
+BOXES: Final = """() => [...document.querySelectorAll("main > section")].map((card) => {
+  const { left, top, right, bottom } = card.getBoundingClientRect();
+  const name = card.querySelector("h1, h2").textContent;
+  return [name, ...[left, top, right, bottom].map(Math.round)];
+})"""
+NAMES: Final = [
+    "The photo on show",
+    BURST,
+    "Why it looks soft",
+    "Decide",
+    "Over the hill",
+    "Up next",
+]
+
+
+def _boxes(page: Page) -> dict[str, tuple[int, int, int, int]]:
+    boxes = {
+        name: (left, top, right, bottom) for name, left, top, right, bottom in page.evaluate(BOXES)
+    }
+    assert list(boxes) == NAMES
+    return boxes
+
+
+def _nothing_sticks_out(page: Page) -> None:
+    """Once the boxes have followed the picture: for a moment after the window changes size,
+    they are as wide as before (inside the frame, which clips them)."""
+    until(page, lambda: page.evaluate(STICKS_OUT) == [])
+
+
+def _near(a: float, b: float) -> bool:
+    return abs(a - b) <= 1
+
+
+def test_the_soft_layout(page: Page) -> None:
+    """S11, sketch T: Bursts' grid, Copies' bottom row."""
+    _world(page).open()
+    photo, title, why, decide, progress, up_next = _boxes(page).values()
+    assert photo[0] == 22 and _near(photo[1], title[1])
+    for card in (title, why, decide):
+        assert _near(card[0], photo[2] + 14) and card[2] == 1418
+    assert title[3] < why[1] < why[3] < decide[1] and _near(photo[3], decide[3])
+    assert {progress[1], up_next[1]} == {photo[3] + 14}
+    column = (1396 - 11 * 14) / 12
+    widths = [progress[2] - progress[0], up_next[2] - up_next[0]]
+    assert widths == pytest.approx([7 * column + 6 * 14, 5 * column + 4 * 14], abs=1)
+    assert progress[0] == 22 and up_next[2] == 1418
+    assert page.evaluate("document.documentElement.scrollHeight > innerHeight") is False
+    assert max(progress[3], up_next[3]) <= 900 - 20
+    _nothing_sticks_out(page)
+    assert _hints_seen(page) == HINTS
+    assert _bar_is_one_row(page)
+
+    page.set_viewport_size({"width": 1024, "height": 768})
+    assert _hints_seen(page) == SHORT_HINTS
+    assert _bar_is_one_row(page)
+    photo, title, why, decide, progress, up_next = _boxes(page).values()
+    assert (photo[0], photo[2]) == (22, 1002)
+    assert _near(title[1], why[1]) and _near(why[1], decide[1]) and title[1] > photo[3]
+    assert title[0] == 22 and decide[2] == 1002 and _near(title[2] + 14, why[0])
+    assert _near(progress[1], up_next[1]) and progress[1] > decide[3]
+    assert (progress[0], up_next[2]) == (22, 1002) and _near(progress[2] + 14, up_next[0])
+    _nothing_sticks_out(page)
+
+    page.set_viewport_size({"width": 800, "height": 700})
+    boxes = _boxes(page)
+    assert {(box[0], box[2]) for box in boxes.values()} == {(22, 778)}
+    order = [boxes[name][1] for name in NAMES if name != "Decide"]
+    assert order == sorted(order)
+    for y in (0, 200, 400):
+        page.evaluate(f"scrollTo(0, {y})")
+        assert _near(page.evaluate(BOXES)[3][4], 700)  # the decide card sits on the bottom
+    _nothing_sticks_out(page)
+
+
+@pytest.mark.parametrize("width", [1280, 1024])
+def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
+    """With a long count on the pill and the hints, the top bar is one row."""
+    library = a_library(1, "2023")
+    SoftWorld(page, (library, [_plain(n) for n in range(1, 1241)])).open()
+    expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 1,240 left")
+    page.set_viewport_size({"width": width, "height": 800})
+    assert _hints_seen(page) == (HINTS if width >= 1280 else SHORT_HINTS)
+    assert _bar_is_one_row(page)
+    _nothing_sticks_out(page)
+    fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+    assert page.evaluate(fits)
+
+
+# --- Words -------------------------------------------------------------------------------
+
+
+def test_the_first_soft_photo_and_its_words(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    expect(_meta(page)).to_have_text(["12 of 310", "Saturday, 1 Jun"])
+    expect(_title(page)).to_have_text(BURST)
+    title = card_titled(page, BURST)
+    expect(title.locator("p:not(.pile-meta)")).to_have_text(LINE)
+    expect(title.get_by_role("button")).to_have_text(["Back", "Next photo"])
+    expect(_reason(page)).to_have_text(f"DSCF2041 {MISS}")
+    expect(_big(page)).to_have_attribute("alt", "DSCF2041.JPG, soft")
+    expect(page.locator("main .pill")).to_have_count(0)  # never "Our pick", no mark yet
+    why = card_titled(page, "Why it looks soft")
+    expect(why.locator("p")).to_have_text(
+        [
+            "DSCF2042, the sharpest of its burst, has far more sharp detail. "
+            "This one is probably a miss.",
+            BOXES_SAY,
+        ]
+    )
+    expect(why.locator("img")).to_have_attribute("alt", "DSCF2042, the sharpest")
+    expect(why.locator("img")).to_have_attribute("src", "/api/photos/2042/thumb")
+    expect(why.locator("button, a")).to_have_count(0)  # a picture, not a button
+    decide = card_titled(page, "Decide")
+    expect(decide.get_by_role("button")).to_have_text(["Keep anyway", "Set aside"])
+    expect(decide.locator("#keep-one")).to_have_text("Keep anyway")
+    expect(decide.locator("#set-aside-one")).to_have_class(re.compile(r"\bbtn-set-aside\b"))
+    expect(decide.locator(".btn-primary")).to_have_count(0)
+    expect(decide.locator(".reassure")).to_have_text(REASSURE)
+    assert texts_of(card_titled(page, "Over the hill")) == [
+        "Over the hill",
+        "81% done. Mostly quick calls from here.",
+    ]
+    expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 58 left")
+    expect(page.locator(".hints-long")).to_have_text(HINTS)
+    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "S"])
+    expect(page.locator(".hints-short")).to_have_text(SHORT_HINTS)
+    # The first library has nothing left: it is asked, then the second.
+    mine = [asked for asked in world.asked if not _of_libraries(asked)]
+    assert mine[:2] == ["1?left_only=true&limit=2", "2?left_only=true&limit=2"]
+    shoot(page, "soft")
+
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(LOOKALIKES)
+    expect(_meta(page)).to_have_text(["13 of 310", "Saturday, 1 Jun"])
+    expect(why.locator("p").first).to_have_text(
+        "DSCF3001, the sharpest of its lookalikes, has far more sharp detail. "
+        "This one is probably a miss."
+    )
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(ALONE)
+    expect(_reason(page)).to_have_text(f"DSCF4100 {LITTLE}")
+    expect(why.locator("p")).to_have_text([WHY_ALONE, BOXES_SAY])
+    expect(why.locator("img")).to_have_count(0)
+
+
+def test_sharp_areas_are_on(page: Page) -> None:
+    """Question 5: on when the screen opens; S and the button turn them off and on (B9)."""
+    world = _world(page)
+    world.tiles[3002] = None
+    world.open()
+    button = _sharp(page)
+    why = card_titled(page, "Why it looks soft")
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    expect(why.locator("p").last).to_have_text(BOXES_SAY)
+    page.keyboard.press("s")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(_cells(page)).to_have_count(0)
+    expect(why.get_by_text(BOXES_SAY)).to_have_count(0)
+    button.click()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    expect(why.get_by_text(BOXES_SAY)).to_have_count(1)
+    page.keyboard.press("S")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    page.keyboard.press("s")
+    expect(button).to_have_attribute("aria-pressed", "true")
+
+    # A photo without them: greyed, and the reason line says so.
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(LOOKALIKES)
+    expect(button).to_have_attribute("aria-disabled", "true")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(_reason(page)).to_have_text(f"DSCF3002 {MISS} {NO_AREAS}")
+    expect(_cells(page)).to_have_count(0)
+    expect(why.get_by_text(BOXES_SAY)).to_have_count(0)
+    page.keyboard.press("s")
+    round_trip(page)
+    expect(button).to_have_attribute("aria-disabled", "true")
+    # Still on for the next one that has them.
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(ALONE)
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+
+
+# --- Moving ------------------------------------------------------------------------------
+
+
+def test_back_next_and_wrap(page: Page) -> None:
+    """Next photo skips what is decided, goes on in the next library and round again; Back goes
+    back along the visit."""
+    first = [_plain(1), _plain(2, decided=True), _soft(3, "DSCF0003.JPG")]
+    second = [_soft(4, "DSCF0004.JPG", kind="lookalikes")]
+    SoftWorld(page, (a_library(1, "2023"), first), (a_library(2, "2024"), second)).open()
+    said = listen(page)
+    back = page.get_by_role("button", name="Back")
+    next_photo = page.get_by_role("button", name="Next photo")
+    meta = _meta(page).first
+    expect(back).to_have_attribute("aria-disabled", "true")
+    back.press("Enter")
+    expect(meta).to_have_text("1 of 4")
+    for expected in ("3 of 4", "4 of 4", "1 of 4"):  # round again
+        next_photo.press("Enter")
+        expect(meta).to_have_text(expected)
+        expect(back).not_to_have_attribute("aria-disabled", "true")
+    expect(next_photo).to_be_focused()
+    until(page, lambda: len(said()) == 3)
+    assert said() == [f"3 of 4. {BURST}.", f"4 of 4. {LOOKALIKES}.", f"1 of 4. {ALONE}."]
+    for expected in ("4 of 4", "3 of 4", "1 of 4"):
+        back.press("Enter")
+        expect(meta).to_have_text(expected)
+    expect(back).to_have_attribute("aria-disabled", "true")
+
+
+def test_only_two_are_asked_for(page: Page) -> None:
+    """Review Focus 4: the screen asks for two at a time, never more."""
+    world = _world(page)
+    world.open()
+    for _ in range(3):
+        _press(page, "Next photo")
+        round_trip(page)
+    _press(page, "Back")
+    round_trip(page)
+    mine = [asked for asked in world.asked if not _of_libraries(asked)]
+    assert len(mine) >= 4
+    assert all("limit=2" in asked.partition("?")[2].split("&") for asked in mine)
+    assert all("left_only=" in asked for asked in mine)
+
+
+def test_up_next(page: Page) -> None:
+    """S7: the next soft photo's thumbnail, its name and folder; the library's name for its
+    top folder; or nothing."""
+    world = _world(page)
+    world.open()
+    up_next = card_titled(page, "Up next")
+    assert texts_of(up_next) == ["Up next", "DSCF3002, in 2024/Trip"]
+    expect(up_next.locator("img")).to_have_attribute("src", "/api/photos/3002/thumb")
+    expect(up_next.locator("img")).to_have_attribute("alt", "DSCF3002")
+    expect(up_next.locator("button, a")).to_have_count(0)
+
+    world.libraries = [a_library(1, "Wedding copy")]
+    world.soft = {1: [_plain(1), _soft(2, "DSCF0002.JPG", folder="")]}
+    page.reload()
+    expect(_meta(page).first).to_have_text("1 of 2")
+    assert texts_of(up_next) == ["Up next", "DSCF0002, in Wedding copy"]
+
+    world.libraries = [a_library(1, "2023")]
+    world.soft = {1: [_plain(1)]}
+    page.reload()
+    expect(_meta(page).first).to_have_text("1 of 1")
+    assert texts_of(up_next) == ["Up next", "Nothing after this one."]
+    expect(up_next.locator("img")).to_have_count(0)
+
+
+# --- States ------------------------------------------------------------------------------
+
+
+def _state(page: Page) -> list[str]:
+    return texts_of(page.locator("main .card"))
+
+
+def test_the_soft_states(page: Page) -> None:
+    """Sketch V."""
+    world = SoftWorld(page, (a_library(1, "2023", sorted=False), [_plain(1)]))
+    world.open()
+    assert _state(page) == [
+        "Not known yet",
+        "Not known yet. Culler hasn't finished looking.",
+        "Go to Home",
+    ]
+    expect(page.get_by_role("link", name="Go to Home")).to_have_attribute("href", "#/home")
+    expect(page.locator(".hints")).to_be_hidden()
+    assert world.asked == []  # a library that isn't sorted isn't asked (S5)
+    shoot(page, "soft-not-known")
+
+    world.libraries = [a_library(1, "2023")]
+    world.soft = {1: []}
+    page.reload()
+    expect(_title(page)).to_have_text("No soft photos")
+    assert _state(page) == [
+        "No soft photos",
+        "Culler found no photos that look soft.",
+        "Go to Home",
+    ]
+    expect(page.locator(".hints")).to_be_hidden()
+    shoot(page, "soft-none")
+
+    decided = [_plain(1, decided=True), _plain(2, decided=True)]
+    world.libraries = [a_library(1, "2023", keep=1094, set_aside=603)]
+    world.soft = {1: decided}
+    page.reload()
+    expect(_title(page)).to_have_text("Every soft photo is decided")
+    assert _state(page) == [
+        "Every soft photo is decided",
+        f"Kept 1,094, set aside 603. {REASSURE}",
+        "Go through them again",
+        "Go to the Holding area",
+    ]
+    link = page.locator("main").get_by_role("link", name="Go to the Holding area")
+    expect(link).to_have_attribute("href", "#/holding")
+    expect(page.locator(".hints")).to_be_hidden()
+    shoot(page, "soft-done")
+    page.get_by_role("button", name="Go through them again").click()
+    expect(_meta(page).first).to_have_text("1 of 2")
+    expect(_big(page)).to_have_attribute("alt", "IMG_1.JPG, soft, kept")
+    expect(page.locator("main .pill-mark")).to_have_text("Kept")
+    expect(page.locator(".hints-long")).to_have_text(HINTS)
+    _press(page, "Next photo")
+    expect(_meta(page).first).to_have_text("2 of 2")
+    assert all("left_only=false" in asked for asked in world.asked[-2:])
+
+    world.libraries = [a_library(1, "2023", keep=2, set_aside=0)]
+    page.reload()
+    expect(_title(page)).to_have_text("Every soft photo is decided")
+    expect(page.get_by_role("button", name="Go through them again")).to_be_visible()
+    expect(page.locator("main").get_by_role("link", name="Go to the Holding area")).to_have_count(0)
+
+
+def test_names_with_html_in_them(page: Page) -> None:
+    """C11: a name, a folder and the sharpest's name reach the page as text only."""
+    sharpest = _photo(3, f"{HTML}3.JPG", folder=HTML)
+    soft = [
+        _soft(1, f"{HTML}.JPG", folder=HTML, sharpest=sharpest),
+        _soft(2, f"{HTML}2.JPG", folder=HTML, kind=None),
+    ]
+    SoftWorld(page, (a_library(1, HTML), soft)).open()
+    expect(_reason(page)).to_have_text(f"{HTML} {MISS}")
+    expect(_big(page)).to_have_attribute("alt", f"{HTML}.JPG, soft")
+    why = card_titled(page, "Why it looks soft")
+    expect(why.locator("p").first).to_have_text(
+        f"{HTML}3, the sharpest of its burst, has far more sharp detail. "
+        "This one is probably a miss."
+    )
+    expect(why.locator("img")).to_have_attribute("alt", f"{HTML}3, the sharpest")
+    assert texts_of(card_titled(page, "Up next")) == ["Up next", f"{HTML}2, in {HTML}"]
+    expect(page.locator("main img:not([src^='/api/photos/'])")).to_have_count(0)
+
+
+# --- While an update runs ----------------------------------------------------------------
+
+
+def test_soft_while_an_update_runs(page: Page) -> None:
+    """Question 12: Soft is a screen of its own; Home shows the analysing screen meanwhile."""
+    world = _world(page)
+    world.job = {
+        "id": 1, "kind": "update", "library_id": 1, "state": "running", "step": "analyse",
+        "done": 1, "total": 4, "stoppable": True, "result": None, "error": None,
+        "unreachable": False,
+    }  # fmt: skip
+    world.open()
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_text(BURST)
+    expect(page.locator("main")).not_to_contain_text("Coming soon")
+    page.get_by_role("link", name="Home").click()
+    expect(heading).to_have_text("Looking through 2023")
+    page.go_back()
+    expect(heading).to_have_text(BURST)
+    expect(_meta(page).first).to_have_text("12 of 310")
