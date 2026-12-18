@@ -1,0 +1,305 @@
+// The cards of the Bursts screen, one function each. They only draw what they are given: the
+// requests are in bursts.js. Names reach the page as text only.
+
+import { el, svg } from "../dom.js";
+import { number, size } from "../text.js";
+import {
+  clock,
+  clockSeconds,
+  countWord,
+  dayName,
+  parseTaken,
+  partOfDay,
+  spanWords,
+} from "../when.js";
+
+export const REASSURE = "Nothing is deleted until you say so.";
+const ROLES = [
+  ["raw", "RAW"],
+  ["jpeg", "JPEG"],
+  ["heic", "HEIC"],
+  ["image", "Image"],
+]; // sidecars are counted in the size, not named
+
+/** "DSCF2042.JPG" -> "DSCF2042": the file name without its last extension. */
+export function stem(name) {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
+}
+
+/**
+ * The bold name under each thumbnail, by photo id: the digits at the end of the stem when every
+ * stem in the pile has the same text before its digits ("2042"), else the stem (B10).
+ */
+export function shortNames(photos) {
+  const stems = photos.map((photo) => stem(photo.name));
+  const parts = stems.map((one) => /^(.*?)(\d+)$/.exec(one));
+  const alike = parts.every((part) => part && part[1] === parts[0][1]);
+  return new Map(photos.map((photo, i) => [photo.id, alike ? parts[i][2] : stems[i]]));
+}
+
+/** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
+export function altText(photo, pick) {
+  const state = [
+    photo.id === pick && "our pick",
+    photo.mark === "keep" && "kept",
+    photo.mark === "set_aside" && "set aside",
+  ];
+  return [stem(photo.name), ...state].filter(Boolean).join(", ");
+}
+
+const order = (t) =>
+  ((((t.year * 12 + t.month) * 31 + t.day) * 24 + t.hour) * 60 + t.minute) * 60000 +
+  t.second * 1000 +
+  t.ms;
+
+/** The first time a photo of the pile was taken, or null if none has one. */
+function firstTaken(pile) {
+  const known = pile.photos.map((photo) => parseTaken(photo.taken_at)).filter(Boolean);
+  return known.reduce((first, t) => (first && order(first) <= order(t) ? first : t), null);
+}
+
+/** "Burst of 3" or "4 lookalikes". */
+function what(pile) {
+  const n = number(pile.photos.length);
+  return pile.kind === "burst" ? `Burst of ${n}` : `${n} lookalikes`;
+}
+
+/** The title card's words: {title, line, day}. `day` is null without a time. */
+export function pileWords(pile, thisYear) {
+  const n = pile.photos.length;
+  const first = firstTaken(pile);
+  const span = spanWords(pile.photos.map((photo) => photo.taken_at));
+  const many = countWord(n, true);
+  const burst = pile.kind === "burst";
+  const title = burst && first ? `${what(pile)} at ${clock(first)}` : what(pile);
+  const said = burst
+    ? `${many} shots${span ? ` ${span}` : ""}`
+    : `${many} photos that look nearly the same${span ? `, taken ${span}` : ""}`;
+  return {
+    title,
+    line: `${said}. Keep a favourite and set the others aside.`,
+    day: first && dayName(first, thisYear),
+  };
+}
+
+function check() {
+  return svg(
+    "svg",
+    { class: "check", viewBox: "0 0 16 16", "aria-hidden": "true" },
+    svg("path", { d: "M3.5 8.5l3 3 6-7" }),
+  );
+}
+
+/** A picture that can't be had leaves the mat, never a broken picture. */
+function thumbnail(photo, alt) {
+  if (!photo.has_thumb) return null;
+  return el("img", {
+    alt,
+    src: `/api/photos/${photo.id}/thumb`,
+    onerror: ({ target }) => target.remove(),
+  });
+}
+
+/**
+ * The big photo: `picture` is its img, which bursts.js keeps from one drawing to the next.
+ * `message` takes the place of the reason when the photo can't be shown. `tools` go at the
+ * right of the reason line.
+ */
+export function photoCard({ photo, pick, picture, message, tools = [] }) {
+  const mark =
+    (photo.mark === "keep" && el("span", { class: "pill pill-mark kept" }, check(), "Kept")) ||
+    (photo.mark === "set_aside" && el("span", { class: "pill pill-mark set-aside" }, "Set aside"));
+  return el(
+    "section",
+    { class: "card span-7 rows-3 roomy pile-photo" },
+    el("h2", { class: "visually-hidden" }, "The photo on show"),
+    el(
+      "div",
+      { class: "photo-frame" },
+      picture,
+      photo.id === pick && el("span", { class: "pill pill-pick" }, "Our pick"),
+      mark,
+    ),
+    el(
+      "div",
+      { class: "reason-row" },
+      el(
+        "p",
+        { class: "reason" },
+        el("b", {}, stem(photo.name)),
+        " ",
+        el("span", {}, message ?? photo.line),
+      ),
+      ...tools,
+    ),
+  );
+}
+
+/** Sketch A. `onBack` is off without a pile to go back to, `onNext` without another pile. */
+export function titleCard({ place, total, words, onBack, onNext }) {
+  const move = (id, label, action) => {
+    const button = el(
+      "button",
+      { class: "btn btn-small", id, type: "button", onclick: action ?? undefined },
+      label,
+    );
+    if (!action) {
+      button.classList.add("off");
+      button.ariaDisabled = "true";
+    }
+    return button;
+  };
+  return el(
+    "section",
+    { class: "card span-5 pile-title" },
+    el(
+      "p",
+      { class: "pile-meta" },
+      el("span", {}, `Pile ${number(place)} of ${number(total)}`),
+      words.day && el("span", {}, words.day),
+    ),
+    el("h1", {}, words.title),
+    el("p", {}, words.line),
+    el(
+      "div",
+      { class: "pile-moves" },
+      move("back", "Back", onBack),
+      move("next-pile", "Next pile", onNext),
+    ),
+  );
+}
+
+/** The shots, in the pile's order (sketch B): `shown` is the one on the big photo. */
+export function shotsCard({ pile, shown, onChoose }) {
+  const names = shortNames(pile.photos);
+  const shots = pile.photos.map((photo) => {
+    const look = [
+      "pile-shot",
+      photo.id === pile.pick_photo_id && "pick",
+      photo.mark === "keep" && "kept",
+      photo.mark === "set_aside" && "set-aside",
+    ];
+    const button = el(
+      "button",
+      {
+        class: look.filter(Boolean).join(" "),
+        id: `shot-${photo.id}`,
+        type: "button",
+        "aria-pressed": String(photo.id === shown),
+        onclick: () => onChoose(photo.id),
+      },
+      el(
+        "span",
+        { class: "pile-shot-frame" },
+        thumbnail(photo, altText(photo, pile.pick_photo_id)),
+        photo.mark === "keep" && el("span", { class: "shot-badge" }, check()),
+      ),
+      el("span", { class: "pile-shot-bar" }),
+      el("span", { class: "pile-shot-name" }, names.get(photo.id)),
+      el("span", { class: "pile-shot-note" }, photo.note),
+    );
+    return el("li", {}, button);
+  });
+  return el(
+    "section",
+    { class: "card span-5 shots-card" },
+    el("h2", { class: "visually-hidden" }, `The ${countWord(pile.photos.length)} shots`),
+    el("ul", { class: "pile-shots" }, ...shots),
+  );
+}
+
+/** The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick. */
+export function decideCard(actions = {}) {
+  const button = (id, look, label, onclick) =>
+    el("button", { class: look, id, type: "button", onclick }, label);
+  return el(
+    "section",
+    { class: "card span-5 decide" },
+    el("h2", { class: "visually-hidden" }, "Decide"),
+    button("keep-pick", "btn btn-primary", "Keep our pick, set the rest aside", actions.keepPick),
+    el(
+      "div",
+      { class: "decide-pair" },
+      button("keep-one", "btn", "Keep this one", actions.keep),
+      button("set-aside-one", "btn btn-set-aside", "Set this one aside", actions.setAside),
+    ),
+    el("p", { class: "reassure" }, REASSURE),
+  );
+}
+
+export function soFarCard({ kept, setAside, bytes }) {
+  const row = (label, value) => [el("dt", {}, label), el("dd", {}, value)];
+  return el(
+    "section",
+    { class: "card span-3" },
+    el("h2", {}, "So far"),
+    el(
+      "dl",
+      { class: "stat-list" },
+      ...row("Kept", number(kept)),
+      ...row("Set aside", number(setAside)),
+      ...row("Space back", size(bytes)),
+    ),
+  );
+}
+
+/** B7, a line each. `photo` has `files` once GET /api/photos/{id} has answered. */
+export function aboutCard(photo) {
+  const taken = parseTaken(photo.taken_at);
+  const lines = [
+    photo.camera || "Camera not known",
+    taken && `Taken at ${clockSeconds(taken)}`,
+    photo.width && photo.height && `${number(photo.width)} × ${number(photo.height)} pixels`,
+    photo.files && filesLine(photo.files),
+  ];
+  return el(
+    "section",
+    { class: "card span-3" },
+    el("h2", {}, "About this shot"),
+    el("div", { class: "about-lines" }, ...lines.filter(Boolean).map((line) => el("p", {}, line))),
+  );
+}
+
+/** "RAW + JPEG, 48 MB" */
+function filesLine(files) {
+  const kinds = ROLES.filter(([role]) => files.some((file) => file.role === role));
+  const bytes = size(files.reduce((sum, file) => sum + file.size, 0));
+  return kinds.length ? `${kinds.map(([, label]) => label).join(" + ")}, ${bytes}` : bytes;
+}
+
+/** The next pile's pick and its next best, or that there is none. */
+export function upNextCard(pile) {
+  const title = el("h2", {}, "Up next");
+  if (!pile) {
+    const none = el("p", { class: "note" }, "Nothing after this one.");
+    return el("section", { class: "card span-2 up-next" }, title, none);
+  }
+  const pick = pile.photos.find((photo) => photo.id === pile.pick_photo_id) ?? pile.photos[0];
+  const best = pile.photos.find((photo) => photo.id !== pick.id);
+  const first = firstTaken(pile);
+  return el(
+    "section",
+    { class: "card span-2 up-next" },
+    title,
+    el(
+      "div",
+      { class: "next-shots" },
+      ...[pick, best].map((photo) =>
+        el("span", { class: "next-shot" }, thumbnail(photo, stem(photo.name))),
+      ),
+    ),
+    el("p", { class: "note" }, first ? `${what(pile)}, ${partOfDay(first)}` : what(pile)),
+  );
+}
+
+/** Sketch D: a card of its own, with a way on. */
+export function stateCard({ title, text, action }) {
+  return el(
+    "section",
+    { class: "card span-12 stack pile-state" },
+    el("h1", {}, title),
+    el("p", {}, text),
+    action,
+  );
+}

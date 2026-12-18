@@ -1,0 +1,929 @@
+"""The Bursts screen, looking only: one pile at a time, with answers made up by the test.
+Deciding is in the tests of keep and set aside; a real library is in test_bursts_real.py."""
+
+from __future__ import annotations
+
+import functools
+import re
+from datetime import datetime
+from typing import Any, Final
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from playwright.sync_api import Locator, Page, Route, expect
+
+from tests.browser.shots import SCHEMES, shoot
+from tests.browser.test_api import _only_failed_requests, _round_trip, _until
+from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
+from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
+from tests.fixtures.images import encode_jpeg, scene
+
+pytestmark = pytest.mark.browser
+
+Json = dict[str, Any]
+HINTS: Final = "Shortcuts: P keep, X set aside, A keep our pick, S sharp areas"
+LINE: Final = "Three shots in just over a second. Keep a favourite and set the others aside."
+DAY: Final = "2024-11-02"
+HTML: Final = "<img src=x onerror=\"console.error('run')\">"
+
+
+# --- Made-up answers ---------------------------------------------------------------------
+
+
+def _photo(
+    photo_id: int,
+    name: str,
+    taken: str | None = None,
+    *,
+    mark: str = "none",
+    note: str = "Just as sharp",
+    line: str = "is about as sharp as the sharpest.",
+    **changes: object,
+) -> Json:
+    """A photo as a pile has it (B1)."""
+    return {
+        "id": photo_id,
+        "name": name,
+        "folder": "2024/11",
+        "mark": mark,
+        "taken_at": taken,
+        "camera": "Fujifilm X-T5",
+        "width": 6240,
+        "height": 4160,
+        "has_raw": True,
+        "has_thumb": True,
+        "pile_id": None,
+        "copy_set_id": None,
+        "error": None,
+        "score": 0.5,
+        "sharpness": 100.0,
+        "highlights": 0.0,
+        "shadows": 0.0,
+        "note": note,
+        "line": line,
+        **changes,
+    }
+
+
+def _pile(pile_id: int, kind: str, *photos: Json) -> Json:
+    """Our pick is the first."""
+    return {"id": pile_id, "kind": kind, "pick_photo_id": photos[0]["id"], "photos": list(photos)}
+
+
+def _plain(pile_id: int, *, hour: int = 9, decided: bool = False, kind: str = "burst") -> Json:
+    """A pile of two, taken at `hour` o'clock."""
+    mark = "keep" if decided else "none"
+    other = "set_aside" if decided else "none"
+    first = 10_000 + pile_id * 10
+    return _pile(
+        pile_id,
+        kind,
+        _photo(first, f"IMG_{first}.JPG", f"{DAY} {hour:02}:00:00", mark=mark, note="Our pick"),
+        _photo(first + 1, f"IMG_{first + 1}.JPG", f"{DAY} {hour:02}:00:01", mark=other),
+    )
+
+
+# The pile of the reference layout (docs/DESIGN.md §6), best first as the server has it.
+PICK: Final = 2042
+
+
+def _reference(pile_id: int = 155, **marks: str) -> Json:
+    """`marks` by short name, such as `_2043="set_aside"`."""
+
+    def mark(short: int) -> str:
+        return marks.get(f"_{short}", "none")
+
+    return _pile(
+        pile_id,
+        "burst",
+        _photo(2042, "DSCF2042.JPG", f"{DAY} 07:42:13.250", mark=mark(2042), note="Our pick",
+               line="is the sharpest of the three, with no blown highlights."),
+        _photo(2041, "DSCF2041.JPG", f"{DAY} 07:42:14.100", mark=mark(2041), note="A hair softer",
+               line="is a hair softer than the sharpest.", camera="Fujifilm X100V",
+               width=None, height=None),
+        _photo(2043, "DSCF2043.JPG", f"{DAY} 07:42:14.400", mark=mark(2043),
+               note="Blurry, probably a miss", line="is blurry, probably a miss."),
+    )  # fmt: skip
+
+
+def _burst_of_four(pile_id: int = 156) -> Json:
+    return _pile(
+        pile_id,
+        "burst",
+        *[_photo(2050 + n, f"DSCF{2050 + n}.JPG", f"{DAY} 07:45:0{n}") for n in range(4)],
+    )
+
+
+def _evening(pile_id: int = 157) -> Json:
+    return _pile(
+        pile_id,
+        "lookalikes",
+        *[_photo(3000 + n, f"Beach {n}.jpg", f"{DAY} 18:2{n}:00") for n in range(3)],
+    )
+
+
+def _library(library_id: int, name: str, **changes: object) -> Json:
+    """A row of GET /api/libraries."""
+    return {
+        "id": library_id,
+        "root": f"/Users/ana/Pictures/{name}",
+        "name": name,
+        "reachable": True,
+        "photos": 1240,
+        "keep": 0,
+        "set_aside": 0,
+        "set_aside_bytes": 0,
+        "held": 0,
+        "bursts": 0,
+        "lookalikes": 0,
+        "copy_sets": 0,
+        "waiting": 0,
+        "sorted": True,
+        "unopened": 0,
+        "heic": 0,
+        "closed_folders": 0,
+        "last_scan": 1.5,
+        **changes,
+    }
+
+
+def _reference_world() -> list[tuple[Json, list[Json]]]:
+    """Two libraries, 212 piles. All of the first and 54 of the second are decided, so the first
+    pile left is the 55th of the second: pile 155 of 212, with 58 left (B3)."""
+    first = _library(1, "2023", keep=600, set_aside=300, set_aside_bytes=10_400_000_000)
+    second = _library(2, "Wedding copy", keep=494, set_aside=303, set_aside_bytes=11_000_000_000)
+    old = [_plain(n, decided=True) for n in range(1, 101)]
+    wedding = [
+        *[_plain(n, decided=True) for n in range(101, 155)],
+        _reference(),
+        _burst_of_four(),
+        _evening(),
+        *[_plain(n) for n in range(158, 213)],
+    ]
+    return [(first, old), (second, wedding)]
+
+
+@functools.cache
+def _picture(seed: int, width: int = 300, height: int = 200) -> bytes:
+    return encode_jpeg(scene(seed, width, height))
+
+
+class PileWorld:
+    """What the server says about libraries, piles and photos, until the test changes it."""
+
+    def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
+        self.page = page
+        self.libraries = [row for row, _ in libraries]
+        self.piles = {row["id"]: piles for row, piles in libraries}
+        self.asked: list[str] = []  # the piles asked for, as "{library}?{query}"
+        self.previews: list[int] = []  # the photos whose preview was asked for, in turn
+        self.preview_plan: dict[int, list[tuple[int, Json]]] = {}  # answers before the picture
+        self.holding = False  # previews wait until `release`
+        self.held: list[Route] = []
+        self.no_thumb: set[int] = set()
+        self.files: dict[int, list[Json]] = {}
+        page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
+        page.route("**/api/libraries", self._libraries)
+        page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
+        page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._copies)
+        page.route(re.compile(r"/api/photos/\d+$"), self._photo)
+        page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
+        page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
+        self.job: Json | None = None
+        page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
+
+    def open(self, screen: str = "bursts") -> None:
+        self.page.goto(f"/#/{screen}")
+        shown = "main h1" if screen == "home" else "main h1:not(.visually-hidden)"
+        expect(self.page.locator(shown)).to_have_count(1)
+
+    def photo(self, photo_id: int) -> Json:
+        return next(
+            photo
+            for piles in self.piles.values()
+            for pile in piles
+            for photo in pile["photos"]
+            if photo["id"] == photo_id
+        )
+
+    def _libraries(self, route: Route) -> None:
+        route.fulfill(json={"libraries": self.libraries})
+
+    def _piles(self, route: Route) -> None:
+        url = urlparse(route.request.url)
+        library_id = int(url.path.split("/")[3])
+        self.asked.append(f"{library_id}?{url.query}")
+        asked = {name: values[0] for name, values in parse_qs(url.query).items()}
+        kind = asked.get("kind")
+        after = int(asked.get("after", "0"))
+        left_only = asked.get("left_only") == "true"
+        piles = [p for p in self.piles[library_id] if kind is None or p["kind"] == kind]
+        rows = [
+            {**pile, "left": any(p["mark"] == "none" for p in pile["photos"]), "place": n + 1}
+            for n, pile in enumerate(piles)
+        ]
+        chosen = [r for r in rows if r["id"] > after and (r["left"] or not left_only)]
+        limit = int(asked["limit"])
+        page = chosen[:limit]
+        route.fulfill(
+            json={
+                "piles": page,
+                "next": page[-1]["id"] if len(chosen) > limit else None,
+                "total": len(rows),
+                "left": sum(r["left"] for r in rows),
+            }
+        )
+
+    def _copies(self, route: Route) -> None:
+        route.fulfill(json={"sets": [], "next": None, "total": 0, "bytes_back": 0})
+
+    def _photo(self, route: Route) -> None:
+        photo = self.photo(int(route.request.url.rsplit("/", 1)[1]))
+        stem = photo["name"].rsplit(".", 1)[0]
+        files = self.files.get(photo["id"]) or [
+            {"rel_path": f"{stem}.JPG", "role": "jpeg", "size": 7_600_000},
+            {"rel_path": f"{stem}.xmp", "role": "xmp", "size": 400_000},
+            {"rel_path": f"{stem}.RAF", "role": "raw", "size": 40_000_000},
+        ]
+        route.fulfill(
+            json={**photo, "files": files, "noise": None, "sharp_tiles": None},
+        )
+
+    def _thumb(self, route: Route) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        if photo in self.no_thumb:
+            nothing = {"error": {"code": "no_picture", "message": "There is no picture."}}
+            route.fulfill(status=404, json=nothing)
+        else:
+            route.fulfill(body=_picture(photo), content_type="image/jpeg")
+
+    def _preview(self, route: Route) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        self.previews.append(photo)
+        plan = self.preview_plan.get(photo)
+        if plan:
+            status, answer = plan.pop(0)
+            route.fulfill(status=status, json=answer)
+        elif self.holding:
+            self.held.append(route)
+        else:
+            route.fulfill(body=_picture(photo, 600, 400), content_type="image/jpeg")
+
+    def release(self) -> None:
+        self.holding = False
+        while self.held:
+            route = self.held.pop(0)
+            photo = int(route.request.url.split("/")[-2])
+            route.fulfill(body=_picture(photo, 600, 400), content_type="image/jpeg")
+
+
+def _world(page: Page) -> PileWorld:
+    return PileWorld(page, *_reference_world())
+
+
+def _title(page: Page) -> Locator:
+    return page.locator("main h1")
+
+
+def _shots(page: Page) -> Locator:
+    return page.locator("main .pile-shot")
+
+
+def _shot(page: Page, short: str) -> Locator:
+    return _shots(page).filter(has=page.locator(".pile-shot-name", has_text=short))
+
+
+def _big(page: Page) -> Locator:
+    return page.locator("main .pile-photo .photo-frame img")
+
+
+def _reason(page: Page) -> Locator:
+    return page.locator("main .pile-photo .reason")
+
+
+def _token(page: Page, name: str) -> str:
+    value = page.evaluate(f"getComputedStyle(document.body).getPropertyValue('--{name}')")
+    return _rgb(str(value))
+
+
+def _press(page: Page, name: str) -> None:
+    """By keyboard: two clicks on one spot within half a second are one press (U10)."""
+    page.get_by_role("button", name=name, exact=True).press("Enter")
+
+
+def _shown(page: Page, locator: Locator) -> None:
+    _until(page, lambda: bool(locator.evaluate("(img) => img.complete && img.naturalWidth > 0")))
+
+
+# --- Layout ------------------------------------------------------------------------------
+
+BOXES: Final = """() => [...document.querySelectorAll("main > section")].map((card) => {
+  const { left, top, right, bottom } = card.getBoundingClientRect();
+  const name = card.querySelector("h1, h2").textContent;
+  return [name, ...[left, top, right, bottom].map(Math.round)];
+})"""
+NAMES: Final = [
+    "The photo on show",
+    "Burst of 3 at 7:42am",
+    "The three shots",
+    "Decide",
+    "Over the hill",
+    "So far",
+    "About this shot",
+    "Up next",
+]
+
+
+def _boxes(page: Page) -> dict[str, tuple[int, int, int, int]]:
+    boxes = {
+        name: (left, top, right, bottom) for name, left, top, right, bottom in page.evaluate(BOXES)
+    }
+    assert list(boxes) == NAMES
+    return boxes
+
+
+def _near(a: float, b: float) -> bool:
+    return abs(a - b) <= 1
+
+
+def test_the_reference_layout(page: Page) -> None:
+    """B12, at the three widths of docs/DESIGN.md §6."""
+    _world(page).open()
+    photo, title, shots, decide, progress, so_far, about, up_next = _boxes(page).values()
+    # Wide: the photo 7 columns by 3 rows, the right column of three, the bottom row 4 3 3 2.
+    assert photo[0] == 22 and _near(photo[1], title[1])
+    for card in (title, shots, decide):
+        assert _near(card[0], photo[2] + 14) and card[2] == 1418
+    assert title[3] < shots[1] < shots[3] < decide[1] and _near(photo[3], decide[3])
+    bottom = (progress, so_far, about, up_next)
+    assert {card[1] for card in bottom} == {photo[3] + 14}
+    widths = [card[2] - card[0] for card in bottom]
+    column = (1396 - 11 * 14) / 12
+    assert widths == pytest.approx([4 * column + 42, 3 * column + 28, 3 * column + 28,
+                                    2 * column + 14], abs=1)  # fmt: skip
+    assert progress[0] == 22 and up_next[2] == 1418
+    scrolls = "document.documentElement.scrollHeight > innerHeight"
+    assert page.evaluate(scrolls) is False
+    assert max(card[3] for card in bottom) <= 900 - 20
+    assert page.evaluate(STICKS_OUT) == []
+
+    page.set_viewport_size({"width": 1024, "height": 768})
+    photo, title, shots, decide, progress, so_far, about, up_next = _boxes(page).values()
+    assert (photo[0], photo[2]) == (22, 1002)
+    assert _near(title[1], shots[1]) and _near(shots[1], decide[1]) and title[1] > photo[3]
+    assert title[0] == 22 and decide[2] == 1002 and _near(title[2] + 14, shots[0])
+    assert _near(progress[1], so_far[1]) and _near(about[1], up_next[1])
+    assert about[1] > progress[3] and progress[1] > decide[3]
+    assert (progress[0], so_far[2], about[0], up_next[2]) == (22, 1002, 22, 1002)
+    assert page.evaluate(STICKS_OUT) == []
+
+    page.set_viewport_size({"width": 800, "height": 700})
+    boxes = _boxes(page)
+    assert {(box[0], box[2]) for box in boxes.values()} == {(22, 778)}
+    order = [boxes[name][1] for name in NAMES if name != "Decide"]
+    assert order == sorted(order)
+    for y in (0, 200, 400):
+        page.evaluate(f"scrollTo(0, {y})")
+        assert _near(page.evaluate(BOXES)[3][4], 700)  # the decide card sits on the bottom
+    assert page.evaluate(STICKS_OUT) == []
+
+
+def test_the_first_pile_left_and_its_words(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    meta = page.locator("main .pile-meta span")
+    expect(meta).to_have_text(["Pile 155 of 212", "Saturday, 2 Nov"])
+    expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
+    title = _card(page, "Burst of 3 at 7:42am")
+    expect(title.locator("p:not(.pile-meta)")).to_have_text(LINE)
+    expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 58 left")
+    expect(page.locator(".hints")).to_have_text(HINTS)
+    expect(page.locator(".hints b")).to_have_text(["P", "X", "A", "S"])
+    assert _texts(_card(page, "So far")) == [
+        "So far", "Kept", "1,094", "Set aside", "603", "Space back", "21.4 GB",
+    ]  # fmt: skip
+    assert _texts(_card(page, "Over the hill")) == [
+        "Over the hill",
+        "73% done. Mostly quick calls from here.",
+    ]
+    about = _card(page, "About this shot")
+    expect(about).to_contain_text("RAW + JPEG, 48 MB")
+    assert _texts(about) == [
+        "About this shot",
+        "Fujifilm X-T5",
+        "Taken at 7:42:13am",
+        "6,240 \N{MULTIPLICATION SIGN} 4,160 pixels",
+        "RAW + JPEG, 48 MB",
+    ]
+    up_next = _card(page, "Up next")
+    assert _texts(up_next) == ["Up next", "Burst of 4, morning"]
+    expect(up_next.locator("img")).to_have_count(2)
+    assert [img.get_attribute("src") for img in up_next.locator("img").all()] == [
+        "/api/photos/2050/thumb",
+        "/api/photos/2051/thumb",
+    ]
+    expect(_reason(page)).to_have_text(
+        "DSCF2042 is the sharpest of the three, with no blown highlights."
+    )
+    expect(page.locator("main .pile-photo .pill-pick")).to_have_text("Our pick")
+    expect(page.get_by_role("button", name="Keep our pick, set the rest aside")).to_be_visible()
+    expect(page.get_by_text("Nothing is deleted until you say so.")).to_be_visible()
+    # The first library has nothing left: it is asked, then the second.
+    mine = [asked for asked in world.asked if "kind=" not in asked]
+    assert mine[:2] == ["1?left_only=true&after=0&limit=2", "2?left_only=true&after=0&limit=2"]
+    shoot(page, "bursts")
+
+
+def test_the_cards_are_sections_with_headings(page: Page) -> None:
+    _world(page).open()
+    expect(page.locator("main > section")).to_have_count(8)
+    expect(page.locator("main > section > h1")).to_have_count(1)
+    expect(page.locator("main > section h2")).to_have_count(7)
+
+
+# --- The shots ---------------------------------------------------------------------------
+
+
+def test_shots_and_captions(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    expect(_shots(page).locator(".pile-shot-name")).to_have_text(["2042", "2041", "2043"])
+    expect(_shots(page).locator(".pile-shot-note")).to_have_text(
+        ["Our pick", "A hair softer", "Blurry, probably a miss"]
+    )
+    pick = _shot(page, "2042").locator(".pile-shot-frame")
+    assert [_css_of(pick, f"outline-{n}") for n in ("style", "width", "offset")] == [
+        "solid", "3px", "2px",
+    ]  # fmt: skip
+    assert _css_of(pick, "outline-color") == _token(page, "keep")
+    pick_note = _shot(page, "2042").locator(".pile-shot-note")
+    assert _css_of(pick_note, "color") == _token(page, "keep-text")
+    for short in ("2042", "2041", "2043"):
+        assert int(_css_of(_shot(page, short).locator(".pile-shot-name"), "font-weight")) >= 700
+    for short in ("2041", "2043"):  # a suggestion is no decision
+        shot = _shot(page, short)
+        assert _css_of(shot.locator(".pile-shot-frame"), "opacity") == "1"
+        assert _css_of(shot.locator(".pile-shot-note"), "color") == _token(page, "muted")
+        assert _css_of(shot.locator(".pile-shot-frame"), "outline-style") == "none"
+        assert "line-through" not in _css_of(shot, "text-decoration-line")
+    for img in _shots(page).locator("img").all():
+        expect(img).to_have_attribute("src", re.compile(r"/thumb$"))
+    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [
+        "DSCF2042, our pick",
+        "DSCF2041",
+        "DSCF2043",
+    ]
+    expect(page.locator("main .shot-badge")).to_have_count(0)
+
+    world.piles[2][54] = _reference(_2041="keep", _2043="set_aside")
+    page.reload()
+    expect(_shot(page, "2043").locator(".pile-shot-frame")).to_have_css("opacity", "0.55")
+    aside = _shot(page, "2043")
+    assert _css_of(aside.locator(".pile-shot-name"), "text-decoration-line") == "line-through"
+    assert _css_of(aside.locator(".pile-shot-note"), "color") == _token(page, "set-aside")
+    expect(aside.locator(".pile-shot-note")).to_have_text("Blurry, probably a miss")
+    kept = _shot(page, "2041")
+    expect(kept.locator(".shot-badge")).to_be_visible()
+    assert _css_of(kept.locator(".shot-badge"), "background-color") == _token(page, "keep")
+    assert _css_of(kept.locator(".pile-shot-frame"), "opacity") == "1"
+    expect(page.locator("main .shot-badge")).to_have_count(1)
+    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [
+        "DSCF2042, our pick",
+        "DSCF2041, kept",
+        "DSCF2043, set aside",
+    ]
+    shoot(page, "bursts-marks")
+
+
+def test_choosing_a_shot(page: Page) -> None:
+    _world(page).open()
+
+    def pressed() -> list[str | None]:
+        return [shot.get_attribute("aria-pressed") for shot in _shots(page).all()]
+
+    assert pressed() == ["true", "false", "false"]
+    bar = _shot(page, "2042").locator(".pile-shot-bar")
+    assert _css_of(bar, "background-color") == _token(page, "ink")
+    assert _css_of(bar, "height") == "3px"
+    assert _css_of(_shot(page, "2041").locator(".pile-shot-bar"), "background-color") in (
+        "rgba(0, 0, 0, 0)",
+        "transparent",
+    )
+
+    _shot(page, "2041").click()
+    expect(_big(page)).to_have_attribute("alt", "DSCF2041")
+    expect(_big(page)).to_have_attribute("src", re.compile(r"/api/photos/2041/(thumb|preview)$"))
+    assert pressed() == ["false", "true", "false"]
+    expect(_reason(page)).to_have_text("DSCF2041 is a hair softer than the sharpest.")
+    expect(page.locator("main .pile-photo .pill-pick")).to_have_count(0)
+    about = _card(page, "About this shot")
+    expect(about).to_contain_text("RAW + JPEG, 48 MB")
+    assert _texts(about) == [
+        "About this shot",
+        "Fujifilm X100V",
+        "Taken at 7:42:14am",  # no pixels: the size isn't known
+        "RAW + JPEG, 48 MB",
+    ]
+
+    page.keyboard.press("Tab")
+    expect(_shot(page, "2043")).to_be_focused()
+    outline = [_css_of(_shot(page, "2043"), f"outline-{n}") for n in ("width", "offset")]
+    assert outline == ["2px", "2px"]
+    page.keyboard.press("Enter")
+    expect(_reason(page)).to_have_text("DSCF2043 is blurry, probably a miss.")
+    assert pressed() == ["false", "false", "true"]
+    expect(_shot(page, "2043")).to_be_focused()  # drawn again, the focus stays
+    shoot(page, "bursts-focus")
+
+    _shot(page, "2042").click()
+    expect(page.locator("main .pile-photo .pill-pick")).to_have_text("Our pick")
+    expect(_big(page)).to_have_attribute("alt", "DSCF2042, our pick")
+    assert _css_of(_big(page), "opacity") == "1"
+
+
+def test_the_mark_pill(page: Page) -> None:
+    """Sketch C: once the user has decided, top right on the photo. Never dimmed."""
+    world = _world(page)
+    world.piles[2][54] = _reference(_2041="keep", _2043="set_aside")
+    world.open()
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_count(0)  # our pick: no mark
+    _shot(page, "2041").click()
+    kept = page.locator("main .pile-photo .pill-mark")
+    expect(kept).to_have_text("Kept")
+    expect(kept.locator("svg")).to_have_count(1)
+    assert _css_of(kept, "background-color") == _token(page, "keep")
+    assert _css_of(kept, "color") == _token(page, "keep-ink")
+    _shot(page, "2043").click()
+    aside = page.locator("main .pile-photo .pill-mark")
+    expect(aside).to_have_text("Set aside")
+    assert _css_of(aside, "background-color") == _token(page, "set-aside-fill")
+    assert _css_of(aside, "color") == _token(page, "ink")
+    assert _css_of(_big(page), "opacity") == "1"
+    assert _css_of(page.locator("main .pile-photo .photo-frame"), "opacity") == "1"
+    expect(_big(page)).to_have_attribute("alt", "DSCF2043, set aside")
+    shoot(page, "bursts-set-aside")
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_text_is_easy_to_read(page: Page, scheme: Any) -> None:
+    page.emulate_media(color_scheme=scheme)
+    world = _world(page)
+    world.piles[2][54] = _reference(_2041="keep", _2043="set_aside")
+    world.open()
+    for short in ("2042", "2041", "2043"):
+        _shot(page, short).click()
+        expect(page.locator("main .pile-photo .reason b")).to_have_text(f"DSCF{short}")
+        low = {}
+        for text, front, back in page.evaluate(PAIRS):
+            dark, light = sorted((_luminance(front), _luminance(back)))
+            if (ratio := (light + 0.05) / (dark + 0.05)) < 4.5:
+                low[text] = ratio
+        assert low == {}
+
+
+# --- Lookalikes, Back and Next pile ------------------------------------------------------
+
+
+def test_lookalikes_piles(page: Page) -> None:
+    days = _pile(
+        1,
+        "lookalikes",
+        *[_photo(500 + n, f"Hill {n}.jpg", f"2024-10-{30 + n} 08:00:00") for n in range(2)],
+        _photo(502, "Hill 2.jpg", f"{DAY} 07:30:00"),
+        _photo(503, "Hill 3.jpg", None),
+    )
+    no_time = _pile(3, "burst", *[_photo(700 + n, f"IMG_{700 + n}.JPG") for n in range(3)])
+    world = PileWorld(page, (_library(1, "Trips"), [days, _evening(2), no_time]))
+    world.open()
+    expect(_title(page)).to_have_text("4 lookalikes")
+    line = _card(page, "4 lookalikes").locator("p:not(.pile-meta)")
+    expect(line).to_have_text(
+        "Four photos that look nearly the same, taken over 3 days. "
+        "Keep a favourite and set the others aside."
+    )
+    expect(page.locator("main .pile-meta span")).to_have_text(["Pile 1 of 3", "Wednesday, 30 Oct"])
+    assert _texts(_card(page, "Up next")) == ["Up next", "3 lookalikes, evening"]
+    _press(page, "Next pile")
+    expect(_title(page)).to_have_text("3 lookalikes")
+    assert _texts(_card(page, "Up next")) == ["Up next", "Burst of 3"]
+    _press(page, "Next pile")
+    expect(_title(page)).to_have_text("Burst of 3")
+    expect(_card(page, "Burst of 3").locator("p:not(.pile-meta)")).to_have_text(
+        "Three shots. Keep a favourite and set the others aside."
+    )
+    expect(page.locator("main .pile-meta span")).to_have_text(["Pile 3 of 3"])
+    pixels = "6,240 \N{MULTIPLICATION SIGN} 4,160 pixels"
+    assert _texts(_card(page, "About this shot"))[1:3] == ["Fujifilm X-T5", pixels]
+    assert _texts(_card(page, "Up next")) == ["Up next", "4 lookalikes, morning"]  # round again
+
+
+def test_back_and_next_pile(page: Page) -> None:
+    """Next pile skips what is decided, goes on in the next library and round again; Back goes
+    back along the visit."""
+    first = [_plain(1, hour=9), _plain(2, hour=10, decided=True), _plain(3, hour=11)]
+    world = PileWorld(
+        page, (_library(1, "2023"), first), (_library(2, "2024"), [_plain(4, hour=12)])
+    )
+    world.open()
+    said = _listen(page)
+    back = page.get_by_role("button", name="Back")
+    next_pile = page.get_by_role("button", name="Next pile")
+    meta = page.locator("main .pile-meta span").first
+    expect(back).to_have_attribute("aria-disabled", "true")
+    back.press("Enter")
+    expect(meta).to_have_text("Pile 1 of 4")
+    for expected in ("Pile 3 of 4", "Pile 4 of 4", "Pile 1 of 4"):  # round again
+        next_pile.press("Enter")
+        expect(meta).to_have_text(expected)
+        expect(back).not_to_have_attribute("aria-disabled", "true")
+    expect(next_pile).to_be_focused()
+    _until(page, lambda: len(said()) == 3)
+    assert said() == [
+        "Pile 3 of 4. Burst of 2 at 11:00am.",
+        "Pile 4 of 4. Burst of 2 at 12:00pm.",
+        "Pile 1 of 4. Burst of 2 at 9:00am.",
+    ]
+    for expected in ("Pile 4 of 4", "Pile 3 of 4", "Pile 1 of 4"):
+        back.press("Enter")
+        expect(meta).to_have_text(expected)
+    expect(back).to_have_attribute("aria-disabled", "true")
+    back.press("Enter")
+    _round_trip(page)
+    expect(meta).to_have_text("Pile 1 of 4")
+
+
+def test_the_last_pile_left(page: Page) -> None:
+    world = PileWorld(page, (_library(1, "2023"), [_plain(1, decided=True), _plain(2)]))
+    world.open()
+    assert _texts(_card(page, "Up next")) == ["Up next", "Nothing after this one."]
+    expect(_card(page, "Up next").locator("img")).to_have_count(0)
+    _press(page, "Next pile")
+    _round_trip(page)
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
+
+
+# --- States ------------------------------------------------------------------------------
+
+
+def _state(page: Page) -> list[str]:
+    return _texts(page.locator("main .card"))
+
+
+def test_the_states(page: Page) -> None:
+    """Sketch D."""
+    world = PileWorld(page, (_library(1, "2023", sorted=False), [_plain(1)]))
+    world.open()
+    assert _state(page) == [
+        "Not known yet",
+        "Not known yet. Culler hasn't finished looking.",
+        "Go to Home",
+    ]
+    expect(page.get_by_role("link", name="Go to Home")).to_have_attribute("href", "#/home")
+    expect(page.locator("main > section.card.span-12")).to_have_count(1)
+    expect(page.locator(".hints")).to_have_text(HINTS)
+    shoot(page, "bursts-not-known")
+
+    world.libraries = [_library(1, "2023")]
+    world.piles = {1: []}
+    page.reload()
+    expect(_title(page)).to_have_text("No bursts or lookalikes")
+    assert _state(page) == [
+        "No bursts or lookalikes",
+        "Culler found no bursts or lookalikes.",
+        "Go to Home",
+    ]
+    shoot(page, "bursts-none")
+
+    world.libraries = [_library(1, "2023", keep=1094, set_aside=603)]
+    world.piles = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2041="keep",
+                                                            _2043="set_aside")]}  # fmt: skip
+    page.reload()
+    expect(_title(page)).to_have_text("Every pile is decided")
+    assert _state(page) == [
+        "Every pile is decided",
+        "Kept 1,094, set aside 603. Nothing is deleted until you say so.",
+        "Go through them again",
+    ]
+    shoot(page, "bursts-done")
+    page.get_by_role("button", name="Go through them again").click()
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 1 of 2")
+    expect(_shots(page).locator("img").first).to_have_attribute("alt", "IMG_10010, our pick, kept")
+    _press(page, "Next pile")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
+    assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [
+        "DSCF2042, our pick, kept",
+        "DSCF2041, kept",
+        "DSCF2043, set aside",
+    ]
+    assert all("left_only=false" in asked for asked in world.asked[-2:])
+
+    page.get_by_role("link", name="Home").click()
+    expect(page.locator("main h1")).to_have_text("Home")
+    expect(page.locator(".hints")).to_be_hidden()
+
+
+# --- Pictures ----------------------------------------------------------------------------
+
+
+def test_the_preview_replaces_the_thumbnail(page: Page) -> None:
+    world = _world(page)
+    world.holding = True
+    world.open()
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/thumb")
+    _shown(page, _big(page))
+    _until(page, lambda: PICK in world.previews)
+    world.release()
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/preview")
+    _shown(page, _big(page))
+    # Once the pile is drawn, the next pile's pick is asked for, so that it is there at once.
+    _until(page, lambda: 2050 in world.previews)
+    world.release()
+
+
+def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> None:
+    """Review Focus 5: a 503 keeps the thumbnail and asks again, a 422 says why in words, a
+    missing thumbnail leaves the mat."""
+    world = _world(page)
+    busy = {"error": {"code": "busy_pictures", "message": "Culler is busy with pictures."}}
+    world.preview_plan[PICK] = [(503, busy)] * 3
+    broken = {"error": {"code": "unreadable", "message": "Couldn't read the file: it is damaged."}}
+    world.preview_plan[2041] = [(422, broken)] * 20
+    world.no_thumb = {2043}
+    world.open()
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/thumb")
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/preview", timeout=8000)
+    assert world.preview_plan[PICK] == []  # it asked again after each
+
+    _shot(page, "2041").click()
+    expect(_reason(page)).to_have_text("DSCF2041 Couldn't read the file: it is damaged.")
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2041/thumb")
+    page.wait_for_timeout(1500)
+    assert world.previews.count(2041) <= 2  # no asking again for a file that can't be read
+
+    frame = _shot(page, "2043").locator(".pile-shot-frame")
+    expect(frame.locator("img")).to_be_hidden()
+    assert _css_of(frame, "background-color") == _token(page, "photo-mat")
+    _shot(page, "2043").click()
+    expect(_reason(page)).to_have_text("DSCF2043 is blurry, probably a miss.")
+    _only_failed_requests(problems)
+
+
+def test_a_pile_without_any_pictures(page: Page, problems: list[str]) -> None:
+    pile = _pile(1, "burst", *[_photo(800 + n, f"IMG_{n}.JPG", has_thumb=False) for n in range(2)])
+    world = PileWorld(page, (_library(1, "2023"), [pile]))
+    world.preview_plan = {
+        800 + n: [(404, {"error": {"code": "no_picture", "message": "No."}})] * 5 for n in range(2)
+    }
+    world.open()
+    expect(_shots(page).locator("img")).to_have_count(0)
+    expect(page.locator("main .pile-photo .photo-frame")).to_be_visible()
+    _round_trip(page)
+    expect(_big(page)).to_be_hidden()
+    _only_failed_requests(problems)
+
+
+@pytest.mark.parametrize("width", [1440, 1024, 800])
+def test_a_pile_of_40_shots(page: Page, width: int) -> None:
+    """Review Focus 5: the shots card scrolls in itself, nothing scrolls sideways."""
+    page.set_viewport_size({"width": width, "height": 900})
+    many = _pile(
+        1,
+        "burst",
+        *[_photo(900 + n, f"DSCF{900 + n}.JPG", f"{DAY} 07:00:{n:02}") for n in range(40)],
+    )
+    PileWorld(page, (_library(1, "2023"), [many])).open()
+    expect(_shots(page)).to_have_count(40)
+    shots = page.locator("main .pile-shots")
+    assert shots.evaluate("(list) => list.scrollHeight > list.clientHeight + 10")
+    fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+    assert page.evaluate(fits)
+    assert page.evaluate(STICKS_OUT) == []
+    if width == 1440:
+        assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
+        expect(_title(page)).to_have_text("Burst of 40 at 7:00am")
+        expect(_card(page, "Burst of 40 at 7:00am").locator("p:not(.pile-meta)")).to_contain_text(
+            "40 shots in 39 seconds."
+        )
+        shoot(page, "bursts-40")
+
+
+def test_names_with_html_in_them(page: Page) -> None:
+    pile = _pile(
+        1,
+        "burst",
+        _photo(1, f"{HTML}.JPG", f"{DAY} 07:00:00", note="Our pick", line="is our best guess."),
+        _photo(2, f"{HTML}2.JPG", f"{DAY} 07:00:01"),
+    )
+    world = PileWorld(page, (_library(1, HTML), [pile, _plain(2)]))
+    world.open()
+    expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
+    expect(_shots(page).locator(".pile-shot-name")).to_have_text([HTML, f"{HTML}2"])
+    expect(_shots(page).locator("img").first).to_have_attribute("alt", f"{HTML}, our pick")
+    expect(_big(page)).to_have_attribute("alt", f"{HTML}, our pick")
+    _press(page, "Next pile")
+    _press(page, "Back")
+    expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
+    expect(page.locator("main img:not([src^='/api/photos/'])")).to_have_count(0)
+
+
+def test_short_names(page: Page) -> None:
+    """B10: the digits at the end when every name has the same text before them."""
+    mixed = _pile(
+        1, "burst", _photo(1, "DSCF0001.JPG"), _photo(2, "IMG_0002.JPG"), _photo(3, "DSCF.JPG")
+    )
+    PileWorld(page, (_library(1, "2023"), [mixed])).open()
+    expect(_shots(page).locator(".pile-shot-name")).to_have_text(["DSCF0001", "IMG_0002", "DSCF"])
+
+
+# --- Home, and what is asked -------------------------------------------------------------
+
+
+def test_home_links_to_bursts(page: Page) -> None:
+    """Sketch E: Bursts and Lookalikes go to the Bursts screen when there is something there."""
+    first, second = _reference_world()
+    first[0].update(bursts=40, lookalikes=0)
+    second[0].update(bursts=48, lookalikes=10)
+    PileWorld(page, first, second).open("home")
+    for title in ("Bursts", "Lookalikes"):
+        link = _card(page, title).get_by_role("link", name="Go through them")
+        expect(link).to_have_attribute("href", "#/bursts")
+    copies = _card(page, "Copies")
+    expect(copies.get_by_role("link")).to_have_count(0)
+    expect(copies).to_contain_text("You can go through them here soon.")
+    _card(page, "Bursts").get_by_role("link", name="Go through them").click()
+    expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
+
+
+def test_home_without_bursts_has_no_link(page: Page) -> None:
+    PileWorld(page, (_library(1, "2023", bursts=0, lookalikes=3), [])).open("home")
+    expect(_card(page, "Bursts").get_by_role("link")).to_have_count(0)
+    expect(_card(page, "Lookalikes").get_by_role("link", name="Go through them")).to_have_count(1)
+
+
+def test_only_piles_on_screen_and_next_are_asked_for(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    for _ in range(3):
+        _press(page, "Next pile")
+        _round_trip(page)
+    _press(page, "Back")
+    _round_trip(page)
+    mine = [asked for asked in world.asked if "kind=" not in asked]  # Home's are by kind
+    assert mine
+    assert all("limit=2" in asked for asked in mine)
+    assert all("left_only=" in asked for asked in mine)
+
+
+def test_a_new_scan_loads_the_pile_again(page: Page) -> None:
+    """Another tab looked again: the pile on screen is asked for again."""
+    world = _world(page)
+    world.open()
+    _shot(page, "2043").click()
+    world.piles[2][54] = _reference(_2043="set_aside")
+    world.libraries[1] = {**world.libraries[1], "last_scan": 2.5}
+    world.job = _job("done", library_id=2, step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # it comes to the front
+    expect(_shot(page, "2043").locator(".pile-shot-frame")).to_have_css("opacity", "0.55")
+    expect(_shot(page, "2043")).to_have_attribute("aria-pressed", "true")  # the same shot
+
+
+def test_new_counts_alone_dont_load_the_pile_again(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    before = [asked for asked in world.asked if "kind=" not in asked]
+    world.libraries[1] = {**world.libraries[1], "keep": 500}
+    world.job = _job("done", library_id=2, kind="move", step=None)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(_card(page, "So far").locator("dd").first).to_have_text("1,100")
+    assert [asked for asked in world.asked if "kind=" not in asked] == before
+
+
+def test_leaving_stops_the_timers(page: Page, problems: list[str]) -> None:
+    world = _world(page)
+    busy = {"error": {"code": "busy_pictures", "message": "Busy."}}
+    world.preview_plan[PICK] = [(503, busy)] * 20
+    world.open()
+    _until(page, lambda: world.previews.count(PICK) >= 2)
+    page.get_by_role("link", name="Home").click()
+    expect(page.locator("main h1")).to_have_text("Home")
+    asked = world.previews.count(PICK)
+    page.wait_for_timeout(2500)
+    assert world.previews.count(PICK) == asked
+    _only_failed_requests(problems)
+
+
+def test_a_pile_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
+    world = _world(page)
+    sorry = {
+        "error": {"code": "unexpected", "message": "Something went wrong in Culler. Try again."}
+    }
+    page.route(
+        re.compile(r"/api/libraries/\d+/piles\?left_only"),
+        lambda route: route.fulfill(status=500, json=sorry),
+    )
+    world.open()
+    expect(page.locator("main")).to_contain_text("Something went wrong in Culler. Try again.")
+    page.unroute(re.compile(r"/api/libraries/\d+/piles\?left_only"))
+    page.get_by_role("button", name="Try again").click()
+    expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
+    _only_failed_requests(problems)

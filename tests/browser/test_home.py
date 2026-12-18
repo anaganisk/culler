@@ -25,6 +25,7 @@ Json = dict[str, Any]
 BUSY: Final = "Culler is busy with something else. You can go on when it's done."
 NOT_KNOWN: Final = "Not known yet. Culler hasn't finished looking."
 SOON: Final = "You can go through them here soon."
+GO: Final = "Go through them"
 STOPPING: Final = "Stopping. Culler finishes what it has started first."
 RECOVERY_FAILED: Final = (
     "Culler couldn't finish a move that was cut short. It tries again the next time Culler "
@@ -270,15 +271,17 @@ def test_home_when_nothing_is_decided_yet(page: Page) -> None:
         "Bursts",
         "48",
         "times you took several shots in a row",
-        SOON,
+        GO,
     ]
     assert _texts(_card(page, "Lookalikes")) == [
         "Lookalikes",
         "10",
         "piles of photos that look nearly the same",
-        SOON,
+        GO,
     ]
-    expect(page.locator("main a")).to_have_count(0)  # those screens don't exist yet
+    # Bursts and lookalikes are gone through on the Bursts screen; Copies has none yet.
+    expect(page.locator("main a")).to_have_text([GO, GO])
+    expect(page.locator("main a").first).to_have_attribute("href", "#/bursts")
     assert _texts(_card(page, "Libraries")) == [
         "Libraries",
         "Wedding copy",
@@ -682,7 +685,7 @@ def test_photos_on_home(page: Page) -> None:
     ]
     assert [p["alt"] for p in _pictures(_card(page, "Lookalikes"))] == ["Beach.jpg", "Beach 2.jpg"]
     assert _texts(copies) == ["Copies", "124", "photos you have more than once", SOON]
-    expect(page.locator("main a")).to_have_count(0)  # not links yet
+    expect(page.locator("main a img")).to_have_count(0)  # not links yet
     expect(page.locator("main img").first).not_to_have_attribute("style", re.compile("."))
     # A small limit, from the endpoints there are.
     assert sorted(set(world.groups)) == [
@@ -914,9 +917,9 @@ def test_without_a_library_it_is_always_first_run(page: Page, screen: str) -> No
 
 def test_other_screens_are_coming_soon(page: Page) -> None:
     """Also while an update runs, which Home shows."""
-    World(page, _library(), job=_job(done=1, total=4)).open("bursts")
+    World(page, _library(), job=_job(done=1, total=4)).open("copies")
     heading = page.get_by_role("heading", level=1)
-    expect(heading).to_have_text("Bursts")
+    expect(heading).to_have_text("Copies")
     expect(page.locator("main")).to_contain_text("Coming soon")
     shoot(page, "soon")
     page.get_by_role("link", name="Home").click()
@@ -1192,11 +1195,11 @@ def test_tab_reaches_every_button(page: Page) -> None:
     World(page, _library(), _library(2, "2024")).open()
     page.get_by_role("button", name="Dark theme").focus()
     reached = []
-    for _ in range(3):
+    for _ in range(5):
         page.keyboard.press("Tab")
         reached.append(page.evaluate("document.activeElement.id"))
         outline = [_css(page, ":focus", f"outline-{name}") for name in ("width", "offset")]
         assert outline == ["2px", "2px"]
-    assert reached == ["look-1", "look-2", "add"]
+    assert reached == ["go-bursts", "go-lookalikes", "look-1", "look-2", "add"]
     page.locator("#look-1").focus()
     shoot(page, "home-focus")
