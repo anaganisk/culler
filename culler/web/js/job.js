@@ -40,6 +40,10 @@ export async function startJob(path, body) {
  * H7: sends the request that starts a removal job (answered at once, with the job), and
  * resolves with that job, by its id, once it is done or has failed. Jobs that ended before it,
  * and it while it runs, are passed by. A refusal throws the ApiError, as `post` does.
+ * Only the running or last job can be asked for. Ids only grow within a run of Culler (another
+ * run loses the page), so a newer job means this one ended unseen: it resolves as
+ * `{...started, state: "lost", result: null}`. A caller then closes its dialog without a toast
+ * and loads again what it shows, which tells what happened.
  */
 export async function runJob(path, body) {
   let started;
@@ -54,9 +58,10 @@ export async function runJob(path, body) {
       seen: undefined,
       waiting: true,
       onChange: (job) => {
-        if (job?.id !== started.id || !ENDED.includes(job.state)) return;
+        const lost = job !== null && job.id > started.id;
+        if (!lost && (job?.id !== started.id || !ENDED.includes(job.state))) return;
         watchers.delete(waiter);
-        resolve(job);
+        resolve(lost ? { ...started, state: "lost", result: null } : job);
       },
     };
     watchers.add(waiter);

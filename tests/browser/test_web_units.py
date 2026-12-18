@@ -720,3 +720,30 @@ def test_grid_tiles_and_pager(page: Page) -> None:
         "Photos 121\u2013240 of 52,310Previous pageNext page",
         [None, "true"],
     ]
+
+
+# The same, but a promise that never ends fails the test instead of hanging it.
+RUN_JOB_OR_STUCK: Final = """async () => {
+  const { runJob } = await import("/app/js/job.js");
+  const stuck = new Promise((done) => setTimeout(() => done("still waiting"), 5000));
+  return Promise.race([runJob("/api/batches/3/put-back", { photo_ids: null }), stuck]);
+}"""
+
+
+def test_run_job_gives_up_when_another_job_took_over(page: Page) -> None:
+    """Job ids only grow (jobs.py). Once a newer job is the one asked for, job 7 ended unseen:
+    it resolves as "lost", so its dialog never stays locked."""
+    ready(page)
+    started = {"id": 7, "kind": "put_back", "state": "running", "error": None, "result": None}
+    answers: list[dict[str, Any]] = [started, {**started, "id": 8, "kind": "update"}]
+    asked: list[int] = []
+
+    def job(route: Any) -> None:
+        one = answers[min(len(asked), len(answers) - 1)]
+        asked.append(one["id"])
+        route.fulfill(json={"job": one})
+
+    page.route("**/api/batches/3/put-back", lambda route: route.fulfill(status=202, json=started))
+    page.route(re.compile(r"/api/job$"), job)
+    assert page.evaluate(RUN_JOB_OR_STUCK) == {**started, "state": "lost", "result": None}
+    assert asked[:2] == [7, 8]
