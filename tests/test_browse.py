@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -557,7 +558,7 @@ def test_copies_count_every_file_except_the_keepers(rows: Rows) -> None:
     assert (page.total, page.next, page.bytes_back) == (2, first, 307 + 3)
     [only] = page.sets
     assert (only.id, only.keeper_photo_id) == (first, keeper)
-    assert [p.id for p in only.photos] == [keeper, pair, single]
+    assert [m.photo.id for m in only.photos] == [keeper, pair, single]
     page = browse.copies_page(rows.conn, library, after=page.next, limit=1)
     assert (page.total, page.next, page.bytes_back) == (2, None, 310)
     assert (page.sets[0].id, page.sets[0].keeper_photo_id) == (second, more[1])
@@ -573,7 +574,82 @@ def test_a_set_whose_keeper_was_moved_away_keeps_another(rows: Rows) -> None:
     rows.hold(library, keeper)
     page = browse.copies_page(rows.conn, library, limit=9)
     assert (page.sets[0].keeper_photo_id, page.bytes_back) == (raw, 5)
-    assert [p.id for p in page.sets[0].photos] == [plain, raw]
+    assert [m.photo.id for m in page.sets[0].photos] == [raw, plain]
+
+
+def test_copies_left_only_and_place(rows: Rows) -> None:
+    library = rows.library()
+    sets = [
+        rows.copies(library, [a, b], keeper=a)
+        for a, b in ((rows.photo(library), rows.photo(library)) for _ in range(4))
+    ]
+    for photo in (1, 2):  # the first set is decided
+        rows.conn.execute("UPDATE photos SET flag = ? WHERE id = ?", (KEEP, photo))
+    rows.conn.execute("UPDATE photos SET flag = ? WHERE id = 3", (SET_ASIDE,))  # half of the 2nd
+
+    def seen(**kw: Any) -> list[tuple[int, int, bool]]:
+        page = browse.copies_page(rows.conn, library, limit=9, **kw)
+        assert (page.total, page.left) == (4, 3)
+        return [(s.id, s.place, s.left) for s in page.sets]
+
+    every = seen()
+    assert every == [
+        (sets[0], 1, False),
+        (sets[1], 2, True),
+        (sets[2], 3, True),
+        (sets[3], 4, True),
+    ]
+    assert seen(left_only=True) == every[1:]
+    paged = browse.copies_page(rows.conn, library, after=sets[1], limit=1, left_only=True)
+    assert [(s.id, s.place) for s in paged.sets] == [(sets[2], 3)]
+    assert paged.next == sets[2]  # the cursor is the last one shown
+    rows.hold(library, 7)  # a set of one is no set: the later ones keep counting from 1
+    page = browse.copies_page(rows.conn, library, limit=9)
+    assert [(s.id, s.place) for s in page.sets] == [(sets[0], 1), (sets[1], 2), (sets[2], 3)]
+
+
+def test_copy_members_in_rank_order_with_bytes(rows: Rows) -> None:
+    library = rows.library()
+    plain = rows.photo(library, "a.jpg", size=5)
+    raw = rows.photo(library, "b.jpg", "b.cr3", "b.xmp", size=40)
+    keeper = rows.photo(library, "c.jpg", size=7)
+    rows.copies(library, [plain, raw, keeper], keeper=keeper)
+    [only] = browse.copies_page(rows.conn, library, limit=9).sets
+    assert only.keeper_photo_id == keeper
+    assert [(m.photo.id, m.bytes) for m in only.photos] == [(keeper, 7), (raw, 120), (plain, 5)]
+
+
+def _two_copies(
+    rows: Rows, ours: list[str], other: list[str], ours_mtime: int, other_mtime: int
+) -> browse.CopySet:
+    library = rows.library(f"/photos/{next(itertools.count())}{ours}{other}")
+    a, b = rows.photo(library, *ours), rows.photo(library, *other)
+    rows.conn.execute("UPDATE files SET mtime_ns = ? WHERE photo_id = ?", (ours_mtime, a))
+    rows.conn.execute("UPDATE files SET mtime_ns = ? WHERE photo_id = ?", (other_mtime, b))
+    rows.copies(library, [a, b], keeper=a)
+    return browse.copies_page(rows.conn, library, limit=9).sets[0]
+
+
+@pytest.mark.parametrize(
+    ("ours", "other", "mine", "theirs", "why"),
+    [
+        (["a.jpg", "a.cr3"], ["b.jpg"], 9, 1, "is our pick: it has its RAW file with it."),
+        (["a.jpg", "a.xmp"], ["b.jpg"], 9, 1, "is our pick: it has an edits file (XMP) beside it."),
+        (["a.jpg"], ["b.jpg"], 1, 9, "is our pick: it is the oldest copy."),
+        (["a.jpg"], ["b.jpg"], 5, 5, "is our pick. The copies are all the same."),
+    ],
+)
+def test_why_our_pick(
+    rows: Rows, ours: list[str], other: list[str], mine: int, theirs: int, why: str
+) -> None:
+    assert _two_copies(rows, ours, other, mine, theirs).why == why
+
+
+def test_why_when_every_copy_has_a_raw(rows: Rows) -> None:
+    both = _two_copies(rows, ["a.jpg", "a.cr3"], ["b.jpg", "b.cr3"], 1, 9)
+    assert both.why == "is our pick: it is the oldest copy."
+    both = _two_copies(rows, ["a.jpg", "a.cr3", "a.xmp"], ["b.jpg", "b.cr3", "b.xmp"], 5, 5)
+    assert both.why == "is our pick. The copies are all the same."
 
 
 # --- Libraries -----------------------------------------------------------------------------
@@ -885,6 +961,7 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
     here = f"/api/libraries/{library}"
     middle = browse.photos_page(conn, library, limit=500).next
     mid_pile = int(conn.execute("SELECT max(id) / 2 FROM stacks").fetchone()[0])
+    mid_set = int(conn.execute("SELECT max(id) / 2 FROM copy_sets").fetchone()[0])
     times = {
         "GET photos": _seconds(lambda: _get(http, f"{here}/photos")),
         "GET piles": _seconds(lambda: _get(http, f"{here}/piles")),
@@ -892,6 +969,9 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
             lambda: _get(http, f"{here}/piles?left_only=true&after={mid_pile}&limit=100")
         ),
         "GET copies": _seconds(lambda: _get(http, f"{here}/copies")),
+        "GET copies left_only, from the middle": _seconds(
+            lambda: _get(http, f"{here}/copies?left_only=true&after={mid_set}&limit=100")
+        ),
         "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
         "photos": _seconds(lambda: browse.photos_page(conn, library, limit=200)),
         "photos, 500 from the middle": _seconds(
@@ -903,6 +983,9 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
             lambda: browse.piles_page(conn, library, limit=20, left_only=True)
         ),
         "copies": _seconds(lambda: browse.copies_page(conn, library, limit=20)),
+        "copies, left_only": _seconds(
+            lambda: browse.copies_page(conn, library, limit=20, left_only=True)
+        ),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))

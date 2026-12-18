@@ -15,6 +15,7 @@ from culler.server.errors import ApiError
 from culler.server.routes_read import FLAGS, Id, Mark
 
 PILE_CHANGED: Final = "This pile changed. Look at it again."
+COPIES_CHANGED: Final = "These copies changed. Look at them again."
 PICK_SET_ASIDE: Final = "You set our pick aside. Choose one to keep first."
 
 PhotoId = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]  # what SQLite can hold
@@ -33,6 +34,15 @@ class SeenPile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pick_photo_id: PhotoId
+    photo_ids: Annotated[list[PhotoId], Field(min_length=1)]
+
+
+class SeenCopies(BaseModel):
+    """The copies as the user saw them, and the one they keep."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    photo_id: PhotoId
     photo_ids: Annotated[list[PhotoId], Field(min_length=1)]
 
 
@@ -63,6 +73,14 @@ def router(ctx: ServerContext) -> APIRouter:
             raise ApiError(409, "pile_changed", PILE_CHANGED) from exc
         except marks.PickSetAside as exc:
             raise ApiError(409, "pick_set_aside", PICK_SET_ASIDE) from exc
+
+    @api.post("/copy-sets/{set_id}/keep")
+    def keep_copy(set_id: Id, body: SeenCopies) -> marks.KeepPickResult:
+        try:
+            with ctx.jobs.marking():
+                return marks.keep_copy(ctx.catalog, set_id, body.photo_id, body.photo_ids)
+        except marks.CopiesChanged as exc:
+            raise ApiError(409, "copies_changed", COPIES_CHANGED) from exc
 
     @api.get("/preferences")
     def get_preferences() -> Preferences:

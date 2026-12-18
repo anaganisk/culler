@@ -160,10 +160,19 @@ class CurrentPile:
 
 
 @dataclass(frozen=True)
+class CopyMember:
+    photo: PhotoCard
+    bytes: int  # its present files, sidecars too
+
+
+@dataclass(frozen=True)
 class CopySet:
     id: int
     keeper_photo_id: int
-    photos: tuple[PhotoCard, ...]  # in id order
+    place: int  # 1-based among all shown sets of the library, decided or not
+    left: bool  # some copy has no mark yet
+    why: str  # what follows our pick's name (C3)
+    photos: tuple[CopyMember, ...]  # our pick first, then the rest in the order they rank
 
 
 @dataclass(frozen=True)
@@ -171,6 +180,7 @@ class CopyPage:
     sets: tuple[CopySet, ...]
     next: int | None
     total: int
+    left: int  # sets with a copy without a mark, in the whole library
     bytes_back: int  # the size of every copy except the keepers
 
 
@@ -603,12 +613,15 @@ def piles_page(
 
 # --- Copies --------------------------------------------------------------------------------
 
-# Each current photo of the library's copy sets: its size, its place in the set (1 is the one
-# to keep) and how many are in the set. If the keeper itself is gone from the set, the next
-# best is kept, by the rule that chose it (culler/group/copies.py).
-_RANKED: Final = f"""
+
+# Each current photo of the library's copy sets: its size, what ranks it and its place in the
+# set (1 is the one to keep). `scope` narrows the sets. If the keeper itself is gone from the
+# set, the next best is kept, by the rule that chose it (culler/group/copies.py).
+def _ranked(scope: str) -> str:
+    return f"""
     WITH copies AS (
         SELECT m.copy_set_id AS set_id, p.id AS photo_id, p.id = s.keeper_photo_id AS chosen,
+               p.flag = 0 AS unmarked,
                sum(f.size) AS bytes, max(f.role = 'raw') AS raw, max(f.role = 'xmp') AS xmp,
                min(f.mtime_ns) FILTER (WHERE f.role != 'xmp') AS mtime,
                min(f.rel_path) FILTER (WHERE f.role != 'xmp') AS path
@@ -616,45 +629,99 @@ _RANKED: Final = f"""
         JOIN copy_members m ON m.copy_set_id = s.id
         JOIN photos p ON p.id = m.photo_id
         JOIN files f ON f.photo_id = p.id AND f.state = 'present'
-        WHERE s.library_id = ? AND s.id > ? AND {CURRENT_SQL}
+        WHERE s.library_id = ? AND {scope} AND {CURRENT_SQL}
         GROUP BY m.copy_set_id, p.id
     ), ranked AS (
-        SELECT set_id, photo_id, bytes, count(*) OVER (PARTITION BY set_id) AS n,
+        SELECT set_id, photo_id, bytes, raw, xmp, mtime, count(*) OVER (PARTITION BY set_id) AS n,
+               max(unmarked) OVER (PARTITION BY set_id) AS undecided,
                row_number() OVER (PARTITION BY set_id ORDER BY
                    chosen DESC, raw DESC, xmp DESC, mtime, length(path), path) AS place
         FROM copies
     )"""
 
 
-def copies_page(
-    conn: sqlite3.Connection, library_id: int, *, after: int | None = None, limit: int
-) -> CopyPage:
-    """Copy sets in id order. `total` and `bytes_back` cover the whole library."""
-    with one_moment(conn):
-        total, bytes_back = conn.execute(
-            f"{_RANKED} SELECT count(*) FILTER (WHERE place = 1), "
-            "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) FROM ranked WHERE n > 1",
-            (library_id, 0),
-        ).fetchone()
-        keepers = {
-            int(r[0]): int(r[1])
-            for r in conn.execute(
-                f"{_RANKED} SELECT set_id, photo_id FROM ranked WHERE n > 1 AND place = 1 "
-                "ORDER BY set_id LIMIT ?",
-                (library_id, after or 0, limit + 1),
-            )
-        }
-        ids, next_id = _cut(list(keepers), limit)
-        members: dict[int, list[int]] = {i: [] for i in ids}
+_ALL_SETS: Final = "1"
+_THESE_SETS: Final = f"s.id IN {_IDS}"
+
+
+def current_copy_set(conn: sqlite3.Connection, set_id: int) -> tuple[int, ...] | None:
+    """The set's current photos as `copies_page` shows them (any order), or None if the set is
+    unknown or has fewer than two."""
+    row = conn.execute("SELECT library_id FROM copy_sets WHERE id = ?", (set_id,)).fetchone()
+    if row is None:
+        return None
+    ids = [
+        int(r[0])
         for r in conn.execute(
-            "SELECT m.copy_set_id, p.id FROM copy_members m JOIN photos p ON p.id = m.photo_id "
-            f"WHERE m.copy_set_id IN {_IDS} AND {CURRENT_SQL} ORDER BY p.id",
-            (json.dumps(ids),),
+            f"{_ranked('s.id = ?')} SELECT photo_id FROM ranked WHERE n > 1 ORDER BY place",
+            (int(row[0]), set_id),
+        )
+    ]
+    return tuple(ids) if ids else None
+
+
+def _why(members: Sequence[sqlite3.Row]) -> str:
+    """Why the first of these is our pick (C3): the first row that applies."""
+    pick, others = members[0], members[1:]
+    if pick["raw"] and not all(o["raw"] for o in others):
+        return "is our pick: it has its RAW file with it."
+    if pick["xmp"] and not all(o["xmp"] for o in others):
+        return "is our pick: it has an edits file (XMP) beside it."
+    if pick["mtime"] is not None and all(
+        o["mtime"] is not None and pick["mtime"] < o["mtime"] for o in others
+    ):
+        return "is our pick: it is the oldest copy."
+    return "is our pick. The copies are all the same."
+
+
+def copies_page(
+    conn: sqlite3.Connection,
+    library_id: int,
+    *,
+    after: int | None = None,
+    limit: int,
+    left_only: bool = False,
+) -> CopyPage:
+    """Copy sets in id order. `total`, `left` and `bytes_back` cover the whole library;
+    `place` is a set's position among all of them."""
+    with one_moment(conn):
+        total, left, bytes_back = conn.execute(
+            f"{_ranked(_ALL_SETS)} SELECT count(*) FILTER (WHERE place = 1), "
+            "count(*) FILTER (WHERE place = 1 AND undecided), "
+            "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) FROM ranked WHERE n > 1",
+            (library_id,),
+        ).fetchone()
+        rows = conn.execute(
+            f"{_ranked(_ALL_SETS)}, numbered AS (SELECT set_id, photo_id, undecided, "
+            "row_number() OVER (ORDER BY set_id) AS sno FROM ranked WHERE n > 1 AND place = 1) "
+            "SELECT set_id, photo_id, sno FROM numbered "
+            "WHERE set_id > ? AND (NOT ? OR undecided) ORDER BY set_id LIMIT ?",
+            (library_id, after or 0, left_only, limit + 1),
+        ).fetchall()
+        ids, next_id = _cut([int(r[0]) for r in rows], limit)
+        members: dict[int, list[sqlite3.Row]] = {i: [] for i in ids}
+        for r in conn.execute(
+            f"{_ranked(_THESE_SETS)} SELECT set_id, photo_id, bytes, raw, xmp, mtime FROM ranked "
+            "WHERE n > 1 ORDER BY set_id, place",
+            (library_id, json.dumps(ids)),
         ):
-            members[int(r[0])].append(int(r[1]))
-        cards = _cards(conn, [pid for photos in members.values() for pid in photos])
-        sets = tuple(CopySet(i, keepers[i], tuple(cards[p] for p in members[i])) for i in ids)
-        return CopyPage(sets, next_id, int(total), int(bytes_back))
+            members[int(r["set_id"])].append(r)
+        cards = _cards(conn, [int(m["photo_id"]) for mine in members.values() for m in mine])
+        sets = []
+        for r in rows[:limit]:
+            mine = members[int(r["set_id"])]
+            photos = tuple(CopyMember(cards[int(m["photo_id"])], int(m["bytes"])) for m in mine)
+            sets.append(
+                CopySet(
+                    id=int(r["set_id"]),
+                    keeper_photo_id=int(r["photo_id"]),
+                    place=int(r["sno"]),
+                    left=any(p.photo.flag == 0 for p in photos),
+                    why=_why(mine),
+                    photos=photos,
+                )
+            )
+        return CopyPage(tuple(sets), next_id, int(total), int(left), int(bytes_back))
 
 
 # --- Libraries -----------------------------------------------------------------------------

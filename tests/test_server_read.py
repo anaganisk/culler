@@ -974,17 +974,39 @@ def test_copies(seen: Api) -> None:
     bytes_back = 0
     for copies in seen.lib.m.copy_sets:
         found = by_photos[frozenset(map(seen.lib.photo_of, copies.files))]
-        assert set(found) == {"id", "keeper_photo_id", "photos"}
-        assert all(set(p) == PHOTO_KEYS for p in found["photos"])
+        assert set(found) == {"id", "keeper_photo_id", "place", "left", "why", "photos"}
+        assert all(set(p) == PHOTO_KEYS | {"bytes"} for p in found["photos"])
+        assert found["photos"][0]["id"] == found["keeper_photo_id"]
+        assert found["why"].startswith("is our pick")
         if copies.keeper is not None:
             assert found["keeper_photo_id"] == seen.lib.photo_of(copies.keeper)
         for photo in found["photos"]:
             if photo["id"] != found["keeper_photo_id"]:
                 files = seen.get(f"/api/photos/{photo['id']}")["files"]
                 bytes_back += sum(seen.lib.path(f["rel_path"]).stat().st_size for f in files)
+            assert photo["bytes"] == sum(
+                seen.lib.path(f["rel_path"]).stat().st_size
+                for f in seen.get(f"/api/photos/{photo['id']}")["files"]
+            )
+    assert [s["place"] for s in sets] == list(range(1, len(sets) + 1))
     page = seen.get(f"/api/libraries/{seen.lib.lib}/copies")
     assert (page["sets"], page["bytes_back"], page["next"]) == (sets, bytes_back, None)
+    assert page["left"] == page["total"] == len(sets)
     assert bytes_back > 0
+
+
+def test_copies_left_only(seen: Api) -> None:
+    path = f"/api/libraries/{seen.lib.lib}/copies"
+    every = seen.get(path, limit=100)
+    first = every["sets"][0]
+    set_flag(seen.lib.cat, [p["id"] for p in first["photos"]], KEEP)
+    left = seen.get(path, limit=100, left_only="true")
+    assert [s["id"] for s in left["sets"]] == [s["id"] for s in every["sets"][1:]]
+    assert (left["total"], left["left"]) == (every["total"], every["left"] - 1)
+    assert seen.get(path, limit=100)["sets"][0]["left"] is False
+    for query in ({"left_only": "maybe"}, {"after": 0}):
+        bad = seen.http.get(path, params=query)
+        assert bad.status_code == 422 and bad.json()["error"]["message"]
 
 
 # --- The Holding area ----------------------------------------------------------------------

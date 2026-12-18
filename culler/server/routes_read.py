@@ -234,21 +234,29 @@ def router(ctx: ServerContext) -> APIRouter:
         }
 
     @api.get("/libraries/{library_id}/copies")
-    def copies(library_id: Id, after: After = None, limit: PileLimit = 20) -> Json:
+    def copies(
+        library_id: Id, after: After = None, limit: PileLimit = 20, left_only: bool = False
+    ) -> Json:
         with _found():
             browse.check_library(catalog.conn, library_id)
-        page = browse.copies_page(catalog.conn, library_id, after=after, limit=limit)
+        page = browse.copies_page(
+            catalog.conn, library_id, after=after, limit=limit, left_only=left_only
+        )
         return {
             "sets": [
                 {
                     "id": copy_set.id,
                     "keeper_photo_id": copy_set.keeper_photo_id,
-                    "photos": [photo_json(p) for p in copy_set.photos],
+                    "place": copy_set.place,
+                    "left": copy_set.left,
+                    "why": copy_set.why,
+                    "photos": [{**photo_json(m.photo), "bytes": m.bytes} for m in copy_set.photos],
                 }
                 for copy_set in page.sets
             ],
             "next": page.next,
             "total": page.total,
+            "left": page.left,
             "bytes_back": page.bytes_back,
         }
 
