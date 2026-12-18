@@ -1,7 +1,9 @@
-// The Every photo screen (C8, sketches H, I and J): one library at a time, a page of 120 photos
-// in the server's order (time taken, then id; photos without a time last), the selected photo,
-// and filters. The screen never holds more than one page (C9): it keeps the cursors of the pages
-// before, not their photos. Marks only: nothing moves on disk.
+// The Every photo screen (C8, sketches H, I and J) and Keepers (S9, sketches W and X): one
+// library at a time, a page of 120 photos in the server's order (time taken, then id; photos
+// without a time last), the selected photo, and filters. Keepers is the same grid with only the
+// kept photos, no Show filter, and a note beside the filters. The screen never holds more than
+// one page (C9): it keeps the cursors of the pages before, not their photos. Marks only:
+// nothing moves on disk.
 
 import { ApiError, get, LIMIT } from "../api.js";
 import { openDeciding } from "../deciding.js";
@@ -42,6 +44,45 @@ const NOTHING = "No photos match these filters.";
 const NONE = "No photos found.";
 const CHOOSE = "Choose a photo to see it here.";
 
+/**
+ * What tells Every photo and Keepers apart. `title`: the heading. `show`: the mark every
+ * request asks for, without a Show filter; null for that filter. `countOf(library)`: the
+ * photos on the nav pill. `empty()`: what the grid card says with no photo and no filter.
+ * `note()`: a card beside the filters, or null.
+ */
+const EVERY_PHOTO = {
+  title: "Every photo",
+  show: null,
+  countOf: (library) => library.photos,
+  empty: () => [el("p", { class: "note nothing" }, NONE)],
+  note: () => null,
+};
+
+const KEEPERS = {
+  title: "Keepers",
+  show: "keep",
+  countOf: (library) => library.keep,
+  // Sketch X.
+  empty: () => [
+    el("p", { class: "note nothing" }, "No photos kept yet."),
+    el("p", { class: "note" }, "Photos you keep on Bursts, Copies, Soft or Every photo come here."),
+    el("a", { class: "set-aside-link", href: "#/bursts" }, "Go through bursts"),
+  ],
+  note: () =>
+    el(
+      "section",
+      { class: "card span-5 full lightroom-note" },
+      el("h2", {}, "Using Lightroom or another editor?"),
+      el(
+        "p",
+        {},
+        "Culler keeps your marks in its own catalog for now. Lightroom, Capture One and " +
+          "darktable can't see them until Culler writes XMP files, which comes in a later " +
+          "version.",
+      ),
+    ),
+};
+
 /** "2024-06" -> "June 2024" */
 function monthName(month) {
   const [year, n] = month.split("-");
@@ -55,6 +96,16 @@ function states(photo) {
   return [];
 }
 
+/** Every photo: every photo of the library shown, with the Show filter. */
+export function openEveryPhoto(options) {
+  return openPhotoGrid({ ...options, view: EVERY_PHOTO });
+}
+
+/** Keepers: the kept photos of the library shown (S9, S10). */
+export function openKeepers(options) {
+  return openPhotoGrid({ ...options, view: KEEPERS });
+}
+
 /**
  * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
  * job})` gives it the libraries as libraries.js has them: the page on screen is loaded again
@@ -62,18 +113,20 @@ function states(photo) {
  * nothing is drawn after it. `showKeys(on)`: whether P and X have something to do, only with a
  * photo selected. `changed()` is called after each mark, so that the counts are loaded again.
  * `showCount(text)` puts "52,310 photos", those of the library shown, on the nav pill.
+ * `view`: Every photo's or Keepers' (above).
  */
-export function openEveryPhoto({
+export function openPhotoGrid({
   render,
   showKeys = () => {},
   changed = () => {},
   showCount = () => {},
+  view,
 }) {
   let all = []; // every library
   let library = null; // the id of the one shown
   let seen = null; // its id and last scan, when its page was loaded: a new scan loads it again
   let named = null; // the libraries' ids and names, as the cards show them
-  let filters = { month: null, camera: null, show: "all" }; // null: any; "": without one
+  let filters = { month: null, camera: null, show: view.show ?? "all" }; // null: any; "": none
   let found = null; // GET /photo-filters for the library shown, once it is there
   let cursors = [null]; // the `after` of every page up to the one on screen; null for the first
   let page = null; // on screen: {photos, next, total}, the same object until it changes
@@ -90,6 +143,7 @@ export function openEveryPhoto({
   const asking = new Set(); // photo ids whose details are on their way
   let scans = 0; // counts new scans and libraries: details asked for before one are left behind
   let filtersKept = null; // {key, card}: the filters card, kept while its choices are the same
+  const note = view.note(); // made once: it never changes
   const moves = openMotion(); // a mark animates in
   const previews = openPreviews({ onMessage: (id) => selected === id && draw() });
   // One mark at a time, for the selected photo, by button or key (U10).
@@ -110,7 +164,7 @@ export function openEveryPhoto({
   });
   const stopKeys = onKeys({ p: keep, x: setAside });
 
-  render([el("h1", { class: "visually-hidden" }, "Every photo")]);
+  render([el("h1", { class: "visually-hidden" }, view.title)]);
 
   function update({ libraries }) {
     all = libraries ?? [];
@@ -121,7 +175,7 @@ export function openEveryPhoto({
       cursors = [null];
     }
     const shown = all.find((one) => one.id === library);
-    showCount(shown ? count(shown.photos, "photo") : null);
+    showCount(shown ? count(view.countOf(shown), "photo") : null);
     if (!shown) return;
     const names = JSON.stringify(all.map(({ id, name }) => [id, name]));
     const newNames = names !== named;
@@ -207,7 +261,8 @@ export function openEveryPhoto({
     const asked = seen;
     let answer;
     try {
-      answer = await get(`/api/libraries/${library}/photo-filters`, LIMIT);
+      const only = view.show ? `?show=${view.show}` : "";
+      answer = await get(`/api/libraries/${library}/photo-filters${only}`, LIMIT);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (!closed && asked === seen) toast(error.message);
@@ -264,7 +319,7 @@ export function openEveryPhoto({
     found = null;
     scans += 1;
     details.clear();
-    showCount(count(chosen.photos, "photo"));
+    showCount(count(view.countOf(chosen), "photo"));
     loadFilters();
     filter({ month: null, camera: null });
   }
@@ -337,7 +392,7 @@ export function openEveryPhoto({
       const top = tileList.scrollTop;
       const focused = tileList.contains(document.activeElement) ? document.activeElement : null;
       paintTiles();
-      render([gridCard(), selectedCard(), filtersCard()]);
+      render([gridCard(), selectedCard(), filtersCard(), note].filter(Boolean));
       tileList.scrollTop = top;
       focused?.focus({ preventScroll: true });
     }
@@ -369,19 +424,19 @@ export function openEveryPhoto({
 
   const nameOf = (id) => all.find((one) => one.id === id)?.name ?? "";
   const isFiltered = () =>
-    filters.month !== null || filters.camera !== null || filters.show !== "all";
+    filters.month !== null || filters.camera !== null || filters.show !== (view.show ?? "all");
 
   function gridCard() {
     const head = el(
       "div",
       { class: "grid-head" },
-      el("h1", {}, "Every photo"),
+      el("h1", {}, view.title),
       el("span", { class: "grid-library" }, nameOf(library)),
     );
     const look = "card span-7 rows-3 photo-grid";
     if (!page.photos.length) {
-      const nothing = el("p", { class: "note nothing" }, isFiltered() ? NOTHING : NONE);
-      return el("section", { class: look }, head, nothing);
+      const nothing = isFiltered() ? [el("p", { class: "note nothing" }, NOTHING)] : view.empty();
+      return el("section", { class: look }, head, ...nothing);
     }
     return el(
       "section",
@@ -450,13 +505,13 @@ export function openEveryPhoto({
       ],
       ["when", "When", whenChoices(), filters.month, (month) => filter({ month })],
       ["camera", "Camera", cameraChoices(), filters.camera, (camera) => filter({ camera })],
-      ["show", "Show", SHOWS, filters.show, (show) => filter({ show })],
+      view.show === null && ["show", "Show", SHOWS, filters.show, (show) => filter({ show })],
     ].filter(Boolean);
     const key = JSON.stringify(fields.map(([name, , list, value]) => [name, list, value]));
     if (filtersKept?.key !== key) {
       const card = el(
         "section",
-        { class: "card span-12 filters" },
+        { class: `card ${note ? "span-7" : "span-12"} filters` },
         el("h2", { class: "visually-hidden" }, "Filters"),
         el("div", { class: "filter-row" }, ...fields.map((one) => field(...one))),
       );

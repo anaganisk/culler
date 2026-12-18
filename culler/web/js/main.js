@@ -11,7 +11,7 @@ import { go, onRoute } from "./router.js";
 import { analysing } from "./screens/analysing.js";
 import { openBursts } from "./screens/bursts.js";
 import { openCopies } from "./screens/copies.js";
-import { openEveryPhoto } from "./screens/every_photo.js";
+import { openEveryPhoto, openKeepers } from "./screens/every_photo.js";
 import { firstRun } from "./screens/first_run.js";
 import { openFolderPicker } from "./screens/folder_picker.js";
 import { openHolding } from "./screens/holding.js";
@@ -62,6 +62,14 @@ const OWN = {
       ["S", "sharp areas", "sharp"],
     ],
     left: "soft_left",
+  },
+  keepers: {
+    open: openKeepers,
+    keys: [
+      ["P", "keep"],
+      ["X", "set aside"],
+    ],
+    left: null, // its pill has the kept photos of the library it shows, which it says itself
   },
   holding: {
     open: openHolding,
@@ -171,9 +179,9 @@ function show(what, cards) {
   setScreen(...cards());
 }
 
-/** Bursts, Copies, Soft, the Holding area and Every photo draw themselves, as their piles,
- * sets, photos and pages come. What is left is on the pill of Bursts, Copies and Soft; the
- * others put their count there themselves. */
+/** Bursts, Copies, Soft, Keepers, the Holding area and Every photo draw themselves, as their
+ * piles, sets, photos and pages come. What is left is on the pill of Bursts, Copies and Soft;
+ * the others put their count there themselves. */
 function showOwn(name) {
   const own = OWN[name];
   if (own.left) {

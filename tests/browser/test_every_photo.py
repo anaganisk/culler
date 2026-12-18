@@ -85,13 +85,14 @@ class PhotoWorld(CopyWorld):
         self.listed: list[str] = []  # the pages asked for, as "{library}?{query}"
         self.details: list[int] = []  # the photos asked for one by one
         self.filters_asked: list[int] = []
+        self.filter_queries: list[str] = []  # the filters asked for, as "{library}?{query}"
         # A photo's files, by id (GET /api/photos/{id}); one JPEG of 24 MB if not here
         self.files: dict[int, list[Json]] = {}
         # Answers made when asked for, and given only on release(): "details", "filters"
         self.holding: set[str] = set()
         self.held: list[tuple[Route, Json]] = []
         page.route(re.compile(r"/api/libraries/\d+/photos(\?|$)"), self._page)
-        page.route(re.compile(r"/api/libraries/\d+/photo-filters$"), self._filters)
+        page.route(re.compile(r"/api/libraries/\d+/photo-filters(\?|$)"), self._filters)
         page.route(re.compile(r"/api/photos/\d+$"), self._photo)
 
     def open(self, screen: str = "photos") -> None:
@@ -183,15 +184,25 @@ class PhotoWorld(CopyWorld):
         )
 
     def _filters(self, route: Route) -> None:
-        """browse.photo_filters: months oldest first, cameras most photos first, then name."""
+        """browse.photo_filters: months oldest first, cameras most photos first, then name;
+        only the photos with the mark `show` asks for (S3)."""
+        url = urlparse(route.request.url)
+        asked = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+        show = asked.get("show", "all")
+        if show not in SHOWS:
+            route.fulfill(status=422, json=INVALID)
+            return
         library_id = self._library_of(route)
         if library_id is None:
             return
         self.filters_asked.append(library_id)
+        self.filter_queries.append(f"{library_id}?{url.query}")
         months: dict[str, int] = {}
         cameras: dict[str, int] = {}
         no_time = no_camera = 0
         for photo in self.photos[library_id]:
+            if show != "all" and photo["mark"] != show:
+                continue
             month = _month(photo)
             if month:
                 months[month] = months.get(month, 0) + 1
