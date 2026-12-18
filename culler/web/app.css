@@ -1097,6 +1097,11 @@ p {
   align-self: flex-start;
 }
 
+/* The busy line sits above the reassurance and is centred, as it is. */
+.set-aside-card .note {
+  text-align: center;
+}
+
 /* The batches, newest first: a row each, the one shown with the 3 px bar at its left
    (sketch G's style). The list scrolls inside its card. */
 .batch-list {

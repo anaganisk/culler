@@ -86,9 +86,13 @@ def put_back_button(page: Page, n: int = 0) -> Locator:
 
 
 def reasons_in(dialog: Locator) -> list[tuple[str, str]]:
-    """Sketch P's or the Move dialog's reasons: each one's words and its names."""
+    """Sketch P's or the Move dialog's reasons: each one's words, then its names and the count
+    of photos Culler no longer knows, a line each."""
     return [
-        (r.locator(".reason-why").inner_text(), r.locator(".reason-names").inner_text())
+        (
+            r.locator(".reason-why").inner_text(),
+            "\n".join(r.locator(".reason-names").all_inner_texts()),
+        )
         for r in dialog.locator(".reason").all()
     ]
 

@@ -2,10 +2,9 @@
 // move grouped by why, and a batch's title. No requests; no elements but the reasons list.
 
 import { el } from "./dom.js";
-import { number } from "./text.js";
+import { count as counted, number } from "./text.js";
 import { clock } from "./when.js";
 
-const UNKNOWN = "A photo Culler no longer knows";
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -26,30 +25,36 @@ export function typedEmpty(text) {
 
 /**
  * H9: `items` ({name, reason}) by reason, in the order each reason first comes: how many, the
- * first `perReason` names, and how many more. A photo without a name is one Culler no longer
- * knows.
+ * first `perReason` names, how many more have names, and how many photos without a name
+ * (photos Culler no longer knows), counted once.
  */
 export function groupReasons(items, perReason = 5) {
   const groups = new Map();
   for (const { name, reason } of items) {
-    const group = groups.get(reason) ?? { reason, count: 0, names: [], more: 0 };
+    const group = groups.get(reason) ?? { reason, count: 0, names: [], more: 0, unknown: 0 };
     groups.set(reason, group);
     group.count += 1;
-    if (group.names.length < perReason) group.names.push(name ?? UNKNOWN);
+    if (name == null) group.unknown += 1;
+    else if (group.names.length < perReason) group.names.push(name);
     else group.more += 1;
   }
   return [...groups.values()];
 }
 
-/** Sketch P's list: "{reason} ({n})", then its names, "and {n} more". Text only. */
+/**
+ * Sketch P's list: "{reason} ({n})", then its names, "and {n} more", then "{n} photos Culler no
+ * longer knows" when some have no name. Text only.
+ */
 export function reasonsList(groups) {
-  const items = groups.map(({ reason, count, names, more }) => {
+  const items = groups.map(({ reason, count, names, more, unknown = 0 }) => {
     const shown = names.join(", ") + (more ? ` and ${number(more)} more` : "");
     return el(
       "li",
       { class: "reason" },
       el("p", { class: "reason-why" }, `${reason} (${number(count)})`),
-      el("p", { class: "reason-names" }, shown),
+      names.length > 0 && el("p", { class: "reason-names" }, shown),
+      unknown > 0 &&
+        el("p", { class: "reason-names" }, `${counted(unknown, "photo")} Culler no longer knows`),
     );
   });
   return el("ul", { class: "reasons" }, ...items);

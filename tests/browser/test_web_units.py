@@ -607,32 +607,56 @@ REASONS_LIST: Final = """async (groups) => {
 }"""
 
 
+REASON_LINES: Final = """async (groups) => {
+  const list = (await import("/app/js/removal.js")).reasonsList(groups);
+  return [...list.querySelectorAll(".reason")].map((r) =>
+    [...r.querySelectorAll("p")].map((p) => p.textContent));
+}"""
+
+
 def test_group_reasons(page: Page) -> None:
-    """H9: by reason in first-seen order, at most 5 names each, and how many more; a photo
-    without a name is one Culler no longer knows. Names and reasons stay text."""
+    """H9: by reason in first-seen order, at most 5 names each, and how many more; the photos
+    without a name are counted once, as photos Culler no longer knows. Names and reasons stay
+    text."""
     ready(page)
     changed = "It changed since Culler last looked. Scan again first."
     last = "It's the last photo left in its burst or lookalikes."
     items = [
         {"name": "A.JPG", "reason": changed},
         {"name": "B.JPG", "reason": last},
-        *({"name": f"C{n}.JPG", "reason": changed} for n in range(4)),
+        *({"name": f"C{n}.JPG", "reason": changed} for n in range(5)),
+        {"name": None, "reason": changed},
         {"name": None, "reason": changed},
     ]
     groups = removal(page, "groupReasons", items)
     assert groups == [
         {
             "reason": changed,
-            "count": 6,
+            "count": 8,
             "names": ["A.JPG", "C0.JPG", "C1.JPG", "C2.JPG", "C3.JPG"],
             "more": 1,
+            "unknown": 2,
         },
-        {"reason": last, "count": 1, "names": ["B.JPG"], "more": 0},
+        {"reason": last, "count": 1, "names": ["B.JPG"], "more": 0, "unknown": 0},
     ]
     assert removal(page, "groupReasons", items[-1:]) == [
-        {"reason": changed, "count": 1, "names": ["A photo Culler no longer knows"], "more": 0}
+        {"reason": changed, "count": 1, "names": [], "more": 0, "unknown": 1}
     ]
     assert removal(page, "groupReasons", items, 2)[0]["names"] == ["A.JPG", "C0.JPG"]
+    lines = page.evaluate(REASON_LINES, removal(page, "groupReasons", items))
+    assert lines == [
+        [
+            f"{changed} (8)",
+            "A.JPG, C0.JPG, C1.JPG, C2.JPG, C3.JPG and 1 more",
+            "2 photos Culler no longer knows",
+        ],
+        [f"{last} (1)", "B.JPG"],
+    ]
+    many = [{"name": None, "reason": changed}] * 1240
+    lines = page.evaluate(REASON_LINES, removal(page, "groupReasons", many))
+    assert lines == [[f"{changed} (1,240)", "1,240 photos Culler no longer knows"]]
+    lines = page.evaluate(REASON_LINES, removal(page, "groupReasons", items[-1:]))
+    assert lines == [[f"{changed} (1)", "1 photo Culler no longer knows"]]
     html = [{"reason": "<i>why</i>", "count": 1, "names": ["<b>x</b>"], "more": 0}]
     text, bold = page.evaluate(REASONS_LIST, html)
     assert "<b>x</b>" in text

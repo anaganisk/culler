@@ -398,11 +398,10 @@ def test_reasons_are_grouped_and_capped(page: Page) -> None:
     expect(dialog.locator(".move-blocked")).to_have_text("Culler won't move 400 photos:")
     first = ", ".join(f"A{n:05d}.JPG" for n in range(20_001, 20_006))
     second = ", ".join(f"B{n:05d}.JPG" for n in range(30_001, 30_006))
-    unknown = ", ".join(["A photo Culler no longer knows"] * 5)
     assert reasons_in(dialog) == [
         (f"{Reasons.LAST_IN_STACK} (200)", f"{first} and 195 more"),
         (f"{Reasons.CHANGED} (150)", f"{second} and 145 more"),
-        (f"{Reasons.MISSING} (50)", f"{unknown} and 45 more"),
+        (f"{Reasons.MISSING} (50)", "50 photos Culler no longer knows"),
     ]
     body = dialog.locator(".dialog-body")
     assert body.evaluate("(b) => b.scrollHeight > b.clientHeight")

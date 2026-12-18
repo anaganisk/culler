@@ -368,6 +368,9 @@ def test_the_set_aside_card(page: Page) -> None:
     page.reload()
     holding_drawn(page)
     expect(set_aside_card(page)).to_contain_text(BUSY)
+    # The busy line is centred, as the line under it is.
+    for line in (BUSY, "Nothing is deleted until you say so."):
+        expect(set_aside_card(page).get_by_text(line)).to_have_css("text-align", "center")
     expect(_move(page)).to_have_attribute("aria-disabled", "true")
     _move(page).click(force=True)
     round_trip(page)
