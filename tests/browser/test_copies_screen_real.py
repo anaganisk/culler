@@ -93,8 +93,8 @@ def test_the_first_set_of_a_real_library(
     [manifest_set] = [one for one in synthetic_library.copy_sets if set(one.files) == rel]
     pick = first["photos"][0]
     assert pick["id"] == first["keeper_photo_id"]
-    if manifest_set.keeper is not None:
-        assert f"{pick['folder']}/{pick['name']}" == manifest_set.keeper
+    assert manifest_set.keeper is not None  # the set with a rule for its keeper comes first
+    assert f"{pick['folder']}/{pick['name']}" == manifest_set.keeper
     app.open("copies")
     expect(page.locator("main .pile-meta span").first).to_have_text(f"1 of {answer['total']}")
     expect(page.locator("main .copy-row")).to_have_count(len(first["photos"]))

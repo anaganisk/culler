@@ -2,21 +2,17 @@
 // the libraries in the order they were added, their sets in id order (C4). Each request asks
 // for the set on screen and the one after it, no more.
 
-import { ApiError, get, LIMIT } from "../api.js";
+import { ApiError } from "../api.js";
 import { el } from "../dom.js";
 import { announce } from "../live.js";
+import { openPreviews } from "../previews.js";
 import { number } from "../text.js";
 import { openWalk } from "../walk.js";
 import * as copyCards from "./copy_cards.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
-const AGAIN = 1000; // ms, before a preview that was refused as busy is asked for again (B6)
-const TRIES = 10; // times a preview is asked for, at most
 const LABELS = { primary: "Keep this copy, set the others aside" };
-
-const thumbUrl = (id) => `/api/photos/${id}/thumb`;
-const previewUrl = (id) => `/api/photos/${id}/preview`;
 
 /**
  * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
@@ -40,10 +36,8 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   let turn = 0; // counts loads: only the last one counts
   let moving = false; // Back or Next set is under way
   let closed = false;
-  let big = null; // {id, img}: the big picture, kept while the same copy is on show
-  // photo id -> {state: "loading" | "shown" | "failed", tries, message, there}
-  const previews = new Map();
-  const timers = new Set();
+  // The big picture (B6). A file that can't be read says why, if it is on show.
+  const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
   const walk = openWalk({ list: "sets", libraries: () => libs });
   const thisYear = new Date().getFullYear();
 
@@ -71,8 +65,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
 
   function close() {
     closed = true;
-    timers.forEach(clearTimeout);
-    timers.clear();
+    previews.close();
   }
 
   // --- Loading sets: walk.js finds them ---------------------------------------------------
@@ -172,68 +165,14 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   // --- The copy on show (B6) -------------------------------------------------------------
 
   function bigPicture(photo) {
-    if (big?.id !== photo.id) {
-      const img = el("img", { onerror: () => (img.hidden = true) });
-      if (previews.get(photo.id)?.state === "shown") img.src = previewUrl(photo.id);
-      else if (photo.has_thumb) img.src = thumbUrl(photo.id);
-      else img.hidden = true;
-      big = { id: photo.id, img };
-    }
-    big.img.alt = copyCards.altText(photo, current.set, nameOf(current.library));
-    return big.img;
+    return previews.bigPicture(
+      photo,
+      copyCards.altText(photo, current.set, nameOf(current.library)),
+    );
   }
 
   function loadPreview(id) {
-    if (previews.has(id)) return;
-    const entry = { state: "loading", tries: 0, message: null, there: false };
-    previews.set(id, entry);
-    attempt(id, entry);
-  }
-
-  function attempt(id, entry) {
-    if (closed || previews.get(id) !== entry) return; // left behind by a new scan
-    entry.tries += 1;
-    const probe = new Image();
-    probe.onload = () => {
-      entry.state = "shown";
-      if (big?.id !== id) return;
-      big.img.src = previewUrl(id);
-      big.img.hidden = false;
-    };
-    probe.onerror = () => why(id, entry);
-    probe.src = previewUrl(id);
-  }
-
-  /** A picture says nothing of why it failed: the same request does. */
-  async function why(id, entry) {
-    try {
-      await get(previewUrl(id), LIMIT);
-      entry.state = "failed"; // an answer, but no picture
-      return;
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      if (closed) return;
-      // A picture now (status 200): it may have come between the two requests, so it is asked
-      // for once more. Twice is a picture the browser can't show; asking again won't help.
-      const busy = error.status === 503 && error.code === "busy_pictures";
-      const there = error.status === 200 && !entry.there;
-      if (error.status === 200) entry.there = true;
-      if (there) {
-        attempt(id, entry);
-      } else if (busy && entry.tries < TRIES) {
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          attempt(id, entry);
-        }, AGAIN);
-        timers.add(timer);
-      } else {
-        entry.state = "failed";
-        if (error.status === 422) {
-          entry.message = error.message;
-          if (shown === id) draw();
-        }
-      }
-    }
+    previews.load(id);
   }
 
   // --- Drawing ---------------------------------------------------------------------------
@@ -264,7 +203,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
         photo: { ...photo, line: copyCards.reasonLine(photo, set, name) },
         pick: set.keeper_photo_id,
         picture: bigPicture(photo),
-        message: previews.get(shown)?.message,
+        message: previews.message(shown),
         name: photo.name,
       }),
       copyCards.titleCard({

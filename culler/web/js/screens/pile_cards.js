@@ -180,20 +180,22 @@ export function sharpButton({ on, off, onToggle }) {
   return button;
 }
 
+/** A small pill such as Back or Next pile: off (`aria-disabled`) without an `action`. */
+export function moveButton(id, label, action) {
+  const button = el(
+    "button",
+    { class: "btn btn-small", id, type: "button", onclick: action ?? undefined },
+    label,
+  );
+  if (!action) {
+    button.classList.add("off");
+    button.ariaDisabled = "true";
+  }
+  return button;
+}
+
 /** Sketch A. `onBack` is off without a pile to go back to, `onNext` without another pile. */
 export function titleCard({ place, total, words, onBack, onNext }) {
-  const move = (id, label, action) => {
-    const button = el(
-      "button",
-      { class: "btn btn-small", id, type: "button", onclick: action ?? undefined },
-      label,
-    );
-    if (!action) {
-      button.classList.add("off");
-      button.ariaDisabled = "true";
-    }
-    return button;
-  };
   return el(
     "section",
     { class: "card span-5 pile-title" },
@@ -208,8 +210,8 @@ export function titleCard({ place, total, words, onBack, onNext }) {
     el(
       "div",
       { class: "pile-moves" },
-      move("back", "Back", onBack),
-      move("next-pile", "Next pile", onNext),
+      moveButton("back", "Back", onBack),
+      moveButton("next-pile", "Next pile", onNext),
     ),
   );
 }

@@ -4,7 +4,7 @@
 import { el } from "../dom.js";
 import { count, number, size } from "../text.js";
 import { countWord, dayName, parseTaken } from "../when.js";
-import { buttonName, check, stem, thumbnail } from "./pile_cards.js";
+import { buttonName, check, moveButton, stem, thumbnail } from "./pile_cards.js";
 
 /** Where a copy is: its folder, or the library's name for the library's own top folder. */
 export function folderOf(photo, library) {
@@ -40,18 +40,6 @@ export function reasonLine(photo, set, library) {
 export function titleCard({ set, place, total, thisYear, onBack, onNext }) {
   const taken = parseTaken(pickOf(set).taken_at);
   const n = set.photos.length;
-  const move = (id, label, action) => {
-    const button = el(
-      "button",
-      { class: "btn btn-small", id, type: "button", onclick: action ?? undefined },
-      label,
-    );
-    if (!action) {
-      button.classList.add("off");
-      button.ariaDisabled = "true";
-    }
-    return button;
-  };
   return el(
     "section",
     { class: "card span-5 pile-title" },
@@ -71,8 +59,8 @@ export function titleCard({ set, place, total, thisYear, onBack, onNext }) {
     el(
       "div",
       { class: "pile-moves" },
-      move("back", "Back", onBack),
-      move("next-set", "Next set", onNext),
+      moveButton("back", "Back", onBack),
+      moveButton("next-set", "Next set", onNext),
     ),
   );
 }

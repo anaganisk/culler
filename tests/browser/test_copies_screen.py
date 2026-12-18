@@ -117,7 +117,9 @@ def _reference_world() -> list[tuple[Json, list[Json]]]:
 
 class CopyWorld:
     """What the server says about libraries, copies and pictures, until the test changes it.
-    Its answers are the server's own (see test_copies_screen_real.py), refusals too."""
+    Its answers are the server's own (see test_copies_screen_real.py), refusals too. A library's
+    `keep`, `set_aside` and `set_aside_bytes` are those of its other photos: the marks of its
+    copies are added to them, as GET /api/libraries counts them."""
 
     def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
         self.page = page
@@ -143,7 +145,25 @@ class CopyWorld:
         expect(self.page.locator(shown)).to_have_count(1)
 
     def _libraries(self, route: Route) -> None:
-        route.fulfill(json={"libraries": self.libraries})
+        route.fulfill(json={"libraries": [self._counted(row) for row in self.libraries]})
+
+    def _counted(self, row: Json) -> Json:
+        photos = [photo for one in self.sets.get(row["id"], []) for photo in one["photos"]]
+        aside = [photo for photo in photos if photo["mark"] == "set_aside"]
+        return {
+            **row,
+            "keep": row["keep"] + sum(photo["mark"] == "keep" for photo in photos),
+            "set_aside": row["set_aside"] + len(aside),
+            "set_aside_bytes": row["set_aside_bytes"] + sum(photo["bytes"] for photo in aside),
+        }
+
+    def _seed(self, photo_id: int) -> int:
+        """Copies are the same photo: each is drawn as its set's pick."""
+        for sets in self.sets.values():
+            for one in sets:
+                if any(photo["id"] == photo_id for photo in one["photos"]):
+                    return int(one["keeper_photo_id"])
+        return photo_id
 
     @staticmethod
     def _query(route: Route) -> tuple[int, dict[str, str]] | None:
@@ -200,7 +220,7 @@ class CopyWorld:
         if photo in self.no_thumb:
             route.fulfill(status=404, json=NO_PICTURE)
         else:
-            route.fulfill(body=_picture(photo), content_type="image/jpeg")
+            route.fulfill(body=_picture(self._seed(photo)), content_type="image/jpeg")
 
     def _preview(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
@@ -210,7 +230,8 @@ class CopyWorld:
             status, answer = plan.pop(0)
             route.fulfill(status=status, json=answer)
         else:
-            route.fulfill(body=_picture(photo, 600, 400), content_type="image/jpeg")
+            picture = _picture(self._seed(photo), 600, 400)
+            route.fulfill(body=picture, content_type="image/jpeg")
 
 
 def _world(page: Page) -> CopyWorld:
@@ -417,6 +438,9 @@ def test_the_copies_list(page: Page) -> None:
     bar = pick.evaluate("(row) => getComputedStyle(row, '::before').backgroundColor")
     assert bar == _token(page, "ink")
     assert pick.evaluate("(row) => getComputedStyle(row, '::before').width") == "3px"
+    # The library counts its own marks, as the server does: 2043 set aside is 24 MB.
+    space = _card(page, "Space you'll get back")
+    expect(space.locator("dd").last).to_have_text("24 MB")
     shoot(page, "copies-set-aside")
 
     # Kept, by the user: "Kept" with a check, and our pick is still said.
@@ -512,7 +536,8 @@ def test_space_and_up_next(page: Page) -> None:
     world.open()
     space = _card(page, "Space you'll get back")
     # All but the copy on show (48 MB): 24 + 24. Every library's extra copies: 10 sets of the
-    # first and 1,229 of the second at 10 MB, and 48 MB of this one. Set aside: 1 + 2.1 GB.
+    # first and 1,229 of the second at 10 MB, and 48 MB of this one. Set aside: 1 + 2.1 GB of
+    # other photos, and a 10 MB copy of each of the 1,182 sets decided.
     assert _texts(space) == [
         "Space you'll get back",
         "From these copies",
@@ -520,7 +545,7 @@ def test_space_and_up_next(page: Page) -> None:
         "From every copy",
         "12.4 GB",
         "Set aside so far",
-        "3.1 GB",
+        "14.9 GB",
     ]
     _rows(page).nth(1).click()
     expect(space.locator("dd").first).to_have_text("72 MB")  # 48 + 24
@@ -629,7 +654,7 @@ def test_the_copies_states(page: Page) -> None:
     expect(_title(page)).to_have_text("Every copy is decided")
     assert _state(page) == [
         "Every copy is decided",
-        "Kept 1,094, set aside 603. Nothing is deleted until you say so.",
+        "Kept 1,096, set aside 606. Nothing is deleted until you say so.",
         "Go through them again",
     ]
     expect(page.locator(".hints")).to_be_hidden()
@@ -765,6 +790,17 @@ def test_only_two_sets_are_asked_for(page: Page) -> None:
     assert all("limit=2" in asked for asked in mine)
     others = [asked for asked in world.asked if asked not in mine]
     assert others and all(asked.endswith("?limit=4") for asked in others)  # Home's
+
+
+def test_copies_are_the_same_picture(page: Page) -> None:
+    """Byte for byte the same photo: the made-up server draws each copy as its set's pick."""
+    _world(page).open()
+    same = """async (ids) => Promise.all(ids.map(async (id) => {
+      const answer = await fetch(`/api/photos/${id}/preview`);
+      return [...new Uint8Array(await answer.arrayBuffer())].join();
+    }))"""
+    one, two, three, other = page.evaluate(same, [2042, 2043, 2044, 20030])
+    assert one == two == three != other
 
 
 def test_the_made_up_server_refuses_as_the_real_one_does(page: Page, problems: list[str]) -> None:

@@ -8,6 +8,8 @@ import pytest
 from playwright.sync_api import Browser, Page
 
 from tests.browser.conftest import shell_only
+from tests.browser.test_api import _only_failed_requests, _until
+from tests.fixtures.images import encode_jpeg, scene
 
 pytestmark = pytest.mark.browser
 
@@ -444,3 +446,55 @@ def test_button_names_of_a_pick_with_another_note(page: Page) -> None:
     ]
     pile = {"pick_photo_id": 2042, "photos": [photo(2042, None), photo(2043, "Softer")]}
     assert page.evaluate(NAMED_SHOTS, pile)[0] == ["2042, DSCF2042, our pick", ""]
+
+
+PREVIEWS: Final = """async (id) => {
+  const { openPreviews } = await import("/app/js/previews.js");
+  window.told = [];
+  window.previews = openPreviews({ onMessage: (one) => window.told.push(one) });
+  const img = window.previews.bigPicture({ id, has_thumb: true }, "DSCF2042, our pick");
+  document.body.append(img);
+  window.previews.load(id);
+  return [img.getAttribute("src"), img.alt];
+}"""
+
+
+def test_the_big_picture_shared_by_the_screens(page: Page, problems: list[str]) -> None:
+    """B6, once for Bursts and Copies: the thumbnail, then the preview; busy is asked again;
+    a file that can't be read says why; nothing is asked for once closed."""
+    ready(page)
+    asked: list[int] = []
+    plan: dict[int, list[tuple[int, Any]]] = {
+        1: [(503, {"error": {"code": "busy_pictures", "message": "Busy."}})],
+        2: [(422, {"error": {"code": "unreadable", "message": "It is damaged."}})] * 2,
+    }
+
+    def answer(route: Any) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        asked.append(photo)
+        if plan.get(photo):
+            status, body = plan[photo].pop(0)
+            route.fulfill(status=status, json=body)
+        else:
+            route.fulfill(body=_picture(), content_type="image/jpeg")
+
+    page.route("**/api/photos/*/preview", answer)
+    page.route("**/api/photos/*/thumb", lambda route: route.fulfill(body=_picture()))
+    assert page.evaluate(PREVIEWS, 1) == ["/api/photos/1/thumb", "DSCF2042, our pick"]
+    _until(
+        page, lambda: page.evaluate("document.querySelector('body > img').src").endswith("/preview")
+    )
+    assert asked == [1, 1, 1]  # the picture and why, then again a second later
+
+    page.evaluate(PREVIEWS, 2)
+    _until(page, lambda: page.evaluate("window.told.length") == 1)
+    assert page.evaluate("[window.told, window.previews.message(2)]") == [[2], "It is damaged."]
+    page.evaluate("window.previews.load(2)")  # asked once only, until clear()
+    page.evaluate("window.previews.clear(); window.previews.close(); window.previews.load(3)")
+    page.wait_for_timeout(200)
+    assert asked == [1, 1, 1, 2, 2]
+    _only_failed_requests(problems)  # the 503 and the 422s
+
+
+def _picture() -> bytes:
+    return encode_jpeg(scene(7, 300, 200))
