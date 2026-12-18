@@ -950,8 +950,7 @@ def test_piles_left_only(api: Api) -> None:
     assert [p["id"] for p in left["piles"]] == [p["id"] for p in every["piles"] if p["id"] != gone]
     assert (left["total"], left["left"]) == (every["total"], every["left"] - 1)
     assert api.get(path, limit=100)["piles"][0]["id"] == every["piles"][0]["id"]
-    bad = api.http.get(path, params={"left_only": "maybe"})
-    assert bad.status_code == 422 and bad.json()["error"]["message"]
+    _refused(api.http.get(path, params={"left_only": "maybe"}), 422, "invalid")
 
 
 def test_a_pile_is_left_until_every_photo_has_a_mark(api: Api) -> None:
@@ -1005,8 +1004,7 @@ def test_copies_left_only(seen: Api) -> None:
     assert (left["total"], left["left"]) == (every["total"], every["left"] - 1)
     assert seen.get(path, limit=100)["sets"][0]["left"] is False
     for query in ({"left_only": "maybe"}, {"after": 0}):
-        bad = seen.http.get(path, params=query)
-        assert bad.status_code == 422 and bad.json()["error"]["message"]
+        _refused(seen.http.get(path, params=query), 422, "invalid")
 
 
 # --- The Holding area ----------------------------------------------------------------------

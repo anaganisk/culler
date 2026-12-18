@@ -621,15 +621,23 @@ def test_copy_members_in_rank_order_with_bytes(rows: Rows) -> None:
     assert [(m.photo.id, m.bytes) for m in only.photos] == [(keeper, 7), (raw, 120), (plain, 5)]
 
 
+_LIBRARIES = itertools.count(1)
+
+
+def _copies_of(rows: Rows, *each: tuple[list[str], int]) -> browse.CopySet:
+    """One copy set; each copy is its files and their mtime. The first is our pick."""
+    library = rows.library(f"/photos/set {next(_LIBRARIES)}")
+    photos = [rows.photo(library, *files) for files, _ in each]
+    for photo, (_, mtime) in zip(photos, each, strict=True):
+        rows.conn.execute("UPDATE files SET mtime_ns = ? WHERE photo_id = ?", (mtime, photo))
+    rows.copies(library, photos, keeper=photos[0])
+    return browse.copies_page(rows.conn, library, limit=9).sets[0]
+
+
 def _two_copies(
     rows: Rows, ours: list[str], other: list[str], ours_mtime: int, other_mtime: int
 ) -> browse.CopySet:
-    library = rows.library(f"/photos/{next(itertools.count())}{ours}{other}")
-    a, b = rows.photo(library, *ours), rows.photo(library, *other)
-    rows.conn.execute("UPDATE files SET mtime_ns = ? WHERE photo_id = ?", (ours_mtime, a))
-    rows.conn.execute("UPDATE files SET mtime_ns = ? WHERE photo_id = ?", (other_mtime, b))
-    rows.copies(library, [a, b], keeper=a)
-    return browse.copies_page(rows.conn, library, limit=9).sets[0]
+    return _copies_of(rows, (ours, ours_mtime), (other, other_mtime))
 
 
 @pytest.mark.parametrize(
@@ -652,6 +660,31 @@ def test_why_when_every_copy_has_a_raw(rows: Rows) -> None:
     assert both.why == "is our pick: it is the oldest copy."
     both = _two_copies(rows, ["a.jpg", "a.cr3", "a.xmp"], ["b.jpg", "b.cr3", "b.xmp"], 5, 5)
     assert both.why == "is our pick. The copies are all the same."
+
+
+def test_why_when_only_our_pick_has_an_xmp_beside_a_raw_in_each(rows: Rows) -> None:
+    both = _two_copies(rows, ["a.jpg", "a.cr3", "a.xmp"], ["b.jpg", "b.cr3"], 5, 5)
+    assert both.why == "is our pick: it has an edits file (XMP) beside it."
+
+
+def test_why_oldest_needs_to_be_older_than_every_other_copy(rows: Rows) -> None:
+    one = ["a.jpg"]
+    tie = _copies_of(rows, (one, 5), (["b.jpg"], 5), (["c.jpg"], 9))
+    assert tie.why == "is our pick. The copies are all the same."
+    older = _copies_of(rows, (one, 1), (["b.jpg"], 5), (["c.jpg"], 9))
+    assert older.why == "is our pick: it is the oldest copy."
+    newer = _copies_of(rows, (one, 5), (["b.jpg"], 9), (["c.jpg"], 1))
+    assert newer.why == "is our pick. The copies are all the same."
+
+
+def test_copies_left_only_with_nothing_left_still_has_the_totals(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c, d = (rows.photo(library, size=s) for s in (1, 2, 3, 4))
+    rows.copies(library, [a, b], keeper=a)
+    rows.copies(library, [c, d], keeper=c)
+    rows.conn.execute("UPDATE photos SET flag = ?", (KEEP,))
+    page = browse.copies_page(rows.conn, library, limit=9, left_only=True)
+    assert (page.sets, page.next, page.total, page.left, page.bytes_back) == ((), None, 2, 0, 6)
 
 
 # --- Libraries -----------------------------------------------------------------------------

@@ -204,6 +204,26 @@ def test_a_pile_regrouped_since_it_was_read(api: Api) -> None:
 # --- Keep this copy -------------------------------------------------------------------------
 
 
+def test_a_copy_set_regrouped_since_it_was_read(api: Api) -> None:
+    """The twin of the pile test: the set keeps its id but not its copies."""
+    here = f"/api/libraries/{api.lib.lib}/copies"
+    sets = api.get(here, limit=100)["sets"]
+    [big] = [s for s in sets if len(s["photos"]) == 3]
+    pick, ids = big["keeper_photo_id"], [p["id"] for p in big["photos"]]
+    with api.lib.cat.write() as conn:  # one copy has left the set
+        conn.execute(
+            "DELETE FROM copy_members WHERE copy_set_id = ? AND photo_id = ?", (big["id"], ids[-1])
+        )
+    now = {s["id"]: s for s in api.get(here, limit=100)["sets"]}
+    assert len(now[big["id"]]["photos"]) == 2
+    _refused(_keep_copy(api.http, big["id"], pick, ids), 409, "copies_changed", COPIES_CHANGED)
+    assert set(flags(api.lib.cat)) == {NONE}
+
+    fresh = [p["id"] for p in now[big["id"]]["photos"]]
+    answer = _keep_copy(api.http, big["id"], pick, fresh).json()
+    assert answer["kept"] == [pick] and answer["set_aside"] == fresh[1:]
+
+
 def test_keep_this_copy(rows: Rows, http: TestClient) -> None:
     copy_set, (a, b, c) = make_copies(rows, NONE, SET_ASIDE, KEEP)
     _is(_keep_copy(http, copy_set, b, [a, b, c]), 200, {"kept": [b], "set_aside": [a]})
