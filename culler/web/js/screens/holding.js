@@ -1,8 +1,9 @@
-// The Holding area (H1 to H5, H10, H12, H13, sketches M, P, Q and R): one library at a time,
+// The Holding area (H1 to H5, H10 to H13, sketches M, O, P, Q and R): one library at a time,
 // its batches newest first, a page of 120 photos of the batch shown, the photos set aside and
 // not moved yet, and the notices. Moving them goes through the plan and the Move dialog (SAFETY
-// steps 1 and 2); Put them back, of a batch or of one photo, needs no dialog (question 5). The
-// screen holds one page at a time, as Every photo does (C9).
+// steps 1 and 2); Put them back, of a batch or of one photo, needs no dialog (question 5); Send
+// to Trash goes through its own dialog (step 3). The screen holds one page at a time, as Every
+// photo does (C9).
 
 import { ApiError, get, LIMIT, post } from "../api.js";
 import { el } from "../dom.js";
@@ -15,7 +16,8 @@ import * as cards from "./holding_cards.js";
 import { openMoveDialog } from "./move_dialog.js";
 import { stem } from "./pile_cards.js";
 import { problem } from "./problem.js";
-import { openWhatDidntHappen } from "./what_didnt_happen.js";
+import { openTrashDialog } from "./trash_dialog.js";
+import { openWhatDidntHappen, stillHeld } from "./what_didnt_happen.js";
 
 const PAGE = 120; // photos a page
 const IN_HOLDING = ["in the Holding area"]; // what a tile's name says after the name (C11)
@@ -311,11 +313,11 @@ export function openHolding({
       if (!closed) draw();
     }
     if (closed) return;
-    openMoveDialog({ library: of, plan, onDone: afterMove });
+    openMoveDialog({ library: of, plan, onDone: afterDialog });
   });
 
-  /** The dialog is through, or wants what is shown loaded again (H7). */
-  function afterMove(ended) {
+  /** The Move or Send to Trash dialog is through, or wants what is shown loaded again (H7). */
+  function afterDialog(ended) {
     if (closed) return;
     if (ended?.state === "done" && ended.result?.batch_id != null) wanted = ended.result.batch_id;
     changed();
@@ -361,11 +363,8 @@ export function openHolding({
         : `Put back ${count(restored.length, "photo")}`;
     if (restored.length > 0) toast(done);
     if (stayed.length === 0) return;
-    const line =
-      stayed.length === 1
-        ? "1 photo is still in the Holding area:"
-        : `${count(stayed.length, "photo")} are still in the Holding area:`;
-    openWhatDidntHappen({ title: restored.length ? done : NONE_BACK, line, items: stayed });
+    const title = restored.length ? done : NONE_BACK;
+    openWhatDidntHappen({ title, line: stillHeld(stayed.length), items: stayed });
   }
 
   const putBackOf = (batch) => pressOnce(() => putBack(batch, null));
@@ -377,6 +376,18 @@ export function openHolding({
   });
 
   const chosenPhoto = () => page?.photos.find(({ id }) => id === chosen) ?? null;
+
+  // --- Send to Trash (H11) -----------------------------------------------------------------
+
+  /**
+   * The dialog for `batch`, the row as drawn: what it sends is what the screen showed (H4).
+   * After it, the batches and the grid load from the start (H7).
+   */
+  const trashOf = (batch) =>
+    pressOnce(() => {
+      if (closed || busy() || removing) return;
+      openTrashDialog({ batch, library: libraryShown(), onDone: afterDialog });
+    });
 
   // --- Drawing -----------------------------------------------------------------------------
 
@@ -419,7 +430,15 @@ export function openHolding({
         move,
       }),
       batches?.length > 0 &&
-        cards.batchCard({ batches, shown, onChoose: chooseBatch, now, putBack: putBackOf, off }),
+        cards.batchCard({
+          batches,
+          shown,
+          onChoose: chooseBatch,
+          now,
+          putBack: putBackOf,
+          sendToTrash: trashOf,
+          off,
+        }),
       cards.explainerCard({ beside: showing }),
       showing && cards.noticesCard(notices),
     ];

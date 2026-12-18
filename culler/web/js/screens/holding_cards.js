@@ -73,12 +73,15 @@ export function gridCard({
   );
 }
 
-/** A small button of a removal: aria-disabled while `off`, never `disabled` (the focus). */
-function actionButton({ id, label, onclick, off, describedBy = null }) {
+/**
+ * A small button of a removal: aria-disabled while `off`, never `disabled` (the focus).
+ * `kind` "set-aside" for one that sends photos away (§7).
+ */
+function actionButton({ id, label, onclick, off, describedBy = null, kind = null }) {
   return el(
     "button",
     {
-      class: `btn btn-small${off ? " off" : ""}`,
+      class: `btn btn-small${kind ? ` btn-${kind}` : ""}${off ? " off" : ""}`,
       id,
       type: "button",
       onclick,
@@ -144,9 +147,10 @@ function librarySelect(libraries, chosen, onLibrary) {
 /**
  * In the Holding area (sketch M): the batches, newest first, each a button that shows it in the
  * grid, with the 3 px bar on the one shown. `onChoose(id)` on a press. Under each, Put them
- * back: `putBack(batch)` gives its onclick; off while `off` (H12).
+ * back and Send to Trash: `putBack(batch)` and `sendToTrash(batch)` give their onclick; off
+ * while `off` (H12).
  */
-export function batchCard({ batches, shown, onChoose, now, putBack, off = false }) {
+export function batchCard({ batches, shown, onChoose, now, putBack, sendToTrash, off = false }) {
   const rows = batches.map((batch) => {
     const title = batchTitle(batch.created_at, now);
     const line = photosLine(batch.photo_count, batch.total_bytes);
@@ -175,6 +179,14 @@ export function batchCard({ batches, shown, onChoose, now, putBack, off = false 
           onclick: putBack(batch),
           off,
           describedBy: `batch-${batch.id}`,
+        }),
+        actionButton({
+          id: `trash-${batch.id}`,
+          label: "Send to Trash",
+          onclick: sendToTrash(batch),
+          off,
+          describedBy: `batch-${batch.id}`,
+          kind: "set-aside",
         }),
       ),
     );

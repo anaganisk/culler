@@ -1345,6 +1345,23 @@ a.btn {
   font-variant-numeric: tabular-nums;
 }
 
+/* A box to tick, with its label beside it (sketch O). */
+.field-check {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-8);
+}
+
+.field-check input {
+  margin: 0;
+  accent-color: var(--set-aside);
+}
+
+.field-check label {
+  color: var(--ink);
+  font-weight: 700;
+}
+
 /* The photos a removal left as they were, by why (sketch P): the reason, then a few names. */
 .reasons {
   display: flex;

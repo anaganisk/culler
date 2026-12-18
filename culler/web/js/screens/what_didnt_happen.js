@@ -3,7 +3,16 @@
 
 import { el } from "../dom.js";
 import { groupReasons, reasonsList } from "../removal.js";
+import { count } from "../text.js";
 import { openDialog } from "../ui.js";
+
+/** Sketch P's line after Put them back and Send to Trash: "3 photos are still in the Holding
+ * area:" */
+export function stillHeld(n) {
+  return n === 1
+    ? "1 photo is still in the Holding area:"
+    : `${count(n, "photo")} are still in the Holding area:`;
+}
 
 /**
  * Opens sketch P: `title`, `line` ("3 photos stayed where they were:"), then `items`

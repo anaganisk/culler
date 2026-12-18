@@ -149,7 +149,7 @@ class HoldWorld:
     fails as the server's does for a plan in `expired` or a wrong count; a move or a Put them
     back ends as `ending` says, if it is set; the photos in `skip` (id -> reason) stay where
     they are. Moving makes a batch; Put them back and Empty take the photos out of it, but
-    those in `stay` (id -> reason)."""
+    those in `stay` (id -> reason). An Empty ends as `ending` says too, if it is set."""
 
     def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
         self.page = page
@@ -475,6 +475,10 @@ class HoldWorld:
         row = self.batch_row(batch)
         if (row["photo_count"], row["contents"]) != (body["photo_count"], body["contents"]):
             route.fulfill(status=409, json=BATCH_CHANGED)
+            return
+        if self.ending is not None:
+            ending, self.ending = self.ending, None
+            self._start(route, "empty", library_id, ending)
             return
         emptied = [p["id"] for p in batch["photos"] if p["id"] not in self.stay]
         refusals = [
