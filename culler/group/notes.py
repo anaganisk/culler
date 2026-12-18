@@ -45,7 +45,7 @@ def _pick(m: Measures, r: float, sharpest: bool, n: str, any_measured: bool) -> 
     if not any_measured:
         return Note("Our pick", "is our best guess. Culler couldn't measure these shots.")
     if not _measured(m):
-        return _CLOSED
+        return Note("Our pick", "is our best guess. Culler couldn't measure it.")
     if sharpest:
         clean = m.highlights is not None and m.highlights < CLEAN
         end = ", with no blown highlights." if clean else "."

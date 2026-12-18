@@ -82,3 +82,10 @@ def test_no_division_by_a_sharpness_of_zero_or_less(top: float) -> None:
 @pytest.mark.parametrize(("n", "word"), [(2, "two"), (10, "ten"), (11, "11"), (14, "14")])
 def test_count_word(n: int, word: str) -> None:
     assert count_word(n) == word
+
+
+def test_a_pick_culler_couldnt_measure_is_still_our_pick() -> None:
+    bad = Measures(None, None, None, "Couldn't analyse the photo: x")
+    got = pile_notes({1: bad, 2: m(10)}, 1)
+    assert got[1] == Note("Our pick", "is our best guess. Culler couldn't measure it.")
+    assert got[2].note == "Sharpest"
