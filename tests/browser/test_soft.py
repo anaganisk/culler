@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Final
 from urllib.parse import parse_qs, urlparse
@@ -16,6 +17,7 @@ from tests.browser.helpers import (
     a_library,
     card_titled,
     listen,
+    only_failed_requests,
     picture,
     round_trip,
     texts_of,
@@ -45,7 +47,7 @@ SHARP: Final = "Show sharp areas"
 REASSURE: Final = "Nothing is deleted until you say so."
 DAY: Final = "2024-06-01"
 HTML: Final = "<img src=x onerror=\"console.error('run')\">"
-INVALID: Final = {"error": {"code": "invalid", "message": "Culler didn't understand that."}}
+INVALID: Final = {"error": {"code": "invalid", "message": "Culler didn't understand that request."}}
 NOT_FOUND: Final = {"error": {"code": "not_found", "message": "Culler can't find that."}}
 BOOLS: Final = {"true": True, "1": True, "yes": True, "on": True, "t": True, "y": True,
                 "false": False, "0": False, "no": False, "off": False, "f": False,
@@ -132,6 +134,7 @@ class SoftWorld:
         self.tiles: dict[int, list[float] | None] = {}  # sharp_tiles, else made up from the id
         self.job: Json | None = None
         self.sent: list[tuple[str, Json]] = []  # POSTs: (path, body)
+        self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, before any is made
         page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/soft(\?|$)"), self._soft)
@@ -214,6 +217,10 @@ class SoftWorld:
     def _mark(self, route: Route) -> None:
         body: Json = route.request.post_data_json or {}
         self.sent.append(("/api/photos/mark", body))
+        if self.refusals:
+            status, answer = self.refusals.pop(0)
+            route.fulfill(status=status, json=answer)
+            return
         if any(self._find(photo_id) is None for photo_id in body["photo_ids"]):
             route.fulfill(status=404, json=NOT_FOUND)
             return
@@ -692,3 +699,205 @@ def test_soft_while_an_update_runs(page: Page) -> None:
     page.go_back()
     expect(heading).to_have_text(BURST)
     expect(_meta(page).first).to_have_text("12 of 310")
+
+
+# --- Deciding (S8) -----------------------------------------------------------------------
+
+BUSY: Final = {
+    "error": {"code": "busy", "message": "Culler is moving files. Try again in a moment."}
+}
+
+
+def _toast(page: Page) -> Locator:
+    return page.locator(".toast")
+
+
+def _watch_motion(page: Page) -> None:
+    """Every animation that starts from now on, in `window.moved`: [name, element, duration]."""
+    page.evaluate("""() => {
+      window.moved = [];
+      document.addEventListener("animationstart", ({ animationName, target }) => {
+        const where = target.className.baseVal ?? target.className;
+        window.moved.push([animationName, where, getComputedStyle(target).animationDuration]);
+      });
+    }""")
+
+
+def _moved(page: Page) -> list[list[str]]:
+    return list(page.evaluate("window.moved"))
+
+
+def _slid(page: Page) -> set[str]:
+    return {look for name, where, _ in _moved(page) if name == "slide-in" for look in where.split()}
+
+
+def _mark(photo_id: int, mark: str) -> tuple[str, Json]:
+    return ("/api/photos/mark", {"photo_ids": [photo_id], "mark": mark})
+
+
+def _sent(world: SoftWorld, n: int) -> Callable[[], bool]:
+    return lambda: len(world.sent) == n
+
+
+def _mine(world: SoftWorld) -> list[str]:
+    return [asked for asked in world.asked if not _of_libraries(asked)]
+
+
+def test_keep_anyway_and_set_aside(page: Page) -> None:
+    """S8: the button and the key each mark the photo on show, say so, and the next one slides
+    in and is announced."""
+    world = _world(page)
+    world.open()
+    _watch_motion(page)
+    said = listen(page)
+    page.get_by_role("button", name="Keep anyway").click()
+    expect(_toast(page)).to_have_text("Kept DSCF2041")
+    assert world.sent == [_mark(2041, "keep")]
+    expect(_meta(page).first).to_have_text("13 of 310")
+    expect(_title(page)).to_have_text(LOOKALIKES)
+    expect(_big(page)).to_have_attribute("alt", "DSCF3002.JPG, soft")
+    until(page, lambda: "up-next" in _slid(page))
+    assert {"pile-photo", "pile-title", "why-soft", "up-next"} <= _slid(page)
+    assert "decide" not in _slid(page)
+    assert {took for name, _, took in _moved(page) if name == "slide-in"} == {"0.24s"}
+    until(page, lambda: len(said()) == 2)  # the toast, then where it is
+    assert said() == ["Kept DSCF2041", f"13 of 310. {LOOKALIKES}."]
+    expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 57 left")
+
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside DSCF3002")
+    assert world.sent[-1] == _mark(3002, "set_aside")
+    expect(_meta(page).first).to_have_text("14 of 310")
+    expect(_title(page)).to_have_text(ALONE)
+    until(page, lambda: len(said()) == 4)
+    assert said()[2:] == ["Set aside DSCF3002", f"14 of 310. {ALONE}."]
+    expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 56 left")
+
+    # Back goes to the one set aside, with its mark; Next photo on to the one after it.
+    _press(page, "Back")
+    expect(_meta(page).first).to_have_text("13 of 310")
+    expect(_big(page)).to_have_attribute("alt", "DSCF3002.JPG, soft, set aside")
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Set aside")
+    _press(page, "Next photo")
+    expect(_meta(page).first).to_have_text("14 of 310")
+
+    page.keyboard.press("p")
+    expect(_toast(page)).to_have_text("Kept DSCF4100")
+    assert world.sent[-1] == _mark(4100, "keep")
+    expect(_meta(page).first).to_have_text("15 of 310")
+
+    # With less motion, the next one is simply there.
+    page.emulate_media(reduced_motion="reduce")
+    _watch_motion(page)
+    page.get_by_role("button", name="Set aside").click()
+    expect(_toast(page)).to_have_text("Set aside IMG_5000")
+    expect(_meta(page).first).to_have_text("16 of 310")
+    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    assert _slid(page) == set()
+    assert len(world.sent) == 4
+
+
+def test_the_last_soft_photo_decided(page: Page) -> None:
+    """With nothing left, the finished state shows (sketch V)."""
+    world = SoftWorld(page, (a_library(1, "2023"), [_plain(1), _plain(2)]))
+    world.open()
+    expect(_meta(page).first).to_have_text("1 of 2")
+    page.keyboard.press("p")
+    expect(_meta(page).first).to_have_text("2 of 2")
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside IMG_2")
+    expect(_title(page)).to_have_text("Every soft photo is decided")
+    until(page, lambda: _state(page)[1] == f"2 soft photos decided. {REASSURE}")
+    expect(page.locator(".hints")).to_be_hidden()
+    expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 0 left")
+    assert world.sent == [_mark(1, "keep"), _mark(2, "set_aside")]
+    page.keyboard.press("p")  # nothing on screen to mark
+    round_trip(page)
+    assert len(world.sent) == 2
+
+
+def test_one_press_one_mark(page: Page) -> None:
+    """U10: a double click, a triple click and a held key are one press each; a key with Ctrl,
+    Cmd or Alt is no press at all."""
+    world = _world(page)
+    world.open()
+    page.get_by_role("button", name="Keep anyway").dblclick()
+    expect(_toast(page)).to_have_text("Kept DSCF2041")
+    expect(_meta(page).first).to_have_text("13 of 310")
+    page.wait_for_timeout(600)
+    round_trip(page)
+    assert len(world.sent) == 1
+    page.get_by_role("button", name="Set aside").click(click_count=3)
+    expect(_toast(page)).to_have_text("Set aside DSCF3002")
+    expect(_meta(page).first).to_have_text("14 of 310")
+    page.wait_for_timeout(600)
+    round_trip(page)
+    assert len(world.sent) == 2
+    for n, key in enumerate(("p", "x"), start=3):
+        for _ in range(4):
+            page.keyboard.down(key)  # held: the later ones are repeats
+        page.keyboard.up(key)
+        until(page, _sent(world, n))
+        page.wait_for_timeout(300)
+        round_trip(page)
+        assert len(world.sent) == n
+    for key in ("Meta+p", "Control+p", "Alt+p", "Control+x", "Meta+x", "Shift+Control+p"):
+        page.keyboard.press(key)
+    round_trip(page)
+    assert len(world.sent) == 4
+    assert [body["photo_ids"] for _, body in world.sent] == [[2041], [3002], [4100], [5000]]
+
+
+def test_refusals(page: Page, problems: list[str]) -> None:
+    """S8, Review Focus 3: a photo gone since (held, here) says so and the same place loads
+    again, without it; busy says the server's words and nothing moves; no other mark is sent."""
+    world = _world(page)
+    world.open()
+    expect(_meta(page).first).to_have_text("12 of 310")
+    world.soft[2] = [one for one in world.soft[2] if one["id"] != 2041]
+    before = len(_mine(world))
+    page.get_by_role("button", name="Keep anyway").click()
+    expect(_toast(page)).to_have_text("This photo isn't here any more.")
+    until(page, lambda: len(_mine(world)) > before)
+    assert _mine(world)[before] == "2?left_only=true&limit=2"  # the same place
+    expect(_meta(page).first).to_have_text("12 of 309")
+    expect(_big(page)).to_have_attribute("alt", "DSCF3002.JPG, soft")
+    round_trip(page)
+    assert world.sent == [_mark(2041, "keep")]
+    assert world._find(3002)["mark"] == "none"  # type: ignore[index]
+
+    world.refusals = [(409, BUSY)]
+    before = len(_mine(world))
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Culler is moving files. Try again in a moment.")
+    round_trip(page)
+    assert len(_mine(world)) == before  # nothing moves
+    expect(_meta(page).first).to_have_text("12 of 309")
+    assert world.sent[-1] == _mark(3002, "set_aside")
+    assert len(world.sent) == 2
+    assert world._find(3002)["mark"] == "none"  # type: ignore[index]
+
+    world.refusals = [(404, NOT_FOUND)]
+    before = len(_mine(world))
+    page.keyboard.press("p")
+    expect(_toast(page)).to_have_text("This photo isn't here any more.")
+    until(page, lambda: len(_mine(world)) > before)
+    expect(_meta(page).first).to_have_text("12 of 309")
+    round_trip(page)
+    assert len(world.sent) == 3
+    only_failed_requests(problems)
+
+
+def test_decide_card_hit_targets(page: Page) -> None:
+    _world(page).open()
+    decide = card_titled(page, "Decide")
+    buttons = decide.get_by_role("button")
+    expect(buttons).to_have_text(["Keep anyway", "Set aside"])
+    expect(decide.locator(".btn-primary")).to_have_count(0)
+    for button in buttons.all():
+        box = button.bounding_box()
+        assert box is not None
+        assert box["height"] >= 40
+    expect(decide.locator(".reassure")).to_have_text(REASSURE)
+    lowest = max(b.bounding_box()["y"] for b in buttons.all())  # type: ignore[index]
+    assert decide.locator(".reassure").bounding_box()["y"] > lowest  # type: ignore[index]

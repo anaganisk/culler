@@ -3,6 +3,7 @@
 // request asks for the photo on screen and the one after it, no more.
 
 import { ApiError } from "../api.js";
+import { openDeciding } from "../deciding.js";
 import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
 import { onKeys } from "../keys.js";
@@ -24,9 +25,10 @@ const LABELS = { primary: null, keep: "Keep anyway", setAside: "Set aside" };
  * job})` gives it the libraries as libraries.js has them: the photo on screen is loaded again
  * only when a library was added, sorted or looked through since. `close()` stops its keys and
  * timers; nothing is drawn after it. `showKeys(on)`: whether the shortcut keys have something
- * to do, only with a photo on screen.
+ * to do, only with a photo on screen. `changed()` is called after each mark, so that the counts
+ * are loaded again.
  */
-export function openSoft({ render, showKeys = () => {} }) {
+export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   let all = []; // every library
   let libs = []; // the sorted ones: only their piles are final, so only theirs are asked (U12)
   let seen = null; // what of the libraries decides which soft photos there are
@@ -52,7 +54,23 @@ export function openSoft({ render, showKeys = () => {} }) {
   const previews = openPreviews({ onMessage: (id) => shownId() === id && draw() });
   // Back goes to the photos shown before, in this visit.
   const walk = openWalk({ list: "soft", libraries: () => libs });
-  const stopKeys = onKeys({ s: toggleSharp });
+  // One decision at a time, for the photo on show (S8). Its "item" is the photo itself.
+  const decisions = openDeciding({
+    closed: () => closed,
+    moving: () => moving,
+    showing: () => state === "photo",
+    item: () => current?.photo ?? null,
+    photos: (item) => [item],
+    shown: shownId,
+    reload: () => load(place),
+    leaving: () => {
+      const { from, to } = walk.next();
+      return { from, target: to ?? place };
+    },
+    moveOn: (target, from) => move(target, { from, slide: true }),
+    changed,
+  });
+  const stopKeys = onKeys({ p: keepAnyway, x: setAside, s: toggleSharp });
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Soft")]);
@@ -157,19 +175,39 @@ export function openSoft({ render, showKeys = () => {} }) {
   }
 
   function nextPhoto() {
-    if (moving || !next) return;
+    if (moving || decisions.busy() || !next) return;
     const { from, to } = walk.next();
     move(to, { from });
   }
 
   function back() {
-    if (moving || !walk.history.length) return;
+    if (moving || decisions.busy() || !walk.history.length) return;
     move(walk.back(), { exact: true });
   }
 
   function goThroughAgain() {
     walk.review(true);
     return load(null);
+  }
+
+  // --- Deciding: marks only, nothing moves on disk -----------------------------------------
+
+  /** S8: the photo on show is kept, then the next one slides in. P does this. */
+  function keepAnyway() {
+    return decisions.decide("keep-one", () => mark("keep"));
+  }
+
+  /** S8: the photo on show is set aside, then the next one slides in. X does this. */
+  function setAside() {
+    return decisions.decide("set-aside-one", () => mark("set_aside"));
+  }
+
+  /** "Kept DSCF2041", "Set aside DSCF2041" (B10). */
+  function mark(how) {
+    return decisions.markAndMoveOn(
+      how,
+      (photo) => `${how === "keep" ? "Kept" : "Set aside"} ${cards.stem(photo.name)}`,
+    );
   }
 
   /** B9: on or off while the screen is open. S does this. */
@@ -235,7 +273,12 @@ export function openSoft({ render, showKeys = () => {} }) {
       photoCard,
       title,
       why,
-      cards.decideCard({ labels: LABELS }),
+      cards.decideCard({
+        labels: LABELS,
+        keep: keepAnyway,
+        setAside,
+        busy: decisions.busy(),
+      }),
       progressCard({
         piles: sum("soft"),
         left: sum("soft_left"),
