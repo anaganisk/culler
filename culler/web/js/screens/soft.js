@@ -10,7 +10,7 @@ import { announce } from "../live.js";
 import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { openSharpView } from "../sharp_view.js";
-import { number } from "../text.js";
+import { count, number } from "../text.js";
 import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
@@ -67,7 +67,9 @@ export function openSoft({ render, showKeys = () => {} }) {
     const newCounts = counts !== counted;
     counted = counts;
     if (now === seen) {
-      if (state && newCounts) draw();
+      // The counts say one is left after all (put back elsewhere): it loads, here (S13).
+      if (newCounts && state === "done" && sum("soft_left") > 0) load(place);
+      else if (state && newCounts) draw();
       return;
     }
     const before = seen;
@@ -132,6 +134,10 @@ export function openSoft({ render, showKeys = () => {} }) {
     if (next) previews.load(next.photo.id); // so that it is there at once
   }
 
+  /**
+   * None left to show. "done" only while the counts agree that none is left: counts older than
+   * the list are loaded again by update(), which then loads the list again too.
+   */
   function emptyState() {
     if (!libs.length) return "not known";
     if (sum("soft") > 0) return "done";
@@ -258,7 +264,8 @@ export function openSoft({ render, showKeys = () => {} }) {
         action: home,
       });
     }
-    const decided = `Kept ${number(sum("keep"))}, set aside ${number(sum("set_aside"))}.`;
+    // The soft photos decided, over the libraries shown: not every photo kept or set aside.
+    const decided = `${count(sum("soft") - sum("soft_left"), "soft photo")} decided.`;
     const again = el(
       "button",
       { class: "btn", id: "again", type: "button", onclick: () => goThroughAgain() },

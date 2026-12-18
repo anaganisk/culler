@@ -47,8 +47,9 @@ DAY: Final = "2024-06-01"
 HTML: Final = "<img src=x onerror=\"console.error('run')\">"
 INVALID: Final = {"error": {"code": "invalid", "message": "Culler didn't understand that."}}
 NOT_FOUND: Final = {"error": {"code": "not_found", "message": "Culler can't find that."}}
-BOOLS: Final = {"true": True, "1": True, "yes": True, "on": True,
-                "false": False, "0": False, "no": False, "off": False}  # fmt: skip
+BOOLS: Final = {"true": True, "1": True, "yes": True, "on": True, "t": True, "y": True,
+                "false": False, "0": False, "no": False, "off": False, "f": False,
+                "n": False}  # fmt: skip
 SOFT_ONLY: Final = ("why", "line", "pile_kind", "sharpest")
 
 
@@ -575,7 +576,7 @@ def test_the_soft_states(page: Page) -> None:
     expect(_title(page)).to_have_text("Every soft photo is decided")
     assert _state(page) == [
         "Every soft photo is decided",
-        f"Kept 1,094, set aside 603. {REASSURE}",
+        f"2 soft photos decided. {REASSURE}",
         "Go through them again",
         "Go to the Holding area",
     ]
@@ -593,10 +594,62 @@ def test_the_soft_states(page: Page) -> None:
     assert all("left_only=false" in asked for asked in world.asked[-2:])
 
     world.libraries = [a_library(1, "2023", keep=2, set_aside=0)]
+    world.soft = {1: [_plain(1, decided=True)]}
     page.reload()
     expect(_title(page)).to_have_text("Every soft photo is decided")
+    assert _state(page)[1] == f"1 soft photo decided. {REASSURE}"
     expect(page.get_by_role("button", name="Go through them again")).to_be_visible()
     expect(page.locator("main").get_by_role("link", name="Go to the Holding area")).to_have_count(0)
+
+
+def test_decided_counts_soft_photos_of_every_library(page: Page) -> None:
+    """The finished state counts the soft photos decided, over the libraries shown, not every
+    photo kept or set aside."""
+    first = (a_library(1, "2023", keep=600, set_aside=300), [_plain(1, decided=True)])
+    second = (
+        a_library(2, "2024", keep=4, set_aside=0),
+        [_plain(n, decided=True) for n in range(2, 1242)],
+    )
+    SoftWorld(page, first, second).open()
+    assert _state(page)[1] == f"1,241 soft photos decided. {REASSURE}"
+
+
+def test_one_left_again_after_the_finished_state(page: Page) -> None:
+    """Every soft photo is decided never stays while the counts say one is left: a photo put
+    back elsewhere (its mark taken away) loads again, here."""
+    world = SoftWorld(page, (a_library(1, "2023"), [_plain(1, decided=True), _plain(2)]))
+    world.soft[1][1]["mark"] = "keep"
+    world.open()
+    expect(_title(page)).to_have_text("Every soft photo is decided")
+    world.soft[1][1]["mark"] = "none"
+    # A job that ended elsewhere: the libraries' counts are asked for again.
+    world.job = {
+        "id": 1, "kind": "update", "library_id": 1, "state": "done", "step": "group",
+        "done": 1, "total": 1, "stoppable": False, "result": None, "error": None,
+        "unreachable": False,
+    }  # fmt: skip
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(_title(page)).to_have_text(ALONE)
+    expect(_meta(page).first).to_have_text("2 of 2")
+
+
+def test_why_words_follow_why(page: Page) -> None:
+    """The words follow `why`, whatever `sharpest` says; a sharpest without a thumbnail has no
+    picture there, only its words."""
+    odd = _soft(1, "DSCF0001.JPG", kind=None, sharpest=_photo(9, "DSCF0009.JPG"))
+    blank = _photo(8, "DSCF0008.JPG", has_thumb=False)
+    no_thumb = _soft(2, "DSCF0002.JPG", sharpest=blank)
+    SoftWorld(page, (a_library(1, "2023"), [odd, no_thumb])).open()
+    why = card_titled(page, "Why it looks soft")
+    expect(why.locator("p")).to_have_text([WHY_ALONE, BOXES_SAY])
+    expect(why.locator("img")).to_have_count(0)
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(BURST)
+    expect(why.locator("p").first).to_have_text(
+        "DSCF0008, the sharpest of its burst, has far more sharp detail. "
+        "This one is probably a miss."
+    )
+    expect(why.locator(".why-shot")).to_have_count(0)
 
 
 def test_names_with_html_in_them(page: Page) -> None:
