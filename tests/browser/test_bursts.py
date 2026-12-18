@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import copy
 import functools
+import os
 import re
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Final
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
-from tests.browser.shots import SCHEMES, shoot
+from tests.browser.shots import SCHEMES, SIZES, shoot
 from tests.browser.test_api import _only_failed_requests, _round_trip, _until
 from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
@@ -1890,3 +1892,158 @@ def test_a_mark_made_during_a_new_scan_moves_in(page: Page) -> None:
     world.release_marks()
     expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
     _until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
+
+
+# --- Screenshots (docs/CONTRIBUTING.md §4) ----------------------------------------------------------
+
+
+def _tab_to(page: Page, target: Locator) -> None:
+    """Moves the keyboard focus to `target` with Tab alone, as a user would."""
+    page.locator("body").focus()
+    page.evaluate("document.activeElement?.blur()")
+    for _ in range(80):
+        page.keyboard.press("Tab")
+        if target.evaluate("(node) => node === document.activeElement"):
+            expect(target).to_be_focused()
+            return
+    raise AssertionError("Tab never got there")
+
+
+def _settled(page: Page, photo_id: int | None = PICK) -> None:
+    """The preview is in, the details are drawn and nothing moves any more."""
+    if photo_id is not None:
+        expect(_big(page)).to_have_attribute("src", f"/api/photos/{photo_id}/preview")
+        _shown(page, _big(page))
+        expect(_card(page, "About this shot")).to_contain_text("MB")
+    _until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+
+
+def _shoot_hovering(page: Page, name: str, target: Locator) -> None:
+    """As shoot(), with the pointer put on `target` again at each size."""
+    folder = os.environ.get("CULLER_SHOTS")
+    if not folder:
+        return
+    for scheme in SCHEMES:
+        page.emulate_media(color_scheme=scheme)
+        for width, height in SIZES:
+            page.set_viewport_size({"width": width, "height": height})
+            _fits(page)
+            target.hover()
+            page.screenshot(path=Path(folder) / f"{name}-{scheme}-{width}.png")
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def _start_again(world: PileWorld) -> None:
+    """The reference libraries, with nothing marked since."""
+    reference = _reference_world()
+    world.libraries = [row for row, _ in reference]
+    world.piles = {row["id"]: piles for row, piles in reference}
+
+
+def test_screenshots_of_bursts(page: Page, problems: list[str]) -> None:
+    """Every state of the screen, with the focus on a control reached with Tab. With
+    CULLER_SHOTS set: 11 states, light and dark, 1440 and 1024 px wide."""
+    world = _world(page)
+    world.piles[2][54] = _reference(_2041="keep")
+    world.open()
+    _settled(page)
+    keep_pick = page.get_by_role("button", name=KEEP_PICK)
+    _tab_to(page, keep_pick)
+    shoot(page, "bursts-pile")
+
+    _shot(page, "2041").click()
+    _settled(page, 2041)
+    _tab_to(page, _shot(page, "2041"))
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Kept")
+    shoot(page, "bursts-other-shot")
+
+    _shot(page, "2042").click()
+    page.keyboard.press("a")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 156 of 212")
+    _press(page, "Back")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 155 of 212")
+    _settled(page)
+    expect(_shot(page, "2043").locator(".pile-shot-frame")).to_have_css("opacity", "0.55")
+    _tab_to(page, page.get_by_role("button", name="Next pile"))
+    shoot(page, "bursts-decided")
+
+    _start_again(world)
+    world.tiles[PICK] = TILES
+    page.reload()
+    _settled(page)
+    _sharp(page).click()
+    expect(_cells(page)).to_have_count(24)
+    _tab_to(page, _sharp(page))
+    _shoot_hovering(page, "bursts-sharp-areas", _cells(page).nth(3))
+
+    world.portrait = {PICK}
+    page.reload()
+    _settled(page)
+    _sharp(page).click()
+    expect(_cells(page)).to_have_count(24)
+    page.mouse.move(0, 0)
+    _tab_to(page, _sharp(page))
+    shoot(page, "bursts-portrait")
+
+    many = _pile(
+        1,
+        "lookalikes",
+        _photo(900, "Beach 900.jpg", f"{DAY} 18:00:00", note="Our pick",
+               line="has the best mix of sharpness, light and detail."),
+        *[_photo(900 + n, f"Beach {900 + n}.jpg", f"{DAY} 18:{n:02}:00") for n in range(1, 40)],
+    )  # fmt: skip
+    world.libraries = [_library(1, "Trips")]
+    world.piles = {1: [many, _plain(2)]}
+    page.reload()
+    expect(_title(page)).to_have_text("40 lookalikes")
+    _settled(page, 900)
+    _tab_to(page, _shot(page, "901"))
+    shoot(page, "bursts-lookalikes-40")
+
+    broken = {"error": {"code": "unreadable", "message": "Couldn't read the file: it is damaged."}}
+    _start_again(world)
+    world.preview_plan[PICK] = [(422, broken)] * 20
+    world.no_thumb = {PICK, 2043}
+    page.reload()
+    expect(_reason(page)).to_have_text("DSCF2042 Couldn't read the file: it is damaged.")
+    _settled(page, None)
+    _tab_to(page, _shot(page, "2043"))
+    shoot(page, "bursts-broken-picture")
+    world.preview_plan = {}
+    world.no_thumb = set()
+
+    world.libraries = [_library(1, "2023", sorted=False)]
+    world.piles = {1: [_plain(1)]}
+    page.reload()
+    expect(_title(page)).to_have_text("Not known yet")
+    _tab_to(page, page.get_by_role("link", name="Go to Home"))
+    shoot(page, "bursts-not-known")
+
+    world.libraries = [_library(1, "2023")]
+    world.piles = {1: []}
+    page.reload()
+    expect(_title(page)).to_have_text("No bursts or lookalikes")
+    _tab_to(page, page.get_by_role("link", name="Go to Home"))
+    shoot(page, "bursts-none")
+
+    world.libraries = [_library(1, "2023", keep=1094, set_aside=603)]
+    world.piles = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2041="keep",
+                                                            _2043="set_aside")]}  # fmt: skip
+    page.reload()
+    expect(_title(page)).to_have_text("Every pile is decided")
+    _tab_to(page, page.get_by_role("button", name="Go through them again"))
+    shoot(page, "bursts-all-decided")
+
+    first, second = _reference_world()
+    first[0].update(bursts=40, lookalikes=0)
+    second[0].update(bursts=48, lookalikes=10)
+    world.libraries = [first[0], second[0]]
+    world.piles = {1: first[1], 2: second[1]}
+    world.open("home")
+    link = _card(page, "Bursts").get_by_role("link", name="Go through them")
+    expect(link).to_have_attribute("href", "#/bursts")
+    _until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+    _tab_to(page, link)
+    shoot(page, "home-with-links")
+    _only_failed_requests(problems)
