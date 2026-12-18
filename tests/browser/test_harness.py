@@ -59,6 +59,11 @@ def test_a_tab_never_sends_empty_to_a_real_culler(page: Page, problems: list[str
 CONTEXT: Final = "new_" + "context("
 PAGE: Final = "new_" + "page("
 DIRECT: Final = re.compile(r"\.request\.(post|fetch)" + r"\(")
+# Python's own HTTP clients reach the server without a tab, so past the guard too.
+CLIENT: Final = re.compile(r"\b(htt" + r"px|urllib\." + r"request)\b")
+# Empty, as a word or a path; not Playwright's to_be_empty, which test_shell.py uses beside its
+# own urllib request (a PUT of the theme).
+MENTIONS_EMPTY: Final = re.compile(r"\bempty", re.IGNORECASE)
 # The one tab made elsewhere than new_tab: the time-format tests, in another time zone. It
 # never sends anything but GETs to the shared Culler.
 MADE_ELSEWHERE: Final = {"test_web_units.py": 1}
@@ -66,10 +71,11 @@ MADE_ELSEWHERE: Final = {"test_web_units.py": 1}
 
 def test_no_test_bypasses_the_empty_guard() -> None:
     """Every tab comes from new_tab, which refuses Empty, and no test sends a POST past the
-    page in a file that speaks of Empty."""
+    page, or through a Python HTTP client, in a file that speaks of Empty."""
     here = Path(__file__).parent
     found: dict[str, int] = {}
     direct: list[str] = []
+    clients: list[str] = []
     for path in sorted(here.glob("*.py")):
         if path.name == "conftest.py":
             continue
@@ -78,10 +84,13 @@ def test_no_test_bypasses_the_empty_guard() -> None:
         if made:
             found[path.name] = made
         assert text.count(PAGE) == made, path.name  # a page only from a context made there
-        if "empty" in text.lower() and DIRECT.search(text):
+        if MENTIONS_EMPTY.search(text) and DIRECT.search(text):
             direct.append(path.name)
+        if MENTIONS_EMPTY.search(text) and CLIENT.search(text):
+            clients.append(path.name)
     assert found == MADE_ELSEWHERE
     assert direct == []
+    assert clients == []
 
 
 def _bytes(folder: Path) -> dict[str, bytes]:

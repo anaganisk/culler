@@ -10,11 +10,12 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /**
- * H6: whether `text` is the digits of `count`, once commas and spaces are left out ("1,240"
- * for 1240). Only the digits 0 to 9; never for no photos.
+ * H6: whether `text` is the digits of `count`, once commas and spaces (no-break ones too) are
+ * left out ("1,240" for 1240). Not tabs or new lines. Only the digits 0 to 9; never for no
+ * photos.
  */
 export function typedCount(text, count) {
-  const digits = text.replace(/[,\s]/g, "");
+  const digits = text.replace(/[, \u00a0]/g, "");
   return count > 0 && /^[0-9]+$/.test(digits) && digits === String(count);
 }
 

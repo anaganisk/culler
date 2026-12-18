@@ -573,7 +573,8 @@ def test_typed_count(page: Page) -> None:
     """H6: the digits of the count, with commas and spaces left out; nothing else, and never
     for no photos."""
     ready(page)
-    for text, n in [("312", 312), ("3,12", 312), (" 312 ", 312), ("1,240", 1240)]:
+    accepted = [("312", 312), ("3,12", 312), (" 312 ", 312), ("1,240", 1240), ("1\u00a0240", 1240)]
+    for text, n in accepted:
         assert removal(page, "typedCount", text, n) is True, (text, n)
     for text, n in [
         ("31", 312),
@@ -583,6 +584,9 @@ def test_typed_count(page: Page) -> None:
         ("0", 0),
         ("-312", 312),
         ("\uff13\uff11\uff12", 312),  # full-width digits
+        ("3\t12", 312),
+        ("312\n", 312),
+        ("3\n12", 312),
     ]:
         assert removal(page, "typedCount", text, n) is False, (text, n)
 
