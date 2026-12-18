@@ -3,6 +3,7 @@ sends what it empties to a Trash that is a folder under tmp_path."""
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Final
@@ -48,8 +49,39 @@ def test_a_tab_never_sends_empty_to_a_real_culler(page: Page, problems: list[str
     assert page.evaluate(SEND, "/api/batches/1/put-back") == 403  # no token: refused there
     assert [p for p in problems if p == EMPTY_SENT] == [EMPTY_SENT, EMPTY_SENT]
     others = [p for p in problems if p != EMPTY_SENT]
-    assert [p for p in others if not p.startswith("console: Failed to load resource")] == []
+    failed = [p for p in others if p.startswith("console: Failed to load resource")]
+    assert len(failed) == 3, others  # the two that never left, and the 403
+    assert len(others) == len(failed), others
     problems.clear()
+
+
+# Text that would bypass the Empty guard, split so that this file doesn't match itself.
+CONTEXT: Final = "new_" + "context("
+PAGE: Final = "new_" + "page("
+DIRECT: Final = re.compile(r"\.request\.(post|fetch)" + r"\(")
+# The one tab made elsewhere than new_tab: the time-format tests, in another time zone. It
+# never sends anything but GETs to the shared Culler.
+MADE_ELSEWHERE: Final = {"test_web_units.py": 1}
+
+
+def test_no_test_bypasses_the_empty_guard() -> None:
+    """Every tab comes from new_tab, which refuses Empty, and no test sends a POST past the
+    page in a file that speaks of Empty."""
+    here = Path(__file__).parent
+    found: dict[str, int] = {}
+    direct: list[str] = []
+    for path in sorted(here.glob("*.py")):
+        if path.name == "conftest.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        made = text.count(CONTEXT)
+        if made:
+            found[path.name] = made
+        assert text.count(PAGE) == made, path.name  # a page only from a context made there
+        if "empty" in text.lower() and DIRECT.search(text):
+            direct.append(path.name)
+    assert found == MADE_ELSEWHERE
+    assert direct == []
 
 
 def _bytes(folder: Path) -> dict[str, bytes]:
@@ -140,7 +172,8 @@ def test_the_in_process_server_uses_the_fake_trash(
         assert_in_temp(path)
         assert path.is_relative_to(photos / HOLDING_DIR)
         assert not path.exists()
-    assert len(list(trash.bin.iterdir())) == len(held)
+    binned = sorted(p.name.split("-", 1)[1] for p in trash.bin.iterdir())  # "{n}-{name}"
+    assert binned == sorted(p.name for p in held)
     assert_in_temp(trash.bin)
     left = _bytes(photos)
     assert len(left) == 2
