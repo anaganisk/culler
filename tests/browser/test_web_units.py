@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from playwright.sync_api import Browser, Page
@@ -210,4 +210,80 @@ def test_the_hill_is_the_same_on_any_screen(page: Page) -> None:
         "60% done. Mostly quick calls from here.",
         "No piles to go through",
         True,
+    ]
+
+
+BUTTON_NAME: Final = """async ([visible, extra]) =>
+  (await import("/app/js/screens/pile_cards.js")).buttonName(visible, extra)"""
+
+
+def test_button_name(page: Page) -> None:
+    """C11: what is shown, in order, then what isn't said yet (WCAG 2.5.3 label in name)."""
+    ready(page)
+    cases = [
+        (["2042", "Our pick"], ["DSCF2042", "our pick", "kept"], "2042, Our pick, DSCF2042, kept"),
+        (["DSCF2042", "A hair softer"], ["DSCF2042"], "DSCF2042, A hair softer"),
+        (["2043", "Softer"], ["DSCF2043", "Set aside", "SET ASIDE"],
+         "2043, Softer, DSCF2043, Set aside"),
+        (["Wedding"], [], "Wedding"),
+    ]  # fmt: skip
+    for visible, extra, name in cases:
+        assert page.evaluate(BUTTON_NAME, [visible, extra]) == name
+
+
+DECIDE_WORDS: Final = """async (labels) => {
+  const { decideCard } = await import("/app/js/screens/pile_cards.js");
+  const card = decideCard(labels === null ? {} : { labels });
+  return [...card.querySelectorAll("button")].map((b) => [b.id, b.textContent]);
+}"""
+
+
+def test_decide_card_labels(page: Page) -> None:
+    """Bursts' words unless a screen gives its own; the ids, and so the keys, stay."""
+    ready(page)
+    assert page.evaluate(DECIDE_WORDS, None) == [
+        ["keep-pick", "Keep our pick, set the rest aside"],
+        ["keep-one", "Keep this one"],
+        ["set-aside-one", "Set this one aside"],
+    ]
+    labels = {"primary": "Keep this copy, set the others aside"}
+    assert page.evaluate(DECIDE_WORDS, labels) == [
+        ["keep-pick", "Keep this copy, set the others aside"],
+        ["keep-one", "Keep this one"],
+        ["set-aside-one", "Set this one aside"],
+    ]
+
+
+WALK_SETS: Final = """async () => {
+  const { openWalk } = await import("/app/js/walk.js");
+  const libraries = [{ id: 7, copy_sets: 3 }, { id: 8, copy_sets: 2 }];
+  const walk = openWalk({ list: "sets", libraries: () => libraries });
+  const found = await walk.find(null, false);
+  return [found.place, found.item.one.id, found.item.place, found.item.total, found.next];
+}"""
+
+
+def test_walking_copy_sets(page: Page) -> None:
+    """C10: the same walk over copy sets, from their own address, two at a time."""
+    ready(page)
+    asked: list[str] = []
+
+    def answer(route: Any) -> None:
+        asked.append(route.request.url.split("/api/")[1])
+        if "/libraries/7/" in route.request.url:  # the second of its three sets is left
+            route.fulfill(json={"sets": [{"id": 30, "place": 2, "left": True}], "total": 3})
+        else:
+            route.fulfill(json={"sets": [{"id": 80, "place": 1, "left": True}], "total": 2})
+
+    page.route("**/api/libraries/*/copies?*", answer)
+    assert page.evaluate(WALK_SETS) == [
+        {"library": 7, "after": 0},
+        30,
+        2,
+        5,
+        {"one": {"id": 80, "place": 1, "left": True}, "after": 0, "library": 8},
+    ]
+    assert asked == [
+        "libraries/7/copies?left_only=true&limit=2",
+        "libraries/8/copies?left_only=true&limit=2",
     ]

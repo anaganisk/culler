@@ -449,7 +449,7 @@ def _shots(page: Page) -> Locator:
 
 
 def _labels(page: Page) -> list[str | None]:
-    """What each shot's button is called: one name, the alt text of B10."""
+    """What each shot's button is called: one name, what it shows first (C11)."""
     return [shot.get_attribute("aria-label") for shot in _shots(page).all()]
 
 
@@ -704,13 +704,17 @@ def test_shots_and_captions(page: Page) -> None:
     for img in _shots(page).locator("img").all():
         expect(img).to_have_attribute("src", re.compile(r"/thumb$"))
     assert _labels(page) == [
-        "DSCF2042, our pick",
-        "DSCF2041",
-        "DSCF2043",
+        "2042, Our pick, DSCF2042",
+        "2041, A hair softer, DSCF2041",
+        "2043, Blurry, probably a miss, DSCF2043",
     ]
     # One name each, said once: the picture inside says nothing of its own.
     assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [""] * 3
-    for name in ("DSCF2042, our pick", "DSCF2041", "DSCF2043"):
+    for name in (
+        "2042, Our pick, DSCF2042",
+        "2041, A hair softer, DSCF2041",
+        "2043, Blurry, probably a miss, DSCF2043",
+    ):
         expect(page.get_by_role("button", name=name, exact=True)).to_have_count(1)
     expect(page.locator("main .shot-badge")).to_have_count(0)
 
@@ -727,9 +731,9 @@ def test_shots_and_captions(page: Page) -> None:
     assert _css_of(kept.locator(".pile-shot-frame"), "opacity") == "1"
     expect(page.locator("main .shot-badge")).to_have_count(1)
     assert _labels(page) == [
-        "DSCF2042, our pick",
-        "DSCF2041, kept",
-        "DSCF2043, set aside",
+        "2042, Our pick, DSCF2042",
+        "2041, A hair softer, DSCF2041, kept",
+        "2043, Blurry, probably a miss, DSCF2043, set aside",
     ]
     shoot(page, "bursts-marks")
 
@@ -965,13 +969,13 @@ def test_the_states(page: Page) -> None:
     page.get_by_role("button", name="Go through them again").click()
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 1 of 2")
     expect(page.locator(".hints-long")).to_have_text(HINTS)
-    expect(_shots(page).first).to_have_attribute("aria-label", "IMG_10010, our pick, kept")
+    expect(_shots(page).first).to_have_attribute("aria-label", "10010, Our pick, IMG_10010, kept")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
     assert _labels(page) == [
-        "DSCF2042, our pick, kept",
-        "DSCF2041, kept",
-        "DSCF2043, set aside",
+        "2042, Our pick, DSCF2042, kept",
+        "2041, A hair softer, DSCF2041, kept",
+        "2043, Blurry, probably a miss, DSCF2043, set aside",
     ]
     assert all("left_only=false" in asked for asked in world.asked[-2:])
 
@@ -1167,7 +1171,7 @@ def test_names_with_html_in_them(page: Page) -> None:
     world.open()
     expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
     expect(_shots(page).locator(".pile-shot-name")).to_have_text([HTML, f"{HTML}2"])
-    expect(_shots(page).first).to_have_attribute("aria-label", f"{HTML}, our pick")
+    expect(_shots(page).first).to_have_attribute("aria-label", f"{HTML}, Our pick")
     expect(_big(page)).to_have_attribute("alt", f"{HTML}, our pick")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")

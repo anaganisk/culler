@@ -38,14 +38,31 @@ export function shortNames(photos) {
   return new Map(photos.map((photo, i) => [photo.id, alike ? parts[i][2] : stems[i]]));
 }
 
-/** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
-export function altText(photo, pick) {
+/** ["our pick", "kept"]: what a photo is, in words. */
+function states(photo, pick) {
   const state = [
     photo.id === pick && "our pick",
     photo.mark === "keep" && "kept",
     photo.mark === "set_aside" && "set aside",
   ];
-  return [stem(photo.name), ...state].filter(Boolean).join(", ");
+  return state.filter(Boolean);
+}
+
+/** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
+export function altText(photo, pick) {
+  return [stem(photo.name), ...states(photo, pick)].join(", ");
+}
+
+/**
+ * C11: a button's name starts with what it shows, so that a name said aloud finds it (WCAG
+ * 2.5.3). The `visible` texts in order, then those of `extra` not said yet (in any case).
+ */
+export function buttonName(visible, extra) {
+  const said = [];
+  for (const text of [...visible, ...extra]) {
+    if (text && !said.some((one) => one.toLowerCase() === text.toLowerCase())) said.push(text);
+  }
+  return said.join(", ");
 }
 
 const order = (t) =>
@@ -213,7 +230,10 @@ export function shotsCard({ pile, shown, onChoose }) {
         id: `shot-${photo.id}`,
         type: "button",
         // One name, said once: the picture inside has none of its own (alt="").
-        "aria-label": altText(photo, pile.pick_photo_id),
+        "aria-label": buttonName(
+          [names.get(photo.id), photo.note],
+          [stem(photo.name), ...states(photo, pile.pick_photo_id)],
+        ),
         "aria-pressed": String(photo.id === shown),
         onclick: () => onChoose(photo.id),
       },
@@ -237,11 +257,19 @@ export function shotsCard({ pile, shown, onChoose }) {
   );
 }
 
+const DECIDE = {
+  primary: "Keep our pick, set the rest aside",
+  keep: "Keep this one",
+  setAside: "Set this one aside",
+};
+
 /**
- * The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick, and
- * `busy`, the id of the button whose action runs.
+ * The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick,
+ * `busy`, the id of the button whose action runs, and `labels`, their words: {primary, keep,
+ * setAside}, those of Bursts when left out.
  */
 export function decideCard(actions = {}) {
+  const labels = { ...DECIDE, ...actions.labels };
   const button = (id, look, label, onclick) => {
     const busy = actions.busy === id ? "true" : null;
     return el("button", { class: look, id, type: "button", onclick, ariaDisabled: busy }, label);
@@ -250,12 +278,12 @@ export function decideCard(actions = {}) {
     "section",
     { class: "card span-5 decide" },
     el("h2", { class: "visually-hidden" }, "Decide"),
-    button("keep-pick", "btn btn-primary", "Keep our pick, set the rest aside", actions.keepPick),
+    button("keep-pick", "btn btn-primary", labels.primary, actions.keepPick),
     el(
       "div",
       { class: "decide-pair" },
-      button("keep-one", "btn", "Keep this one", actions.keep),
-      button("set-aside-one", "btn btn-set-aside", "Set this one aside", actions.setAside),
+      button("keep-one", "btn", labels.keep, actions.keep),
+      button("set-aside-one", "btn btn-set-aside", labels.setAside, actions.setAside),
     ),
     el("p", { class: "reassure" }, REASSURE),
   );

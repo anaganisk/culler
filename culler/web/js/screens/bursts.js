@@ -10,6 +10,7 @@ import { announce } from "../live.js";
 import { fitFrame, hasSharpAreas, sharpAreas } from "../sharp.js";
 import { count, number } from "../text.js";
 import { toast } from "../ui.js";
+import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
@@ -35,12 +36,10 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let seen = null; // what of the libraries decides which piles there are
   let counted = null; // what of them the cards show: a running job's polls change neither
   let place = null; // {library, after}: the pile on screen is the first after `after`
-  const history = []; // {library, after, id} of the piles shown before, in this visit
   let pile = null; // on screen: {pile, place, total}, `place` counted over every library
   let next = null; // {pile, library, after}, or null if there is no other pile
   let shown = null; // the id of the photo on the big card
   let sharp = false; // sharp areas are on (B9); stays as set while the screen is open
-  let review = false; // going through every pile, decided or not, since "Go through them again"
   let state = null; // "pile", "not known", "none", "done" or "problem"; null until loaded
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads: only the last one counts
@@ -62,6 +61,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   // photo id -> {state: "loading" | "shown" | "failed", tries, message, there}
   const previews = new Map();
   const timers = new Set();
+  // Back goes to the piles shown before, in this visit.
+  const walk = openWalk({ list: "piles", libraries: () => libs });
   const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick, s: toggleSharp });
   const thisYear = new Date().getFullYear();
 
@@ -99,68 +100,9 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     timers.clear();
   }
 
-  // --- Finding piles ---------------------------------------------------------------------
+  // --- Loading piles: walk.js finds them --------------------------------------------------
 
   const sum = (name, of = libs) => of.reduce((total, library) => total + library[name], 0);
-
-  /** From the start of the library when `after` is 0: the server takes only ids there. */
-  function ask(library, after, leftOnly) {
-    const query = `left_only=${leftOnly}${after > 0 ? `&after=${after}` : ""}&limit=2`;
-    return get(`/api/libraries/${library.id}/piles?${query}`, LIMIT);
-  }
-
-  /** Where to look, in turn, from `after` in the library at `index` of `list`: on to its end,
-   * then the libraries after it, then round again from the first. */
-  function stepsFrom(list, index, after) {
-    const steps = [[index, after]];
-    for (let k = 1; k < list.length; k += 1) steps.push([(index + k) % list.length, 0]);
-    if (after > 0) steps.push([index, 0]);
-    return steps;
-  }
-
-  /** The first step with a pile other than `skip`: {index, after, page}. */
-  async function first(list, steps, leftOnly, skip = null) {
-    for (const [index, after] of steps) {
-      const page = await ask(list[index], after, leftOnly);
-      if (page.piles.some((one) => one.id !== skip)) return { index, after, page };
-    }
-    return null;
-  }
-
-  /** The pile at `target`, or the first one after it, and the one after that. */
-  async function find(target, exact) {
-    const list = libs; // as they are now, whatever comes meanwhile
-    if (!list.length) return null;
-    let index = target ? list.findIndex((library) => library.id === target.library) : -1;
-    let after = target?.after ?? 0;
-    if (index < 0) [index, after] = [0, 0];
-    let hit = null;
-    if (exact) {
-      // Back: the very pile, decided or not. If it is gone, the one that took its place.
-      const page = await ask(list[index], after, false);
-      if (page.piles[0]?.id === target.id) hit = { index, after, page };
-    }
-    hit ??= await first(list, stepsFrom(list, index, after), !review);
-    if (!hit) return null;
-    const [current, second] = hit.page.piles;
-    let later = null;
-    if (second && (review || second.left)) {
-      later = { index: hit.index, after: current.id, pile: second };
-    } else {
-      const steps = stepsFrom(list, hit.index, current.id);
-      if (!second) steps.shift(); // nothing after it in its library
-      const found = await first(list, steps, !review, current.id);
-      const one = found?.page.piles.find((other) => other.id !== current.id);
-      later = found && { index: found.index, after: found.after, pile: one };
-    }
-    const before = sum("piles", list.slice(0, hit.index));
-    const others = sum("piles", list) - list[hit.index].piles;
-    return {
-      place: { library: list[hit.index].id, after: hit.after },
-      pile: { pile: current, place: before + current.place, total: others + hit.page.total },
-      next: later && { ...later, library: list[later.index].id },
-    };
-  }
 
   /**
    * Shows the pile at `target`. `again`: the same place, after the libraries changed. `from`:
@@ -171,7 +113,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     const mine = turn;
     let found;
     try {
-      found = await find(target, exact);
+      found = await walk.find(target, exact);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (mine !== turn || closed) return;
@@ -191,9 +133,10 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       draw();
       return;
     }
-    ({ place, pile, next } = found);
-    // Only once the pile it leads from is really left.
-    if (from && from.id !== pile.pile.id) history.push(from);
+    place = found.place;
+    pile = { pile: found.item.one, place: found.item.place, total: found.item.total };
+    next = found.next && { ...found.next, pile: found.next.one };
+    walk.show(found, from); // Back goes to `from` only once the pile it leads from is really left
     state = "pile";
     const same = before?.pile.id === pile.pile.id;
     if (slide && !same) slid = performance.now();
@@ -228,18 +171,17 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   function nextPile() {
     if (moving || deciding || !next) return;
-    const from = { library: place.library, after: pile.pile.id - 1, id: pile.pile.id };
-    move({ library: next.library, after: next.after }, { from });
+    const { from, to } = walk.next();
+    move(to, { from });
   }
 
   function back() {
-    if (moving || deciding || !history.length) return;
-    move(history.pop(), { exact: true });
+    if (moving || deciding || !walk.history.length) return;
+    move(walk.back(), { exact: true });
   }
 
   function goThroughAgain() {
-    review = true;
-    history.length = 0;
+    walk.review(true);
     return load(null);
   }
 
@@ -371,8 +313,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   async function keepPick() {
     const at = pile;
     const current = at.pile;
-    const from = { library: place.library, after: current.id - 1, id: current.id };
-    const target = next ? { library: next.library, after: next.after } : place;
+    const { from, to } = walk.next();
+    const target = to ?? place;
     let result;
     try {
       result = await post(`/api/piles/${current.id}/keep-pick`, {
@@ -554,7 +496,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
         place: at,
         total,
         words: cards.pileWords(current, thisYear),
-        onBack: history.length > 0 && back,
+        onBack: walk.history.length > 0 && back,
         onNext: next && nextPile,
       }),
       shotsCard(current),
