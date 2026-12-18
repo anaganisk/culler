@@ -773,27 +773,24 @@ def copies_page(
     """Copy sets in id order. `total`, `left` and `bytes_back` cover the whole library;
     `place` is a set's position among all of them."""
     with one_moment(conn):
-        # One pass over the library's sets: the totals are window sums over all of them, and
-        # the page is cut from the numbered rows only after they are worked out.
-        rows = conn.execute(
-            f"{_ranked(_ALL_SETS)}, whole AS (SELECT *, "
-            "coalesce(sum(bytes) FILTER (WHERE place > 1) OVER (), 0) AS back "
-            "FROM ranked WHERE n > 1), numbered AS (SELECT set_id, photo_id, undecided, back, "
-            "row_number() OVER (ORDER BY set_id) AS sno, count(*) OVER () AS total, "
-            "coalesce(sum(undecided) OVER (), 0) AS left_ FROM whole WHERE place = 1) "
-            "SELECT set_id, photo_id, sno, total, left_, back FROM numbered "
-            "WHERE set_id > ? AND (NOT ? OR undecided) ORDER BY set_id LIMIT ?",
+        # One pass over the library's sets (`whole`, worked out once): the totals are one row
+        # over all of them, and the page is joined to it, so a page past the end or with
+        # nothing left still has its totals, from the same pass.
+        found = conn.execute(
+            f"{_ranked(_ALL_SETS)}, whole AS MATERIALIZED (SELECT * FROM ranked WHERE n > 1), "
+            "totals AS (SELECT count(*) FILTER (WHERE place = 1) AS total, "
+            "count(*) FILTER (WHERE place = 1 AND undecided) AS left_, "
+            "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) AS back FROM whole), "
+            "numbered AS (SELECT set_id, photo_id, undecided, "
+            "row_number() OVER (ORDER BY set_id) AS sno FROM whole WHERE place = 1), "
+            "page AS (SELECT set_id, photo_id, sno FROM numbered "
+            "WHERE set_id > ? AND (NOT ? OR undecided) ORDER BY set_id LIMIT ?) "
+            "SELECT page.set_id, page.photo_id, page.sno, totals.total, totals.left_, "
+            "totals.back FROM totals LEFT JOIN page ORDER BY page.set_id",
             (library_id, after or 0, left_only, limit + 1),
         ).fetchall()
-        if rows:
-            total, left, bytes_back = rows[0]["total"], rows[0]["left_"], rows[0]["back"]
-        else:  # past the end, or nothing left: the totals still count
-            total, left, bytes_back = conn.execute(
-                f"{_ranked(_ALL_SETS)} SELECT count(*) FILTER (WHERE place = 1), "
-                "count(*) FILTER (WHERE place = 1 AND undecided), "
-                "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) FROM ranked WHERE n > 1",
-                (library_id,),
-            ).fetchone()
+        total, left, bytes_back = found[0]["total"], found[0]["left_"], found[0]["back"]
+        rows = [r for r in found if r["set_id"] is not None]
         ids, next_id = _cut([int(r[0]) for r in rows], limit)
         members: dict[int, list[sqlite3.Row]] = {i: [] for i in ids}
         for r in conn.execute(

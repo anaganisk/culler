@@ -522,3 +522,38 @@ def test_closing_stops_a_busy_preview_from_being_asked_again(
 
 def _picture() -> bytes:
     return encode_jpeg(scene(7, 300, 200))
+
+
+MOTION: Final = """async () => {
+  const { openMotion } = await import("/app/js/motion.js");
+  const moves = openMotion();
+  const card = document.createElement("div");
+  document.querySelector("main").append(card);
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  // How far into its run the animation is, in ms, against how long ago it began.
+  const along = (since) => {
+    const [running] = card.getAnimations();
+    const into = running.currentTime - running.effect.getComputedTiming().delay;
+    return [Math.round(into), Math.round(performance.now() - since)];
+  };
+  const slid = performance.now();
+  moves.inMotion(card, "slide-in", slid, "--t-next");
+  await wait(100);
+  moves.inMotion(card, "slide-in", slid, "--t-next"); // drawn again, in place
+  await frame();
+  const kept = along(slid);
+  const again = performance.now();
+  moves.inMotion(card, "slide-in", again, "--t-next"); // another one, on the same card
+  await frame();
+  return [kept, along(again)];
+}"""
+
+
+def test_motion_goes_on_where_it_was_on_a_card_drawn_again_in_place(page: Page) -> None:
+    """A card that stays on the page while the screen is drawn again goes on from where its
+    motion was, not twice as far; a new motion on it starts from the beginning."""
+    ready(page)
+    (kept_at, kept_since), (new_at, new_since) = page.evaluate(MOTION)
+    assert abs(kept_at - kept_since) <= 40, (kept_at, kept_since)
+    assert abs(new_at - new_since) <= 40, (new_at, new_since)

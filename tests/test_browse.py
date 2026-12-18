@@ -728,6 +728,32 @@ def test_copies_left_only_and_place(rows: Rows) -> None:
     assert [(s.id, s.place) for s in page.sets] == [(sets[0], 1), (sets[1], 2), (sets[2], 3)]
 
 
+def test_an_empty_page_of_copies_reads_the_library_once(rows: Rows) -> None:
+    """Past the end, or with nothing left, the totals come from the same one pass over the
+    library's sets as a page with sets in it."""
+    library = rows.library()
+    sets = [
+        rows.copies(library, [a, b], keeper=a)
+        for a, b in ((rows.photo(library), rows.photo(library)) for _ in range(3))
+    ]
+    rows.conn.execute("UPDATE photos SET flag = ? WHERE id IN (1, 2)", (KEEP,))
+    seen: list[str] = []
+    rows.conn.set_trace_callback(seen.append)
+    try:
+        end = browse.copies_page(rows.conn, library, after=sets[2], limit=9)
+        rows.conn.execute("UPDATE photos SET flag = ?", (KEEP,))
+        none_left = browse.copies_page(rows.conn, library, limit=9, left_only=True)
+    finally:
+        rows.conn.set_trace_callback(None)
+    assert (end.sets, end.next, end.total, end.left, end.bytes_back) == ((), None, 3, 2, 30)
+    assert (none_left.sets, none_left.total, none_left.left) == ((), 3, 0)
+    whole = [sql for sql in seen if "FROM copy_sets s" in sql and "s.id IN" not in sql]
+    assert len(whole) == 2  # one each
+    empty = rows.library("/photos/Empty")
+    nothing = browse.copies_page(rows.conn, empty, limit=9)
+    assert (nothing.sets, nothing.total, nothing.left, nothing.bytes_back) == ((), 0, 0, 0)
+
+
 def test_copy_members_in_rank_order_with_bytes(rows: Rows) -> None:
     library = rows.library()
     plain = rows.photo(library, "a.jpg", size=5)
@@ -1146,6 +1172,9 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "copies": _seconds(lambda: browse.copies_page(conn, library, limit=20)),
         "copies, left_only": _seconds(
             lambda: browse.copies_page(conn, library, limit=20, left_only=True)
+        ),
+        "copies, past the end": _seconds(
+            lambda: browse.copies_page(conn, library, after=10**9, limit=2)
         ),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
