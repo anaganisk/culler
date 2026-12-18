@@ -1205,6 +1205,59 @@ a.btn {
   text-align: right;
 }
 
+/* In a dialog: why it can't go on, in bold right above the buttons. */
+.dialog-message {
+  color: var(--ink);
+  font-weight: 700;
+  text-align: right;
+}
+
+/* A field to type in, with its label above it. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+}
+
+.field-label {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.field-input {
+  width: 100%;
+  padding: var(--pad-button);
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-body);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The photos a removal left as they were, by why (sketch P): the reason, then a few names. */
+.reasons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reason-why {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.reason-names {
+  padding-left: var(--gap-10);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
 /* Floating things: the only ones with a shadow */
 
 .dialog {
