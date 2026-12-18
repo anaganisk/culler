@@ -104,7 +104,7 @@ def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) 
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 5
+    assert cat.version == LATEST == 6
     row = cat.conn.execute(
         "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
     ).fetchone()
@@ -124,7 +124,7 @@ def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == 5
+    assert cat.version == 6
     assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
     cat.close()
 
@@ -140,7 +140,7 @@ def test_upgrade_from_v3_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 5
+    assert cat.version == LATEST == 6
     row = cat.conn.execute("SELECT key, flag, held_batch_id FROM photos").fetchone()
     assert tuple(row) == ("a", 0, None)
     for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
@@ -171,14 +171,19 @@ def test_upgrade_from_v4_keeps_marks_and_the_holding_area(tmp_path: Path) -> Non
     raw.execute("PRAGMA user_version = 4")
     raw.commit()
     tables = [r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    # Later versions add columns: the ones there were keep their values.
+    columns = {t: [r[1] for r in raw.execute(f"PRAGMA table_info({t})")] for t in tables}
 
     def rows(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
-        return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in tables}
+        return {
+            t: [tuple(r) for r in conn.execute(f"SELECT {', '.join(columns[t])} FROM {t}")]
+            for t in tables
+        }
 
     before = rows(raw)
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 5
+    assert cat.version == LATEST == 6
     assert rows(cat.conn) == before
     assert [r[0] for r in cat.conn.execute("SELECT flag FROM photos ORDER BY id")] == [1, 0, -1, -1]
     assert preferences.load(cat) == preferences.Preferences()
@@ -219,6 +224,23 @@ def test_upgrade_to_v5_queues_files_that_could_not_be_read(tmp_path: Path) -> No
     assert [r[0] for r in queued] == ["gone.jpg", "refused.jpg", "windows.jpg", "libraw.dng"]
     kept = cat.conn.execute("SELECT error FROM analysis ORDER BY file_id")
     assert [r[0] for r in kept] == list(errors.values())
+    cat.close()
+
+
+def test_upgrade_to_v6_knows_of_no_library_whether_it_is_sorted(tmp_path: Path) -> None:
+    """Earlier versions could be stopped before the piles were made, and didn't note it."""
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:5]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (id, root, added_at) VALUES (1, '/x', 1.0)")
+    raw.execute("INSERT INTO scans (library_id, started_at, finished_at) VALUES (1, 1.0, 2.0)")
+    raw.execute("PRAGMA user_version = 5")
+    raw.commit()
+    raw.close()
+    cat = Catalog(path)
+    assert cat.conn.execute("SELECT id, root, sorted FROM libraries").fetchone()[:] == (1, "/x", 0)
+    assert cat.conn.execute("SELECT seen, closed_folders FROM scans").fetchone()[:] == (0, 0)
     cat.close()
 
 

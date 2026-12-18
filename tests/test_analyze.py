@@ -326,6 +326,45 @@ def test_stopping_huge_full_hashes_is_quick(
         assert all(row["full_hash"] is None for row in file_rows(cat).values())
 
 
+def _sorted(cat: Catalog) -> bool:
+    return bool(cat.conn.execute("SELECT sorted FROM libraries").fetchone()[0])
+
+
+def test_new_results_make_the_groups_outdated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    same = encode_jpeg(scene(1, 160, 128))
+    _, cat, lib = _small(tmp_path, {"a.jpg": same, "b.jpg": same})
+    with closing(cat):
+        with monkeypatch.context() as patch:
+            patch.setattr(runner, "confirm_copies", lambda *args, **more: 0)
+            cat.conn.execute("UPDATE libraries SET sorted = 1")
+            analyze_library(cat, lib, workers=0)
+            assert not _sorted(cat)
+        cat.conn.execute("UPDATE libraries SET sorted = 1")
+        assert analyze_library(cat, lib, workers=0).full_hashed == 2
+        assert not _sorted(cat)
+        cat.conn.execute("UPDATE libraries SET sorted = 1")
+        assert analyze_library(cat, lib, workers=0).full_hashed == 0
+        assert _sorted(cat)  # nothing new
+
+
+def test_comparing_copies_tells_how_far_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    same = encode_jpeg(scene(1, 160, 128))
+    files = {f"{n}.jpg": same for n in range(5)} | {"x.jpg": encode_jpeg(scene(2, 160, 128))}
+    _, cat, lib = _small(tmp_path, files)
+    monkeypatch.setattr(runner, "PAGE", 2)
+    seen: list[tuple[int, int]] = []
+    with closing(cat):
+        analyze_library(cat, lib, workers=0, comparing=lambda *at: seen.append(at))
+        assert seen == [(n, 5) for n in range(6)]
+        seen.clear()
+        analyze_library(cat, lib, workers=0, comparing=lambda *at: seen.append(at))
+        assert seen == []  # there is nothing to compare
+
+
 def test_full_hash_with_stop(tmp_path: Path) -> None:
     path = tmp_path / "a"
     path.write_bytes(b"x" * 3_000_000)

@@ -43,6 +43,7 @@ class JobStatus:
     stoppable: bool
     result: dict[str, object] | None
     error: str | None
+    unreachable: bool  # it failed because the library's drive wasn't there, or went away
 
 
 class JobBusy(Exception):
@@ -113,6 +114,7 @@ class JobRunner:
                 stoppable=stoppable,
                 result=None,
                 error=None,
+                unreachable=False,
             )
             control = JobControl(self._change)
             thread = threading.Thread(
@@ -223,10 +225,12 @@ class JobRunner:
     ) -> None:
         result: dict[str, object] | None = None
         error: str | None = None
+        unreachable = False
         try:
             result = work(control)
         except (PlanError, LibraryUnreachable) as exc:  # a refusal, in plain words
             error = str(exc)
+            unreachable = isinstance(exc, LibraryUnreachable)
         except BaseException as exc:  # whatever it was, the job must not look running for ever
             log.error("The %s job failed", kind, exc_info=exc)
             error = REMOVAL_FAILED if kind in REMOVALS else UPDATE_FAILED
@@ -236,4 +240,6 @@ class JobRunner:
             ended: JobState = (
                 "failed" if error is not None else "stopped" if control.stop.is_set() else "done"
             )
-            self._status = replace(self._status, state=ended, result=result, error=error)
+            self._status = replace(
+                self._status, state=ended, result=result, error=error, unreachable=unreachable
+            )

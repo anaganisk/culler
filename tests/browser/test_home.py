@@ -4,6 +4,7 @@ A real library is in test_first_run.py."""
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -21,6 +22,12 @@ pytestmark = pytest.mark.browser
 Json = dict[str, Any]
 BUSY: Final = "Culler is busy with something else. You can go on when it's done."
 NOT_KNOWN: Final = "Not known yet. Culler hasn't finished looking."
+SOON: Final = "You can go through them here soon."
+STOPPING: Final = "Stopping. Culler finishes what it has started first."
+RECOVERY_FAILED: Final = (
+    "Culler couldn't finish a move that was cut short. It tries again the next time Culler "
+    "starts or looks through that folder."
+)
 
 
 def _library(library_id: int = 1, name: str = "Wedding copy", **changes: object) -> Json:
@@ -38,6 +45,10 @@ def _library(library_id: int = 1, name: str = "Wedding copy", **changes: object)
         "lookalikes": 10,
         "copy_sets": 124,
         "waiting": 0,
+        "sorted": True,
+        "unopened": 0,
+        "heic": 0,
+        "closed_folders": 0,
         "last_scan": 1.5,
         "piles": 58,  # not from GET /api/libraries, as the next two: see `World`
         "left": 58,
@@ -51,7 +62,12 @@ def _never(library_id: int = 1, name: str = "Wedding copy", **changes: object) -
     nothing = dict.fromkeys(
         ["photos", "bursts", "lookalikes", "copy_sets", "piles", "left", "bytes_back"], 0
     )
-    return _library(library_id, name, **{**nothing, "last_scan": None, **changes})
+    return _library(library_id, name, **{**nothing, "last_scan": None, "sorted": False, **changes})
+
+
+def _empty(library_id: int = 1, name: str = "Wedding copy", **changes: object) -> Json:
+    """One that was looked through to the end, and had no photos."""
+    return _never(library_id, name, **{"last_scan": 1.5, "sorted": True, **changes})
 
 
 def _job(state: str = "running", **changes: object) -> Json:
@@ -66,19 +82,26 @@ def _job(state: str = "running", **changes: object) -> Json:
         "stoppable": True,
         "result": None,
         "error": None,
+        "unreachable": False,
         **changes,
     }
 
 
 class World:
-    """What the server says, until the test changes it."""
+    """What the server says, until the test changes it. With `slow`, the libraries are only
+    answered when the test says so (`answer`), as a server that takes its time."""
 
-    def __init__(self, page: Page, *libraries: Json, job: Json | None = None) -> None:
+    def __init__(
+        self, page: Page, *libraries: Json, job: Json | None = None, slow: bool = False
+    ) -> None:
         self.page = page
         self.libraries = list(libraries)
         self.job = job
         self.sent: list[str] = []  # every change the page asked for
         self.polls = 0
+        self.slow = slow
+        self.held: list[tuple[float, Route]] = []  # questions about the libraries, and when
+        self.asked = 0  # how many times the libraries were asked for
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/(piles|copies)\?limit=1$"), self._library)
         page.route("**/api/job", self._job)
@@ -90,6 +113,24 @@ class World:
         expect(self.page.locator("main h1")).to_have_count(1)
 
     def _libraries(self, route: Route) -> None:
+        self.asked += 1
+        if self.slow:
+            self.held.append((time.monotonic(), route))
+        else:
+            self._answer(route)
+
+    def lagging(self, seconds: float, lag: float = 0.8) -> None:
+        """For so many seconds, the job moves on at every poll, and each question about the
+        libraries is answered `lag` seconds after it came: later than the next poll."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.page.wait_for_timeout(100)
+            if self.job is not None:
+                self.job = {**self.job, "done": self.job["done"] + 1}
+            while self.held and time.monotonic() - self.held[0][0] > lag:
+                self._answer(self.held.pop(0)[1])
+
+    def _answer(self, route: Route) -> None:
         extra = ("piles", "left", "bytes_back")
         rows = [{k: v for k, v in row.items() if k not in extra} for row in self.libraries]
         route.fulfill(json={"libraries": rows})
@@ -160,19 +201,19 @@ def test_home_when_nothing_is_decided_yet(page: Page) -> None:
         "Copies",
         "124",
         "photos you have more than once",
-        "Coming soon",
+        SOON,
     ]
     assert _texts(_card(page, "Bursts")) == [
         "Bursts",
         "48",
         "times you took several shots in a row",
-        "Coming soon",
+        SOON,
     ]
     assert _texts(_card(page, "Lookalikes")) == [
         "Lookalikes",
         "10",
         "piles of photos that look nearly the same",
-        "Coming soon",
+        SOON,
     ]
     expect(page.locator("main a")).to_have_count(0)  # those screens don't exist yet
     assert _texts(_card(page, "Libraries")) == [
@@ -242,7 +283,7 @@ def test_the_hill(
 
 
 def test_home_without_piles_or_copies(page: Page) -> None:
-    World(page, _never(last_scan=1.5, photos=1240)).open()
+    World(page, _empty(photos=1240)).open()
     for title in ("Copies", "Bursts", "Lookalikes"):
         assert _texts(_card(page, title))[1] == "0"
     assert _texts(_card(page, "No piles to go through")) == [
@@ -291,7 +332,7 @@ def test_after_the_first_update_was_stopped(page: Page) -> None:
     stopped = _job("stopped", result={"scan": {}, "analyse": {}, "group": None})
     World(page, _never(photos=1240, last_scan=1.5, waiting=960), job=stopped).open()
     for title in ("Copies", "Bursts", "Lookalikes"):
-        assert _texts(_card(page, title)) == [title, NOT_KNOWN, "Coming soon"]
+        assert _texts(_card(page, title)) == [title, NOT_KNOWN, SOON]
     assert _texts(_card(page, "Space you'll get back"))[1:] == [NOT_KNOWN]
     assert _texts(_card(page, "No piles yet"))[1:] == [
         "Culler puts them together once it has looked at every file."
@@ -300,58 +341,157 @@ def test_after_the_first_update_was_stopped(page: Page) -> None:
         "Wedding copy",
         "1,240 photos",
         "960 files still to look at",
-        "Look again",
+        "Go on",
     ]
     shoot(page, "home-stopped")
 
 
 def test_what_is_known_so_far(page: Page) -> None:
-    """A second update was stopped: what the first one found is still there."""
-    World(page, _library(waiting=1)).open()
-    expect(_card(page, "Copies")).to_contain_text("photos you have more than once, so far")
-    expect(_card(page, "Space you'll get back")).to_contain_text("from extra copies, so far.")
-    expect(_card(page, "Libraries")).to_contain_text("1 file still to look at")
+    """The update of a second library was stopped: only what is final is counted (U12)."""
+    other = _library(2, "2024", sorted=False, waiting=1, copy_sets=7, bursts=0, bytes_back=9)
+    World(page, _library(), other).open()
+    assert _texts(_card(page, "Copies"))[1:3] == ["124", "photos you have more than once, so far"]
+    assert _texts(_card(page, "Bursts"))[1:3] == [
+        "48",
+        "times you took several shots in a row, so far",
+    ]
+    assert _texts(_card(page, "Space you'll get back"))[1:] == [
+        "1.2 GB",
+        "from extra copies, so far. Nothing is deleted until you say so.",
+    ]
+    assert _texts(_card(page, "Libraries"))[4:] == [
+        "2024",
+        "1,240 photos",
+        "1 file still to look at",
+        "Go on",
+    ]
+
+
+def test_no_library_is_sorted_yet(page: Page) -> None:
+    """Whatever an earlier update found, nothing is final while the copies aren't known."""
+    World(page, _library(sorted=False), _library(2, "2024", sorted=False)).open()
+    for title in ("Copies", "Bursts", "Lookalikes"):
+        assert _texts(_card(page, title)) == [title, NOT_KNOWN, SOON]
+    assert _texts(_card(page, "Space you'll get back"))[1:] == [NOT_KNOWN]
+    assert _texts(_card(page, "No piles yet"))[0] == "No piles yet"
+    assert _texts(_card(page, "Libraries"))[1:] == [
+        "Wedding copy", "1,240 photos", "Not finished yet", "Go on",
+        "2024", "1,240 photos", "Not finished yet", "Go on",
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    ("state", "step", "group", "known"),
+    ("job", "sorted_", "known"),
     [
-        ("stopped", "analyse", None, False),  # while copies were compared, say
-        ("failed", "group", None, False),
-        ("stopped", "group", {"bursts": 0}, True),  # it was through by then
-        ("done", "group", {"bursts": 0}, True),
+        # The library is what counts, whatever the last job says.
+        (_job("stopped", step="compare", result={"group": None}), False, False),
+        (_job("failed", step="analyse", error="Oh.", unreachable=True), False, False),
+        (_job("done", step="group", result={"group": {"bursts": 0}}), False, False),
+        (_job("stopped", step="analyse", result={"group": None}), True, True),
+        (_job("failed", step="group", error=jobs.UPDATE_FAILED), True, True),
+        (None, True, True),
     ],
 )
 def test_every_file_was_looked_at_but_no_piles_made(
-    page: Page, state: str, step: str, group: Json | None, known: bool
+    page: Page, job: Json | None, sorted_: bool, known: bool
 ) -> None:
-    ended = _job(state, step=step, result={"group": group}, error="Oh." if group is None else None)
-    World(page, _never(photos=5, last_scan=1.5), job=ended).open()
+    World(page, _never(photos=5, last_scan=1.5, sorted=sorted_), job=job).open()
     assert _texts(_card(page, "Copies"))[1] == ("0" if known else NOT_KNOWN)
     expect(page.get_by_text("Not finished yet")).to_have_count(0 if known else 1)
+    expect(page.get_by_text("No photos here")).to_have_count(0)
+    expect(page.get_by_role("button", name="Go on")).to_have_count(0 if known else 1)
+
+
+def test_what_culler_couldnt_open(page: Page) -> None:
+    """A line each, only when there is any (U13). The numbers are still there."""
+    World(
+        page,
+        _library(unopened=6, closed_folders=1, heic=6),
+        _library(2, "2024", unopened=1, closed_folders=3, heic=1),
+        _library(3, "Phone", heic=0, unopened=0, closed_folders=0),
+    ).open()
+    rows = _card(page, "Libraries").get_by_role("listitem")
+    assert [_texts(row)[1:-1] for row in rows.all()] == [
+        [
+            "1,240 photos",
+            "6 photos Culler can't open",
+            "1 folder Culler isn't allowed to open",
+            "6 iPhone photos (HEIC) need an add-on Culler doesn't have yet",
+        ],
+        [
+            "1,240 photos",
+            "1 photo Culler can't open",
+            "3 folders Culler isn't allowed to open",
+            "1 iPhone photo (HEIC) needs an add-on Culler doesn't have yet",
+        ],
+        ["1,240 photos"],
+    ]
+    assert _texts(_card(page, "Copies"))[1] == "372"
+    shoot(page, "home-unopened")
+
+
+def test_no_photos_where_culler_could_look(page: Page) -> None:
+    """Not "No photos here" while a folder stayed closed."""
+    World(page, _empty(closed_folders=1)).open()
+    expect(page.get_by_text("No photos here")).to_have_count(0)
+    assert _texts(_card(page, "Libraries"))[1:] == [
+        "Wedding copy",
+        "No photos found",
+        "1 folder Culler isn't allowed to open",
+        "Look again",
+    ]
+    assert _texts(_card(page, "Copies"))[1] == "0"
 
 
 def test_after_a_failed_update(page: Page) -> None:
-    """The server's own words stay, also after a reload, and so does the library."""
-    message = str(LibraryUnreachable("/Volumes/Backup/Wedding copy"))  # type: ignore[arg-type]
+    """The server's own words stay, also after a reload, and so does the library. Until the
+    next update of that library."""
     world = World(page, _library(), _library(2, "2024"))
     world.open()
     said = _listen(page)
     page.locator("#look-1").click()
     expect(page.get_by_role("heading", level=1)).to_have_text("Finding your photos")
-    world.libraries[0]["reachable"] = False
-    world.job = _job("failed", id=1, error=message)
+    world.job = _job("failed", id=1, step="group", error=jobs.UPDATE_FAILED)
     row = _card(page, "Libraries").get_by_role("listitem").first
-    expect(row).to_contain_text(message)
-    assert _texts(row) == ["Wedding copy", "1,240 photos", message, "Look again"]
-    _until(page, lambda: message in said())
+    expect(row).to_contain_text(jobs.UPDATE_FAILED)
+    assert _texts(row) == ["Wedding copy", "1,240 photos", jobs.UPDATE_FAILED, "Look again"]
+    _until(page, lambda: jobs.UPDATE_FAILED in said())
     _round_trip(page)
-    assert said().count(message) == 1
-    expect(_card(page, "Libraries").get_by_text(message)).to_have_count(1)  # not under 2024
+    assert said().count(jobs.UPDATE_FAILED) == 1
+    expect(_card(page, "Libraries").get_by_text(jobs.UPDATE_FAILED)).to_have_count(1)
     shoot(page, "home-failed")
     page.reload()
-    expect(row).to_contain_text(message)
+    expect(row).to_contain_text(jobs.UPDATE_FAILED)
     assert page.get_by_role("status").inner_text() == ""  # old news
+    # The next update of that library takes it away. (Culler only knows of the last job, so
+    # another library's update does too: a known limit.)
+    world.job = _job("done", id=2, step="group")
+    page.reload()
+    expect(_card(page, "Libraries")).to_be_visible()
+    expect(_card(page, "Libraries").get_by_text(jobs.UPDATE_FAILED)).to_have_count(0)
+
+
+def test_a_drive_that_went_away_during_an_update(page: Page) -> None:
+    """Whether the drive is there now decides; the failure is only said (point 3)."""
+    message = str(LibraryUnreachable("/Volumes/Backup/Wedding copy"))  # type: ignore[arg-type]
+    world = World(page, _library())
+    world.open()
+    said = _listen(page)
+    page.locator("#look-1").click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Finding your photos")
+    world.libraries[0].update(reachable=False, sorted=False)
+    world.job = _job("failed", step="analyse", error=message, unreachable=True)
+    row = _card(page, "Libraries").get_by_role("listitem").first
+    expect(row).to_contain_text("Can't reach its drive")
+    assert _texts(row) == [
+        "Wedding copy", "1,240 photos", "Not finished yet", "Can't reach its drive", "Go on",
+    ]  # fmt: skip
+    _until(page, lambda: message in said())
+    assert _texts(_card(page, "Copies"))[1] == NOT_KNOWN  # stopped before the copies were known
+    world.libraries[0]["reachable"] = True  # plugged in again
+    page.reload()
+    assert _texts(row) == ["Wedding copy", "1,240 photos", "Not finished yet", "Go on"]
+    expect(page.get_by_text(message)).to_have_count(0)
 
 
 def test_a_library_that_was_never_looked_at(page: Page) -> None:
@@ -365,7 +505,7 @@ def test_a_library_that_was_never_looked_at(page: Page) -> None:
 
 
 def test_no_photos_at_all(page: Page) -> None:
-    World(page, _never(last_scan=1.5)).open()
+    World(page, _empty()).open()
     card = _card(page, "No photos here")
     assert _texts(card) == [
         "No photos here",
@@ -383,14 +523,14 @@ def test_no_photos_at_all(page: Page) -> None:
 @pytest.mark.parametrize("width", WIDTHS)
 def test_no_photos_fills_the_window_too(page: Page, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    World(page, _never(last_scan=1.5)).open()
+    World(page, _empty()).open()
     box = _card(page, "Libraries").bounding_box()
     assert box is not None
     assert box["x"] + box["width"] == pytest.approx(width - 22, abs=1)
 
 
 def test_photos_in_the_holding_area_are_still_photos(page: Page) -> None:
-    World(page, _never(last_scan=1.5, held=12)).open()
+    World(page, _empty(held=12)).open()
     expect(_card(page, "Copies")).to_contain_text("0")
     expect(_card(page, "Libraries")).to_contain_text("0 photos")
     expect(page.get_by_text("No photos")).to_have_count(0)
@@ -464,6 +604,11 @@ def test_while_another_kind_of_job_runs(page: Page) -> None:
         (_job(done=1, total=1), "Looking through Wedding copy", "1 of 1 file", 1),
         (_job(done=1240, total=2000), "Looking through Wedding copy",
          "1,240 of 2,000 files", 0.62),
+        (_job(step="compare"), "Comparing copies", "Getting ready", 0),
+        (_job(step="compare", done=0, total=1), "Comparing copies",
+         "0 of 1 file that may be a copy", 0),
+        (_job(step="compare", done=3, total=12), "Comparing copies",
+         "3 of 12 files that may be copies", 0.25),
         (_job(step="group"), "Putting piles together",
          "Culler has looked at every file in Wedding copy.", 1),
     ],
@@ -519,8 +664,9 @@ def test_stop(page: Page) -> None:
     said = _listen(page)
     stop = page.get_by_role("button", name="Stop")
     stop.press("Enter")
-    stopping = page.get_by_text("Stopping. Culler finishes what it has started first.")
+    stopping = page.locator("main").get_by_text(STOPPING)
     expect(stopping).to_be_visible()
+    _until(page, lambda: said() == [STOPPING])  # pressing it is heard
     expect(stop).to_be_disabled()
     expect(stop).to_be_focused()
     world.polled()
@@ -528,12 +674,12 @@ def test_stop(page: Page) -> None:
     stop.press("Enter")
     assert world.sent == ["job/1/stop"]
     shoot(page, "analysing-stopping")
-    world.libraries[0]["waiting"] = 1960
+    world.libraries[0].update(waiting=1960, sorted=False)
     world.job = _job("stopped", result={"group": None})
     expect(_card(page, "Libraries")).to_contain_text("1,960 files still to look at")
-    _until(page, lambda: said() == ["Stopped. 1,960 files still to look at."])
-    # Go on.
-    page.get_by_role("button", name="Look again").press("Enter")
+    _until(page, lambda: said() == [STOPPING, "Stopped. 1,960 files still to look at."])
+    expect(page.get_by_role("button", name="Look again")).to_have_count(0)
+    page.get_by_role("button", name="Go on").press("Enter")
     expect(page.get_by_role("heading", level=1)).to_have_text("Finding your photos")
     expect(page.get_by_role("button", name="Stop")).to_be_enabled()
     expect(page.get_by_text("You can stop and go on later.")).to_be_visible()
@@ -544,14 +690,16 @@ def test_the_news_that_it_stops_comes_before_the_answer(page: Page) -> None:
     held: list[Route] = []
     page.route("**/api/job/*/stop", lambda route: held.append(route))
     world.open()
+    said = _listen(page)
     stop = page.get_by_role("button", name="Stop")
     stop.press("Enter")
     _until(page, lambda: len(held) == 1)
     world.job = _job("stopping", done=40, total=2000)
-    expect(page.get_by_text("Stopping.")).to_be_visible()
+    expect(page.locator("main").get_by_text("Stopping.")).to_be_visible()
     held.pop().fulfill(json=world.job)
     world.polled()
     expect(stop).to_be_disabled()
+    assert said() == [STOPPING]  # once
 
 
 # --- What is on screen when --------------------------------------------------------------
@@ -587,6 +735,74 @@ def test_a_library_from_another_tab(page: Page) -> None:
     world.job = _job(library_id=7, done=1, total=4)
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # it comes to the front
     expect(page.get_by_role("heading", level=1)).to_have_text("Looking through 2024")
+
+
+def test_a_reload_while_the_libraries_come_slowly(page: Page) -> None:
+    """Each answer comes after the next poll. A load under way is never thrown away for that,
+    or none would ever end (point 5)."""
+    world = World(page, _library(), job=_job(done=1, total=2000), slow=True)
+    page.goto("/#/home")
+    world.lagging(3)
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_text("Looking through Wedding copy", timeout=100)
+    assert world.asked <= 2
+    world.job = _job("done", step="group", result={"group": {}})
+    world.lagging(2)
+    expect(_card(page, "Copies")).to_be_visible(timeout=100)
+
+
+def test_first_run_while_the_first_update_starts(page: Page) -> None:
+    """Started in another tab, with slow answers and moving numbers: First run doesn't stay."""
+    world = World(page)
+    world.open()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Start with a folder of photos")
+    world.slow = True
+    world.libraries = [_never()]
+    world.job = _job(done=1, total=2000)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # it comes to the front
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_text("Looking through your photos")  # before the name is there
+    world.lagging(3)
+    expect(heading).to_have_text("Looking through Wedding copy", timeout=100)
+
+
+def test_a_job_for_a_library_that_isnt_in_the_list(page: Page) -> None:
+    """Contradictory answers: the page asks again now and then, and shows what it can."""
+    world = World(page, _library(), job=_job(library_id=7, done=1, total=4))
+    world.open()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Looking through your photos")
+    asked = world.asked
+    page.wait_for_timeout(1300)
+    assert 1 <= world.asked - asked <= 4  # not at every poll, and not never
+    world.libraries.append(_library(7, "2024"))
+    expect(page.get_by_role("heading", level=1)).to_have_text("Looking through 2024")
+
+
+def test_a_move_that_couldnt_be_finished_as_culler_started(page: Page) -> None:
+    """Shown and said in words that need no Holding area screen, also if it was over before
+    the page was there (point 8)."""
+    failed = _job(
+        "failed", kind="recover", library_id=None, step=None, stoppable=False,
+        error=jobs.REMOVAL_FAILED,
+    )  # fmt: skip
+    World(page, _library(), job=failed).open()
+    libraries = _card(page, "Libraries")
+    expect(libraries).to_contain_text(RECOVERY_FAILED)
+    expect(page.get_by_role("status")).to_have_text(RECOVERY_FAILED)
+    expect(page.locator("main")).not_to_contain_text("Holding area")
+    assert _texts(libraries)[:2] == ["Libraries", RECOVERY_FAILED]
+    shoot(page, "home-recovery-failed")
+
+
+def test_a_move_that_couldnt_be_finished_while_the_page_is_there(page: Page) -> None:
+    running = _job(kind="recover", library_id=None, step=None, stoppable=False)
+    world = World(page, _library(), job=running)
+    world.open()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Finishing an earlier move")
+    said = _listen(page)
+    world.job = {**running, "state": "failed", "error": jobs.REMOVAL_FAILED}
+    expect(_card(page, "Libraries")).to_contain_text(RECOVERY_FAILED)
+    _until(page, lambda: said() == [RECOVERY_FAILED])
 
 
 def test_nothing_is_drawn_twice(page: Page) -> None:
@@ -661,7 +877,7 @@ def test_html_in_a_name_is_text(page: Page) -> None:
     expect(page.get_by_role("heading", level=1)).to_have_text(f"Looking through {HTML}")
     world.job = _job("done")
     _until(page, lambda: f"Culler has looked through {HTML}." in said())
-    world.libraries = [_never(name=HTML, last_scan=1.5)]
+    world.libraries = [_empty(name=HTML)]
     page.reload()
     expect(page.get_by_text(f"Culler found no photos in {HTML}.")).to_be_visible()
     expect(page.locator("main img, main b")).to_have_count(0)
@@ -717,7 +933,7 @@ def test_long_names_stay_in_their_cards(page: Page, width: int, name: str) -> No
     world = World(page, _library(name=name), _library(2, name), job=failed)
     world.open()
     assert page.evaluate(STICKS_OUT) == []
-    world.libraries = [_never(name=name, last_scan=1.5)]
+    world.libraries = [_empty(name=name)]
     page.reload()
     expect(page.locator("main")).to_contain_text("No photos here")
     assert page.evaluate(STICKS_OUT) == []

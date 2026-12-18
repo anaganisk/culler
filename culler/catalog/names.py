@@ -312,6 +312,8 @@ def pair_again(
                 "UPDATE photos SET folder = ?, key = ? WHERE id = ?", (folder, stem.stem, photo_id)
             )
             return
+    # Photos are joined or split: the piles and copies were made without that (U12).
+    conn.execute("UPDATE libraries SET sorted = 0 WHERE id = ?", (stem.library,))
     ids = {rel: file_id for rel, file_id in loose.items() if rel in there}
     owner: dict[str, int] = {}
     marks: dict[int, int] = {}  # of the photos whose files are paired again

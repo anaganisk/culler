@@ -279,6 +279,71 @@ def test_unreadable_folder_is_not_marked_missing(stub: Manifest, catalog: Catalo
     assert report.errors and report.errors[0][0] == "stub/folder 0001"
 
 
+def _closed(catalog: Catalog) -> int:
+    row = catalog.conn.execute("SELECT closed_folders FROM scans ORDER BY id DESC").fetchone()
+    return int(row[0])
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions and a non-root user",
+)
+def test_the_folders_that_couldnt_be_opened_are_counted(stub: Manifest, catalog: Catalog) -> None:
+    root = Path(stub.root)
+    scan(catalog, root)
+    assert _closed(catalog) == 0
+    shut, only_listed = (root / "stub" / f"folder 000{n}" for n in (0, 1))
+    shut.chmod(0)
+    only_listed.chmod(0o444)  # one folder, however many files it lists
+    try:
+        scan(catalog, root)
+        assert _closed(catalog) == 2
+        shut.chmod(0o755)
+        scan(catalog, root)
+        assert _closed(catalog) == 1
+    finally:
+        shut.chmod(0o755)
+        only_listed.chmod(0o755)
+    scan(catalog, root)
+    assert _closed(catalog) == 0
+
+
+def test_a_scan_that_finds_something_makes_the_groups_outdated(small: HeldLibrary) -> None:
+    small.write("a.jpg", "b.jpg")
+    other = add_library(small.cat, small.root.parent)
+
+    def outdated() -> bool:
+        """Whether scanning a library that was sorted makes it unsorted."""
+        small.cat.conn.execute("UPDATE libraries SET sorted = 1")
+        small.scan()
+        rows = dict(list(map(tuple, small.cat.conn.execute("SELECT id, sorted FROM libraries"))))
+        assert rows[other] == 1
+        return not rows[small.lib]
+
+    assert outdated()  # new
+    assert not outdated()
+    small.path("a.jpg").write_bytes(b"changed")
+    assert outdated()
+    small.path("b.jpg").rename(small.path("b.txt"))
+    assert outdated()  # gone
+    assert not outdated()
+    small.path("b.txt").rename(small.path("b.jpg"))
+    assert outdated()  # back
+    assert not outdated()
+
+
+def test_why_a_changed_file_couldnt_be_read_is_forgotten(small: HeldLibrary) -> None:
+    small.write("a.jpg", "b.jpg")
+    small.scan()
+    small.cat.conn.execute("UPDATE analysis SET error = 'Couldn''t read the file: No'")
+    small.path("a.jpg").write_bytes(b"changed")
+    scan_library(small.cat, small.lib)
+    left = small.cat.conn.execute(
+        "SELECT f.rel_path FROM analysis a JOIN files f ON f.id = a.file_id"
+    ).fetchall()
+    assert [r[0] for r in left] == ["b.jpg"]
+
+
 def test_add_library(tmp_path: Path, catalog: Catalog) -> None:
     lib = tmp_path / "lib"
     lib.mkdir()

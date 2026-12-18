@@ -226,6 +226,13 @@ def put_back(
                     continue
                 with catalog.write() as w:
                     release(w, batch_id, pid, {r.file_id: r.rel_path for r in rows})
+                    # Piles and copies made since it was held don't have it (U12).
+                    w.execute(
+                        "UPDATE libraries SET sorted = 0 WHERE id = ? AND EXISTS ("
+                        "SELECT 1 FROM scans s JOIN batches t ON t.id = ? "
+                        "WHERE s.library_id = t.library_id AND s.finished_at > t.created_at)",
+                        (info.library_id, batch_id),
+                    )
                 restored.append(pid)
             pair(catalog, info.root, info.library_id, keep_rows=True)
             if was != "moving":

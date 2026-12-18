@@ -117,6 +117,7 @@ def test_a_job_runs_and_reports(jobs: JobRunner, slow: Slow) -> None:
         stoppable=False,
         result=None,
         error=None,
+        unreachable=False,
     )
     assert jobs.current() == started
     slow.leave.set()
@@ -623,7 +624,7 @@ def test_update_scans_analyses_and_groups(
         ended = c.get("/api/job").json()["job"]
     ctx.jobs.shutdown()
     assert (ended["id"], ended["state"], ended["error"]) == (job["id"], "done", None)
-    assert steps == ["scan", "analyse", "group"]
+    assert steps == ["scan", "analyse", "compare", "group"]
 
     with closing(Catalog(tmp_path / "same" / "catalog.sqlite")) as other:
         other_id = add_library(other, library)
@@ -636,7 +637,8 @@ def test_update_scans_analyses_and_groups(
         expected = _counts(report)
         assert {k: result[name][k] for k in expected} == expected
         assert any(expected.values())
-    assert progress[-1] == (analysis.total, analysis.total)
+    assert (analysis.total, analysis.total) in progress
+    assert progress[-1] == (analysis.full_hashed, analysis.full_hashed)  # comparing copies
 
 
 @pytest.mark.parametrize("step", ["scan", "analyse", "group"])
@@ -758,7 +760,12 @@ class Drive:
     def refused(self) -> None:
         ended = self.update()
         message = f"Culler can't reach {self.root}. Connect the drive and try again."
-        assert (ended.state, ended.error) == ("failed", message)
+        assert (ended.state, ended.error, ended.unreachable) == ("failed", message, True)
+        assert ended.step != "group"
+
+    def summary(self) -> Any:
+        [row] = self.http.get("/api/libraries").json()["libraries"]
+        return row
 
     def unreadable(self) -> set[str]:
         rows = self.catalog.conn.execute(
@@ -779,6 +786,7 @@ class Drive:
         ended = self.update()
         assert (ended.state, ended.error) == ("done", None)
         assert (self.unreadable(), self.queued()) == (set(m.corrupt), 0)
+        assert self.summary()["sorted"]
         here = f"/api/libraries/{self.id}"
         photos = self.http.get(f"{here}/photos?limit=500").json()["photos"]
         assert photos and all(p["has_thumb"] != (p["error"] is not None) for p in photos)
@@ -867,7 +875,37 @@ def test_a_drive_unplugged_during_an_update(
             patch.setattr(runner, "full_hash", full_hash)
         drive.refused()
     assert drive.unreadable() <= set(synthetic_library.corrupt)
+    assert not drive.summary()["sorted"]  # whatever it found is not all there is
     drive.plug_in()
+    drive.whole(synthetic_library)
+
+
+def test_stopping_while_copies_are_compared(
+    drive: Drive, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synthetic_library: Manifest
+) -> None:
+    """Every file was looked at by then, but the copies aren't known. That isn't forgotten when
+    another library is updated."""
+
+    def full_hash(path: Path, stop: threading.Event | None = None) -> bytes:
+        job = drive.ctx.jobs.current()
+        assert job is not None
+        assert (job.step, job.done) == ("compare", 0)
+        assert job.total > 0
+        drive.ctx.jobs.stop(job.id)
+        return hashing.full_hash(path, stop)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "full_hash", full_hash)
+        assert drive.update().state == "stopped"
+    assert (drive.summary()["sorted"], drive.summary()["waiting"]) == (False, 0)
+    other = tmp_path / "other"
+    other.mkdir()
+    other_id = add_library(drive.catalog, other)
+    drive.http.post(f"/api/libraries/{other_id}/update")
+    assert _ended(drive.ctx.jobs).state == "done"
+    rows = drive.http.get("/api/libraries").json()["libraries"]
+    assert [row["sorted"] for row in rows] == [False, True]
+    drive.catalog.conn.execute("DELETE FROM libraries WHERE id = ?", (other_id,))
     drive.whole(synthetic_library)
 
 

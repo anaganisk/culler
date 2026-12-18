@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from culler.analyze import decode
+from culler.analyze import decode, hashing, worker
 from culler.analyze.runner import analyze_library, source_file
 from culler.catalog import browse
 from culler.catalog.browse import PhotoFile
@@ -23,7 +23,7 @@ from culler.catalog.marks import KEEP, NONE, SET_ASIDE, set_flag
 from culler.scan.pairing import role_of
 from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
-from tests.fixtures.images import encode_heic, encode_jpeg, fake_raw, scene
+from tests.fixtures.images import encode_heic, encode_jpeg, fake_raw, resize, scene
 from tests.fixtures.library import build_stub_library
 from tests.server_client import client, make_ctx
 
@@ -485,8 +485,13 @@ def test_library_counts(rows: Rows) -> None:
     rows.hold(one, rows.photo(one, flag=SET_ASIDE))
     rows.pile(one, dict.fromkeys(keep, 1.0), keep[0], "lookalikes")
     rows.copies(one, aside, aside[0])
-    rows.conn.execute("INSERT INTO scans (library_id, started_at, finished_at) VALUES (1, 1, 5.5)")
-    rows.conn.execute("INSERT INTO scans (library_id, started_at, finished_at) VALUES (1, 6, 7.5)")
+    for started, finished, closed in ((1, 5.5, 9), (6, 7.5, 3)):
+        rows.conn.execute(
+            "INSERT INTO scans (library_id, started_at, finished_at, closed_folders) "
+            "VALUES (1, ?, ?, ?)",
+            (started, finished, closed),
+        )
+    rows.conn.execute("UPDATE libraries SET sorted = 1 WHERE id = ?", (two,))
     assert browse.libraries(rows.conn) == [
         browse.LibrarySummary(
             id=one,
@@ -499,66 +504,144 @@ def test_library_counts(rows: Rows) -> None:
             lookalikes=1,
             copy_sets=1,
             waiting=6,
+            sorted=False,
+            unopened=0,
+            heic=0,
+            closed_folders=3,
             last_scan=7.5,
         ),
-        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, 0, None),
+        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, 0, True, 0, 0, 0, None),
     ]
     browse.check_library(rows.conn, one)
     with pytest.raises(browse.NotFound):
         browse.check_library(rows.conn, 99)
 
 
+class Update:
+    """A library of a few real files, and what Home says about those Culler can't open."""
+
+    def __init__(self, root: Path, catalog: Catalog) -> None:
+        assert_in_temp(root)
+        root.mkdir()
+        self.root, self.catalog = root, catalog
+        self.library = add_library(catalog, root)
+
+    def write(self, **files: bytes) -> None:
+        for name, data in files.items():
+            (self.root / name.replace("_", ".")).write_bytes(data)
+
+    def says(self) -> tuple[int, int, int]:
+        """waiting, unopened, heic"""
+        [row] = browse.libraries(self.catalog.conn)
+        return row.waiting, row.unopened, row.heic
+
+    def look(self) -> int:
+        """How many files an update looks at."""
+        return analyze_library(self.catalog, self.library, workers=0).total
+
+
+@pytest.fixture
+def update(tmp_path: Path, catalog: Catalog) -> Update:
+    return Update(tmp_path / "Trips", catalog)
+
+
 def test_waiting_is_what_an_update_would_look_at(
-    tmp_path: Path, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+    update: Update, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Counted as the analysis counts its work, with one exception: a HEIC it can't open."""
-    root = tmp_path / "Trips"
-    assert_in_temp(root)
-    root.mkdir()
-    (root / "damaged.jpg").write_bytes(b"not a photo")
-    (root / "pair.jpg").write_bytes(encode_jpeg(scene(1, 160, 128)))
-    (root / "pair.cr3").write_bytes(fake_raw("CR3", 1))
-    (root / "pair.xmp").write_bytes(b"<x:xmpmeta/>")
-    for n in (1, 2):
-        (root / f"phone {n}.heic").write_bytes(encode_heic(scene(n, 160, 128)))
-    library = add_library(catalog, root)
-
-    def waiting() -> int:
-        [row] = browse.libraries(catalog.conn)
-        return row.waiting
-
-    def update() -> int:
-        """How many files it looked at."""
-        return analyze_library(catalog, library, workers=0).total
-
-    assert waiting() == 0  # not looked for yet
-    scan_library(catalog, library)
-    assert waiting() == 5  # the sidecar never counts
+    """Counted as the analysis counts its work, except for what it can't get further with."""
+    update.write(
+        damaged_jpg=b"not a photo",
+        pair_jpg=encode_jpeg(scene(1, 160, 128)),
+        pair_cr3=fake_raw("CR3", 1),
+        pair_xmp=b"<x:xmpmeta/>",
+        one_heic=encode_heic(scene(1, 160, 128)),
+        two_heic=encode_heic(scene(2, 160, 128)),
+    )
+    assert update.says() == (0, 0, 0)  # not looked for yet
+    scan_library(catalog, update.library)
+    assert update.says() == (5, 0, 0)  # the sidecar never counts
     stop = threading.Event()
     stop.set()
-    analyze_library(catalog, library, workers=0, stop=stop)
-    assert waiting() == 5
+    analyze_library(catalog, update.library, workers=0, stop=stop)
+    assert update.says() == (5, 0, 0)
     with monkeypatch.context() as patched:
         patched.setattr(decode, "_heif_registered", False)
         patched.setattr(decode, "_optional", lambda name: None)
-        assert waiting() == 5  # nobody knows yet that it can't be opened
-        assert update() == 5
-        assert waiting() == 0
-        assert update() == 2  # they stay queued, but there is nothing to wait for
-        assert waiting() == 0
-    assert waiting() == 2  # the extra is there now
-    assert update() == 2
-    assert waiting() == 0
-    (root / "pair.jpg").unlink()  # its RAW is what is measured from now on
-    scan_library(catalog, library)
-    assert waiting() == 1
-    assert update() == 1
-    # A disk that refuses: the next update tries again, so it counts.
-    catalog.conn.execute("UPDATE files SET needs_analysis = 1 WHERE rel_path = 'pair.cr3'")
-    assert waiting() == 1
-    paired = "SELECT photo_id FROM files WHERE rel_path = 'pair.cr3'"
-    Rows(catalog).hold(library, int(catalog.conn.execute(paired).fetchone()[0]))
-    assert waiting() == update() == 0  # held photos wait until they are put back
+        assert update.says() == (5, 0, 0)  # nobody knows yet that two can't be opened
+        assert update.look() == 5
+        assert update.says() == (0, 1, 2)
+        assert update.look() == 2  # they stay queued, but no update gets any further
+        assert update.says() == (0, 1, 2)
+        update.write(one_heic=encode_heic(scene(3, 160, 128)))  # another picture
+        scan_library(catalog, update.library)
+        assert update.says() == (1, 1, 1)
+        update.look()
+        assert update.says() == (0, 1, 2)
+    assert update.says() == (2, 1, 0)  # the extra is there now
+    assert update.look() == 2
+    assert update.says() == (0, 1, 0)
+    (update.root / "pair.jpg").unlink()  # its RAW is what is measured from now on
+    scan_library(catalog, update.library)
+    assert update.says() == (1, 1, 0)
+    assert update.look() == 1
+    assert update.says() == (0, 2, 0)  # a kind of RAW it doesn't know
+
+
+def test_photos_that_the_disk_refuses(
+    update: Update, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each update tries them again, but they aren't "still to look at"."""
+    update.write(
+        alone_jpg=encode_jpeg(scene(1, 160, 128)),
+        pair_jpg=encode_jpeg(scene(2, 160, 128)),
+        pair_cr3=fake_raw("CR3", 1),
+        both_jpg=encode_jpeg(scene(3, 160, 128)),
+        both_cr3=fake_raw("CR3", 2),
+        fine_jpg=encode_jpeg(scene(4, 160, 128)),
+    )
+    locked = {"alone.jpg", "pair.cr3", "both.jpg", "both.cr3"}
+    real = hashing.quick_hash
+
+    def refuse(path: Path) -> bytes:
+        if path.name in locked:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(worker, "quick_hash", refuse)
+    scan_library(catalog, update.library)
+    assert update.look() == 6
+    assert update.says() == (0, 3, 0)  # photos, not files
+    assert update.look() == 4
+    assert update.says() == (0, 3, 0)
+    update.write(alone_jpg=encode_jpeg(scene(5, 160, 128)))  # changed: worth another look
+    scan_library(catalog, update.library)
+    assert update.says() == (1, 2, 0)
+    locked.clear()
+    update.look()
+    assert update.says() == (0, 0, 0)
+
+
+def test_what_isnt_a_photo_culler_cant_open(
+    update: Update, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    update.write(
+        tiny_jpg=encode_jpeg(resize(scene(1), 8, 8)), fine_jpg=encode_jpeg(scene(2, 160, 128))
+    )
+
+    def full(*args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    scan_library(catalog, update.library)
+    with monkeypatch.context() as patched:
+        patched.setattr(worker, "write_jpeg", full)
+        update.look()
+    assert update.says() == (1, 0, 0)  # Culler's own disk was full: the next update goes on
+    update.look()
+    assert update.says() == (0, 0, 0)  # the tiny one was opened. There is little to judge.
+    catalog.conn.execute("UPDATE analysis SET error = 'Couldn''t open the photo: cut'")
+    assert update.says() == (0, 2, 0)
+    Rows(catalog).hold(update.library, 1)
+    assert update.says() == (0, 1, 0)  # held photos aren't on Home
 
 
 def test_a_page_is_read_from_one_moment(rows: Rows, monkeypatch: pytest.MonkeyPatch) -> None:

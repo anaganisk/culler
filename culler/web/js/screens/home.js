@@ -6,17 +6,29 @@ import { oneAtATime } from "../ui.js";
 
 const NOT_KNOWN = "Not known yet. Culler hasn't finished looking.";
 const BUSY = "Culler is busy with something else. You can go on when it's done.";
+const SOON = "You can go through them here soon.";
+/** Said and shown when finishing a move that was cut short failed as Culler started. */
+export const RECOVERY_FAILED =
+  "Culler couldn't finish a move that was cut short. It tries again the next time Culler " +
+  "starts or looks through that folder.";
 
 /**
  * `libraries` are from libraries.js and `job` is the running job or the last one, or null.
  * `onLook(library)` looks through a library again, `onAdd()` lets the user choose a folder.
  * While `busy`, neither can start.
+ *
+ * Only the numbers of a library that is sorted are final (U12). The others aren't counted:
+ * "Not known yet" if no library is sorted, and ", so far" if only some are.
  */
 export function home({ libraries, job, busy, onLook, onAdd }) {
-  const sum = (name) => libraries.reduce((total, library) => total + library[name], 0);
-  const finished = libraries.every((library) => !isUnfinished(library, job));
+  const sorted = libraries.filter((library) => library.sorted);
+  const sum = (name, of = sorted) => of.reduce((total, library) => total + library[name], 0);
+  const finished = sorted.length === libraries.length;
+  const known = finished ? "final" : sorted.length > 0 ? "so far" : "not known";
   const title = el("h1", { class: "visually-hidden" }, "Home");
-  const noPhotos = finished && sum("photos") === 0 && sum("held") === 0;
+  // Only if Culler could look everywhere.
+  const noPhotos =
+    finished && sum("photos") === 0 && sum("held") === 0 && sum("closed_folders") === 0;
   const list = librariesCard({ libraries, job, busy, onLook, width: noPhotos ? "full" : "half" });
   if (noPhotos) return [title, noPhotosCard({ libraries, busy, onAdd }), list];
   return [
@@ -24,15 +36,15 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
     el(
       "div",
       { class: "hero span-7 rows-2 roomy" },
-      countCard("Copies", sum("copy_sets"), finished, [
+      countCard("Copies", sum("copy_sets"), known, [
         "photo you have more than once",
         "photos you have more than once",
       ]),
-      countCard("Bursts", sum("bursts"), finished, [
+      countCard("Bursts", sum("bursts"), known, [
         "time you took several shots in a row",
         "times you took several shots in a row",
       ]),
-      countCard("Lookalikes", sum("lookalikes"), finished, [
+      countCard("Lookalikes", sum("lookalikes"), known, [
         "pile of photos that look nearly the same",
         "piles of photos that look nearly the same",
       ]),
@@ -45,28 +57,24 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
       el("p", {}, busy ? BUSY : "Culler can go through another folder too."),
       el("div", {}, addButton({ label: "Add a folder", look: "btn", busy, onAdd })),
     ),
-    progressCard(sum("piles"), sum("left"), finished),
-    spaceCard(sum("bytes_back"), finished),
+    progressCard(sum("piles"), sum("left"), known),
+    spaceCard(sum("bytes_back"), known),
   ];
 }
 
-/** Whether Culler hasn't seen everything yet, so that there may be more than it knows of. */
-function isUnfinished({ id, last_scan, waiting }, job) {
-  if (last_scan === null || waiting > 0) return true;
-  // Every file is looked at, but the piles weren't put together.
-  if (job?.library_id !== id || job.kind !== "update" || job.result?.group) return false;
-  return job.state === "stopped" || (job.state === "failed" && job.step === "group");
-}
+/** Whether to show the number `n`: there is one, and it means something. */
+const shows = (n, known) => known === "final" || (known === "so far" && n > 0);
+const soFar = (known) => (known === "so far" ? ", so far" : "");
 
-function countCard(title, n, finished, [one, many]) {
-  const known = n > 0 || finished;
+function countCard(title, n, known, [one, many]) {
+  const shown = shows(n, known);
   return el(
     "section",
     { class: "card count" },
     el("h2", {}, title),
-    known && el("p", { class: "big" }, number(n)),
-    el("p", {}, known ? `${n === 1 ? one : many}${finished ? "" : ", so far"}` : NOT_KNOWN),
-    el("p", { class: "note" }, "Coming soon"),
+    shown && el("p", { class: "big" }, number(n)),
+    el("p", {}, shown ? `${n === 1 ? one : many}${soFar(known)}` : NOT_KNOWN),
+    el("p", { class: "note" }, SOON),
   );
 }
 
@@ -101,7 +109,7 @@ function offIf(off, button) {
 function librariesCard({ libraries, job, busy, onLook, width }) {
   const names = libraries.map((library) => library.name);
   const rows = libraries.map((library) => {
-    const { id, name, root, last_scan } = library;
+    const { id, name, root, last_scan, sorted } = library;
     const sameName = names.filter((other) => other === name).length > 1;
     const look = el(
       "button",
@@ -112,7 +120,7 @@ function librariesCard({ libraries, job, busy, onLook, width }) {
         "aria-describedby": `library-${id}`,
         onclick: oneAtATime(() => onLook(library)),
       },
-      last_scan === null ? "Look now" : "Look again",
+      last_scan === null ? "Look now" : sorted ? "Look again" : "Go on",
     );
     return el(
       "li",
@@ -131,6 +139,9 @@ function librariesCard({ libraries, job, busy, onLook, width }) {
     "section",
     { class: `card span-5 ${width}` },
     el("h2", {}, "Libraries"),
+    job?.kind === "recover" &&
+      job.state === "failed" &&
+      el("p", { class: "note trouble" }, RECOVERY_FAILED),
     el("ul", { class: "libraries" }, ...rows),
     busy && el("p", { class: "note" }, BUSY),
   );
@@ -138,36 +149,57 @@ function librariesCard({ libraries, job, busy, onLook, width }) {
 
 /** What there is to say about one library, a line each. Trouble stands out. */
 function stateOf(library, job) {
-  const { id, photos, held, reachable, last_scan, waiting } = library;
+  const { id, photos, held, reachable, last_scan, waiting, sorted } = library;
   const lines = [];
   let trouble = null;
   if (last_scan !== null) {
     lines.push(photos === 0 && held === 0 ? "No photos found" : count(photos, "photo"));
   }
-  if (job?.library_id === id && job.kind === "update" && job.state === "failed") {
-    trouble = job.error;
-  } else if (!reachable) {
+  lines.push(...unopenedLines(library));
+  // Whether the drive is there now decides about the drive. The last update's own words, for
+  // any other failure, until the next update.
+  if (!reachable) {
     trouble = "Can't reach its drive";
+  } else if (
+    job?.library_id === id &&
+    job.kind === "update" &&
+    job.state === "failed" &&
+    !job.unreachable
+  ) {
+    trouble = job.error;
   }
   if (last_scan === null) lines.push("Not looked at yet");
   else if (waiting > 0) lines.push(`${count(waiting, "file")} still to look at`);
-  else if (isUnfinished(library, job)) lines.push("Not finished yet");
+  else if (!sorted) lines.push("Not finished yet");
   return [
     ...lines.map((line) => el("p", { class: "note" }, line)),
     trouble && el("p", { class: "note trouble" }, trouble),
   ];
 }
 
-function progressCard(piles, left, finished) {
+/** What Culler couldn't open (U13), a line each, only when there is any. A photo is in one. */
+function unopenedLines({ unopened, closed_folders: closed, heic }) {
+  return [
+    unopened > 0 && `${count(unopened, "photo")} Culler can't open`,
+    closed > 0 && `${count(closed, "folder")} Culler isn't allowed to open`,
+    heic > 0 &&
+      (heic === 1
+        ? "1 iPhone photo (HEIC) needs an add-on Culler doesn't have yet"
+        : `${number(heic)} iPhone photos (HEIC) need an add-on Culler doesn't have yet`),
+  ].filter(Boolean);
+}
+
+function progressCard(piles, left, known) {
+  const final = known === "final";
   if (piles === 0) {
     return el(
       "section",
       { class: "card span-7 half" },
-      el("h2", {}, finished ? "No piles to go through" : "No piles yet"),
+      el("h2", {}, final ? "No piles to go through" : "No piles yet"),
       el(
         "p",
         {},
-        finished
+        final
           ? "Culler found no bursts or lookalikes."
           : "Culler puts them together once it has looked at every file.",
       ),
@@ -225,18 +257,18 @@ function along(points, t) {
   });
 }
 
-function spaceCard(bytes, finished) {
-  const known = bytes > 0 || finished;
+function spaceCard(bytes, known) {
+  const shown = shows(bytes, known);
   return el(
     "section",
     { class: "card span-5 half" },
     el("h2", {}, "Space you'll get back"),
-    bytes > 0 && el("p", { class: "big" }, size(bytes)),
-    el("p", {}, known ? spaceText(bytes, finished) : NOT_KNOWN),
+    shown && bytes > 0 && el("p", { class: "big" }, size(bytes)),
+    el("p", {}, shown ? spaceText(bytes, known) : NOT_KNOWN),
   );
 }
 
-function spaceText(bytes, finished) {
+function spaceText(bytes, known) {
   if (bytes === 0) return "None: there are no extra copies.";
-  return `from extra copies${finished ? "" : ", so far"}. Nothing is deleted until you say so.`;
+  return `from extra copies${soFar(known)}. Nothing is deleted until you say so.`;
 }

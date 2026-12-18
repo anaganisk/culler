@@ -17,6 +17,8 @@ const NEXT_AFTER_MOVE = [
   "Then you can go on where you left off.",
 ];
 
+const STOPPING = "Stopping. Culler finishes what it has started first.";
+
 let parts = null; // the one set of cards, drawn the first time
 
 /**
@@ -53,22 +55,30 @@ function describe({ kind, step, done, total }, name) {
     if (total === 0) return [title, "Getting ready", 0]; // it isn't counted yet
     return [title, `${number(done)} of ${count(total, "file")}`, done / total];
   }
+  if (step === "compare") {
+    // Files whose start and end are alike are read in full, to be sure they are copies.
+    const title = "Comparing copies";
+    if (total === 0) return [title, "Getting ready", 0];
+    const what = total === 1 ? "file that may be a copy" : "files that may be copies";
+    return [title, `${number(done)} of ${number(total)} ${what}`, done / total];
+  }
   if (step === "group") {
     return ["Putting piles together", `Culler has looked at every file in ${name}.`, 1];
   }
   return ["Finding your photos", `Culler is listing the files in ${name}.`, null];
 }
 
-function fillStop({ job, stop, later }) {
+function fillStop(parts) {
+  const { job, stop, later } = parts;
   const stopping = job.state === "stopping";
+  if (stopping && parts.stopping !== job.id && stop.isConnected) announce(STOPPING);
+  if (stopping) parts.stopping = job.id; // said once
   stop.hidden = !job.stoppable;
   later.hidden = !job.stoppable;
   stop.classList.toggle("off", stopping);
   stop.ariaDisabled = stopping ? "true" : null;
   markBusy(); // while the press itself is under way
-  later.textContent = stopping
-    ? "Stopping. Culler finishes what it has started first."
-    : "You can stop and go on later.";
+  later.textContent = stopping ? STOPPING : "You can stop and go on later.";
 }
 
 function build() {
@@ -100,5 +110,5 @@ function build() {
       el("h2", {}, "Nothing is deleted until you say so"),
     ),
   ];
-  return { cards, title, text, bar, stop, later, next, job: null };
+  return { cards, title, text, bar, stop, later, next, job: null, stopping: null };
 }

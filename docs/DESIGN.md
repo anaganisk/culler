@@ -132,10 +132,18 @@ What Home shows while Culler looks through a library.
 └───────────────────────────────┴─────────────────────┘
 ```
 
-- The heading by step: "Finishing an earlier move", "Finding your photos", "Looking through {folder}", "Putting piles together".
+- The heading by step: "Finishing an earlier move", "Finding your photos", "Looking through {folder}", "Comparing copies", "Putting piles together".
+- While copies are compared, files whose start and end are alike are read in full: "{n} of {total} files that may be copies", with the bar. Never a full bar that stands still.
 - It says "files", not "photos": a RAW+JPEG photo is two files to look at.
 - The bar is a real `<progress>`, `--ink` on `--line`. It is empty and still while nobody knows how far it is.
-- A new step is announced, a new number isn't.
+- A new step is announced, a new number isn't. Pressing Stop is: "Stopping. Culler finishes what it has started first."
+
+### Home (as built in Phase 6a, with U12 to U14)
+
+- Three large cards (Copies, Bursts, Lookalikes): the number, one line, and "You can go through them here soon." while their screen doesn't exist. Not links yet.
+- Only the numbers of a library whose piles and copies are final ("sorted", U12) are counted. None final: "Not known yet. Culler hasn't finished looking." Some: the number ends in ", so far". "No photos here" only when every library is final, has no photos, and Culler could open every folder.
+- Libraries: per library its name, "{n} photos" or "No photos found", then a line each, only when above zero (U13): "{n} photos Culler can't open", "{n} folders Culler isn't allowed to open", "{n} iPhone photos (HEIC) need an add-on Culler doesn't have yet". Then where it stands: "Not looked at yet", "{n} files still to look at", or "Not finished yet". Trouble, in bold: "Can't reach its drive" whenever the drive isn't there; the last update's own words for any other failure, until the next update. The button: "Look now" (never looked at), "Go on" (not finished), "Look again".
+- A move cut short that Culler couldn't finish as it started: one bold line above the libraries, also announced: "Culler couldn't finish a move that was cut short. It tries again the next time Culler starts or looks through that folder."
 
 ### Choosing a folder (approved 17 Dec 2026, "One list")
 
@@ -154,7 +162,8 @@ Culler only looks. It never changes your photos here.
           [ Cancel ] [ Use this folder ]
 ```
 
-- Each folder is a row and a real button. Clicking it opens the folder. There is no box to type a path in.
+- Each folder is a row and a real button, with a `›` at the end in `--muted` (not read out) and `--bg` under the pointer. Clicking it opens the folder. There is no box to type a path in.
+- "Drives" lists the disks by name (U15): on a Mac the main disk (by its name under `/Volumes`, else "Main disk") and the disks under `/Volumes`; on Linux "Main disk" (`/`) and what is mounted under `/media`, `/run/media/{user}` and `/mnt`; on Windows the drive letters. With one, it opens at once. If they can't be listed: "Culler can't list the drives of this computer. Try again.", and the folder on screen stays.
 - If a folder is refused, the dialog stays open and the reason stands right above the buttons.
 
 ## 9. Words

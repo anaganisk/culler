@@ -407,6 +407,11 @@ p {
   margin-top: var(--gap-10);
 }
 
+/* Trouble that is about no one library, above them. */
+.note + .libraries {
+  margin-top: var(--gap-10);
+}
+
 .progress {
   display: flex;
   align-items: center;
@@ -467,6 +472,9 @@ p {
 }
 
 .picker-folder {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--gap-8);
   width: 100%;
   padding: var(--pad-button-small);
   background: none;
@@ -476,6 +484,16 @@ p {
   cursor: pointer;
   font: inherit;
   text-align: left;
+}
+
+.picker-folder:hover {
+  background: var(--bg);
+}
+
+/* It opens. Nothing for a screen reader to say: it is a button with the folder's name. */
+.picker-folder::after {
+  content: "\203A" / "";
+  color: var(--muted);
 }
 
 /* Room for the focus ring. */

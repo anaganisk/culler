@@ -27,7 +27,7 @@ from culler.paths import LibraryUnreachable, check_reachable
 from culler.safety.checks import back_by_hand
 from culler.safety.returned import pair
 from culler.scan.pairing import fold, group_folder, role_of
-from culler.scan.walk import Found, walk
+from culler.scan.walk import Found, WalkResult, walk
 
 
 @dataclass
@@ -39,6 +39,7 @@ class ScanReport:
     returned: int = 0  # were missing, are back
     unchanged: int = 0
     missing: int = 0
+    closed_folders: int = 0  # folders Culler wasn't allowed to open, or to look into
     skipped_dirs: list[str] = field(default_factory=list)
     skipped_links: list[str] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)
@@ -179,6 +180,7 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
         skipped_dirs=walked.skipped_dirs,
         skipped_links=walked.skipped_links,
         errors=walked.errors,
+        closed_folders=_closed_folders(walked),
     )
 
     conn = catalog.conn
@@ -267,6 +269,8 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
 
     by_place = {(p.folder, p.key): p for p in held.values()}
     with catalog.write() as conn:
+        # The piles and copies were made without these changes (U12).
+        conn.execute("UPDATE libraries SET sorted = 0 WHERE id = ?", (library_id,))
         for photo in displaced:
             names.give_up(conn, photo.id, photo.batch_id, photo.batch)
         conn.executemany(
@@ -282,6 +286,12 @@ def scan_library(catalog: Catalog, library_id: int) -> ScanReport:
             "quick_hash = NULL, full_hash = NULL "
             "WHERE library_id = ? AND rel_path = ?",
             [(f.size, f.mtime_ns, library_id, f.rel_path) for f in changed + returned],
+        )
+        # Why it couldn't be read or opened was about the file as it was.
+        conn.executemany(
+            "DELETE FROM analysis WHERE error IS NOT NULL AND file_id = "
+            "(SELECT id FROM files WHERE library_id = ? AND rel_path = ?)",
+            [(library_id, f.rel_path) for f in changed + returned],
         )
         conn.executemany(
             "UPDATE files SET state = 'missing' WHERE library_id = ? AND rel_path = ?",
@@ -355,11 +365,17 @@ def _pair_folder(
     conn.executemany("UPDATE photos SET status = 'missing' WHERE id = ?", stale)
 
 
+def _closed_folders(walked: WalkResult) -> int:
+    """Folders that couldn't be listed, or whose files couldn't be looked at: each once."""
+    dirs = set(walked.unreadable_dirs)
+    return len(dirs | {_folder_of(rel) for rel in walked.unreadable_files if rel not in dirs})
+
+
 def _record_scan(catalog: Catalog, report: ScanReport, started: float) -> None:
     with catalog.write() as conn:
         conn.execute(
-            "INSERT INTO scans (library_id, started_at, finished_at, seen, new, changed, missing) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO scans (library_id, started_at, finished_at, seen, new, changed, missing, "
+            "closed_folders) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 report.library_id,
                 started,
@@ -368,5 +384,6 @@ def _record_scan(catalog: Catalog, report: ScanReport, started: float) -> None:
                 report.new,
                 report.changed,
                 report.missing,
+                report.closed_folders,
             ),
         )

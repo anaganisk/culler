@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import random
 import shutil
+import sqlite3
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -73,6 +74,10 @@ def grouped(
     g = run_all(synthetic_library, tmp_path_factory.mktemp("group") / "catalog.sqlite")
     yield g
     g.cat.close()
+
+
+def is_sorted(cat: Catalog, lib: int) -> bool:
+    return bool(cat.conn.execute("SELECT sorted FROM libraries WHERE id = ?", (lib,)).fetchone()[0])
 
 
 @pytest.fixture
@@ -383,3 +388,31 @@ def test_held_photos_are_left_out_of_grouping(own_library: Grouped) -> None:
     assert burst_pid not in in_stacks
     assert copy_pid not in in_copies
     assert g.photo_of(g.m.bursts[0].frames[0]) in in_stacks
+
+
+def test_a_library_is_sorted_once_its_groups_are_made(tmp_path: Path) -> None:
+    root = tmp_path / "Trips"
+    assert_in_temp(root)
+    root.mkdir()
+    for name in ("a.jpg", "b.jpg"):
+        (root / name).write_bytes(im.encode_jpeg(im.scene(1, 160, 128)))
+    cat = Catalog(tmp_path / "catalog.sqlite")
+    (tmp_path / "other").mkdir()
+    lib, other = add_library(cat, root), add_library(cat, tmp_path / "other")
+    assert not is_sorted(cat, lib)
+    scan_library(cat, lib)
+    analyze_library(cat, lib, workers=0)
+    assert not is_sorted(cat, lib)
+    # Only in the write that has the groups: a failure in it leaves neither.
+    cat.conn.execute(
+        "CREATE TEMP TRIGGER full BEFORE INSERT ON copy_members "
+        "BEGIN SELECT raise(FAIL, 'disk full'); END"
+    )
+    with pytest.raises(sqlite3.Error):
+        group_library(cat, lib)
+    assert not is_sorted(cat, lib)
+    cat.conn.execute("DROP TRIGGER full")
+    group_library(cat, lib)
+    assert is_sorted(cat, lib)
+    assert not is_sorted(cat, other)
+    cat.close()

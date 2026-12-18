@@ -129,6 +129,10 @@ def router(ctx: ServerContext) -> APIRouter:
     def list_folders(path: str | None = None) -> FolderList:
         return folders.list_folders(path)
 
+    @api.get("/drives")
+    def drives() -> dict[str, list[folders.Drive]]:
+        return {"drives": folders.list_drives()}
+
     @api.get("/libraries/{library_id}/photos")
     def photos(
         library_id: Id,

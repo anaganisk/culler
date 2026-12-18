@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
-from culler.analyze.runner import IS_SOURCE_SQL, waiting
+from culler.analyze.runner import IS_SOURCE_SQL, heic_waiting, unopened, waiting
 from culler.catalog.flags import KEEP, SET_ASIDE
 from culler.catalog.names import original
 
@@ -67,7 +67,11 @@ class LibrarySummary:
     bursts: int
     lookalikes: int
     copy_sets: int
-    waiting: int  # files that an update would still look at
+    waiting: int  # files that an update would still get further with
+    sorted: bool  # the piles and copies are final (U12)
+    unopened: int  # photos Culler couldn't read or open (U13)
+    heic: int  # HEIC photos that need an extra Culler doesn't have
+    closed_folders: int  # folders the last scan couldn't open
     last_scan: float | None  # when the last scan finished
 
 
@@ -637,8 +641,10 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
         }
         out: list[LibrarySummary] = []
         for r in conn.execute(
-            "SELECT l.id, l.root, max(s.finished_at) AS last_scan FROM libraries l "
-            "LEFT JOIN scans s ON s.library_id = l.id GROUP BY l.id ORDER BY l.id"
+            "SELECT l.id, l.root, l.sorted, max(s.finished_at) AS last_scan, "
+            "(SELECT closed_folders FROM scans c WHERE c.library_id = l.id "
+            " ORDER BY c.finished_at DESC, c.id DESC LIMIT 1) AS closed_folders "
+            "FROM libraries l LEFT JOIN scans s ON s.library_id = l.id GROUP BY l.id ORDER BY l.id"
         ):
             library_id = int(r["id"])
             counts = photos.get(library_id)
@@ -654,6 +660,10 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
                     lookalikes=groups.get((library_id, "lookalikes"), 0),
                     copy_sets=groups.get((library_id, "copies"), 0),
                     waiting=waiting(conn, library_id),
+                    sorted=bool(r["sorted"]),
+                    unopened=unopened(conn, library_id),
+                    heic=heic_waiting(conn, library_id),
+                    closed_folders=int(r["closed_folders"] or 0),
                     last_scan=r["last_scan"],
                 )
             )

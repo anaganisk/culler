@@ -30,6 +30,48 @@ pytestmark = pytest.mark.browser
 
 FIRST_RUN: Final = "Start with a folder of photos"
 SLOW: Final = 60_000  # ms: an update, on a busy computer
+NOT_KNOWN: Final = "Not known yet. Culler hasn't finished looking."
+
+# `culler`, but an update only looks for files once the file `gate` is there.
+GATED_CULLER: Final = """
+import sys
+import time
+from pathlib import Path
+from culler.server import routes_jobs
+from culler.cli import main
+
+gate = Path({gate!r})
+real = routes_jobs.scan_library
+
+def gated(*args, **kwargs):
+    while not gate.exists():
+        time.sleep(0.02)
+    return real(*args, **kwargs)
+
+routes_jobs.scan_library = gated
+sys.exit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
+
+# `culler`, but comparing possible copies whole takes three seconds a file, unless it is stopped.
+SLOW_COPIES: Final = """
+import sys
+import time
+from culler.analyze import runner
+from culler.cli import main
+
+real = runner.full_hash
+
+def slow(path, stop=None):
+    for _ in range(60):
+        time.sleep(0.05)
+        if stop is not None and stop.is_set():
+            raise runner.HashStopped()
+    return real(path, stop)
+
+runner.full_hash = slow
+runner.default_workers = lambda: 0  # in this process
+sys.exit(main(["--no-browser", "--port", sys.argv[1]]))
+"""
 
 
 @dataclass
@@ -72,11 +114,15 @@ class App:
 def app(
     request: pytest.FixtureRequest, tmp_path: Path, chromium: Browser, problems: list[str]
 ) -> Iterator[App]:
-    """With `SLOW_CULLER` as its parameter, updates take a while."""
+    """With `SLOW_CULLER` as its parameter, updates take a while. With "gated", they wait for
+    the `gate` file."""
     tmp_path = tmp_path.resolve()
     assert_in_temp(tmp_path)
+    script = getattr(request, "param", None)
+    if script == "gated":
+        script = GATED_CULLER.format(gate=str(tmp_path / "gate"))
     with (
-        running_culler(tmp_path, _free_port(), getattr(request, "param", None)) as address,
+        running_culler(tmp_path, _free_port(), script) as address,
         new_tab(chromium, address, problems) as page,
     ):
         yield App(page, tmp_path / "home")
@@ -92,7 +138,14 @@ def _photos(folder: Path, count: int = 2) -> None:
 # --- From the first click to Home ----------------------------------------------------------
 
 
-def test_from_first_run_to_home(app: App, synthetic_library: Manifest) -> None:
+@pytest.fixture
+def gate(tmp_path: Path) -> Path:
+    """Once this file is there, the gated Culler's update goes on."""
+    return tmp_path.resolve() / "gate"
+
+
+@pytest.mark.parametrize("app", ["gated"], indirect=True, ids=[""])
+def test_from_first_run_to_home(app: App, synthetic_library: Manifest, gate: Path) -> None:
     """The counts on Home are the ones that the library was made with."""
     page, m = app.page, synthetic_library
     shutil.copytree(m.root, app.home / "Wedding copy", symlinks=True)
@@ -104,18 +157,28 @@ def test_from_first_run_to_home(app: App, synthetic_library: Manifest) -> None:
         .observe(document.body, { childList: true, subtree: true });
     }""")
     app.use("Wedding copy")
+    # The update waits until the page has seen it: then that much is certain.
+    expect(page.get_by_role("heading", level=1)).to_have_text("Finding your photos")
+    gate.touch()
     app.home_is_there()
     assert page.url.endswith("#/home")
-    # It is soon through, so which of the steps were to be seen is a matter of luck.
+    # It is soon through, so which of the later steps were to be seen is a matter of luck.
     titles = page.evaluate("[...window.titles]")
-    steps = ["Finding your photos", "Looking through Wedding copy", "Putting piles together"]
+    steps = [
+        "Finding your photos",
+        "Looking through Wedding copy",
+        "Comparing copies",
+        "Putting piles together",
+    ]
     assert titles == [FIRST_RUN, *[step for step in steps if step in titles], "Home"]
-    assert len(titles) > 2
+    assert "Finding your photos" in titles
     [row] = app.get("/api/libraries")["libraries"]
     photos = len(_expected_photos(m))
+    assert row["unopened"] == len(m.corrupt) > 1
     assert _texts(_card(page, "Libraries"))[1:] == [
         "Wedding copy",
         f"{photos} photos",
+        f"{len(m.corrupt)} photos Culler can't open",  # damaged on purpose
         "Look again",
     ]
     assert _texts(_card(page, "Copies"))[1] == str(len(m.copy_sets))
@@ -197,7 +260,7 @@ def test_stop_reload_and_go_on(app: App) -> None:
     expect(_card(page, "Copies")).to_contain_text("Not known yet")
     page.reload()
     expect(libraries).to_contain_text(f"{row['waiting']:,} files still to look at")
-    page.get_by_role("button", name="Look again").click()
+    page.get_by_role("button", name="Go on").click()
     expect(heading).to_have_text("Looking through Big", timeout=SLOW)
     app.home_is_there()
     expect(libraries).not_to_contain_text("still to look at")
@@ -262,11 +325,16 @@ def test_an_unplugged_drive(app: App) -> None:
     libraries = _card(page, "Libraries")
     expect(libraries).to_contain_text("Can't reach its drive")
     expect(_card(page, "Copies")).to_be_visible()
+    said = _listen(page)
     page.get_by_role("button", name="Look again").click()
-    expect(libraries).to_contain_text(str(LibraryUnreachable(root)), timeout=SLOW)
+    _until(page, lambda: str(LibraryUnreachable(root)) in said())
     expect(libraries).to_contain_text("2 photos")
+    expect(libraries).to_contain_text("Can't reach its drive")
+    expect(libraries).not_to_contain_text(str(LibraryUnreachable(root)))
     (app.home / "away").rename(root)
-    page.wait_for_timeout(550)
+    page.reload()
+    expect(libraries).to_contain_text("2 photos")
+    expect(libraries).not_to_contain_text("reach")  # it is back: nothing stays from before
     page.get_by_role("button", name="Look again").click()
     expect(libraries).not_to_contain_text("reach", timeout=SLOW)
 
@@ -289,6 +357,135 @@ def test_the_screens_when_culler_quits_and_starts_again(
         page.evaluate("location.hash = '#/copies'")
         expect(page.get_by_role("alert")).to_contain_text(GONE.split(". ")[0])
     _only_failed_requests(problems)
+
+
+def _copies(folder: Path, count: int = 3) -> None:
+    """Photos, and a copy of the first."""
+    _photos(folder, count)
+    shutil.copy2(folder / "IMG_0.JPG", folder / "copy.JPG")
+
+
+def _comparing(page: Page) -> None:
+    expect(page.get_by_role("heading", level=1)).to_have_text("Comparing copies", timeout=SLOW)
+
+
+def test_stopped_while_copies_are_compared(
+    tmp_path: Path, chromium: Browser, problems: list[str]
+) -> None:
+    """Every file was looked at, but the copies aren't known: Home doesn't say "0", not after a
+    restart either, nor once another library is updated (U12, point 1)."""
+    tmp_path = tmp_path.resolve()
+    home, port = tmp_path / "home", _free_port()
+    _copies(home / "Trips")
+    _photos(home / "Other", 1)
+    with new_tab(chromium, f"http://127.0.0.1:{port}", problems) as page:
+        app = App(page, home)
+        with running_culler(tmp_path, port, SLOW_COPIES):
+            app.open()
+            app.use("Trips")
+            _comparing(page)
+            expect(page.locator("main")).to_contain_text("of 2 files that may be copies")
+            said = _listen(page)
+            page.get_by_role("button", name="Stop").click()
+            app.home_is_there()
+            _until(page, lambda: said()[-1:] == ["Stopped."])
+            copies, libraries = _card(page, "Copies"), _card(page, "Libraries")
+            assert _texts(copies)[1] == NOT_KNOWN
+            assert _texts(_card(page, "Space you'll get back"))[1] == NOT_KNOWN
+            assert _texts(libraries)[1:] == ["Trips", "4 photos", "Not finished yet", "Go on"]
+            shoot(page, "home-compare-stopped")
+        with running_culler(tmp_path, port):
+            page.reload()
+            expect(libraries).to_contain_text("Not finished yet")
+            assert _texts(copies)[1] == NOT_KNOWN
+            app.use("Other")
+            expect(libraries.get_by_role("listitem")).to_have_count(2, timeout=SLOW)
+            expect(libraries).to_contain_text("1 photo", timeout=SLOW)
+            app.home_is_there()
+            expect(page.get_by_role("button", name="Look again")).to_have_count(1, timeout=SLOW)
+            assert _texts(copies)[1] == NOT_KNOWN  # Other has none, but Trips isn't known
+            [trips, other] = app.get("/api/libraries")["libraries"]
+            assert (trips["sorted"], other["sorted"]) == (False, True)
+            page.get_by_role("button", name="Go on").click()
+            expect(page.get_by_role("button", name="Look again")).to_have_count(2, timeout=SLOW)
+            expect(copies.locator(".big")).to_have_text("1")
+            expect(page.get_by_text("Not finished yet")).to_have_count(0)
+
+
+def test_a_drive_that_goes_away_while_copies_are_compared(
+    tmp_path: Path, chromium: Browser, problems: list[str]
+) -> None:
+    """Point 2: not "0" either, and once it is back nothing stays of the failure but that Culler
+    hasn't finished."""
+    tmp_path = tmp_path.resolve()
+    home, port = tmp_path / "home", _free_port()
+    _copies(home / "Trips")
+    with (
+        new_tab(chromium, f"http://127.0.0.1:{port}", problems) as page,
+        running_culler(tmp_path, port, SLOW_COPIES),
+    ):
+        app = App(page, home)
+        app.open()
+        app.use("Trips")
+        _comparing(page)
+        (home / "Trips").rename(home / "away")
+        libraries = _card(page, "Libraries")
+        expect(libraries).to_contain_text("Can't reach its drive", timeout=SLOW)
+        assert _texts(_card(page, "Copies"))[1] == NOT_KNOWN
+        (home / "away").rename(home / "Trips")
+        page.reload()
+        assert _texts(libraries)[1:] == ["Trips", "4 photos", "Not finished yet", "Go on"]
+        assert _texts(_card(page, "Copies"))[1] == NOT_KNOWN
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX permissions")
+def test_what_culler_couldnt_open(app: App) -> None:
+    """A locked folder, a locked photo and a damaged one don't hide the numbers (U13)."""
+    root = app.home / "Pics"
+    _copies(root)
+    _photos(root / "Locked")
+    (root / "damaged.jpg").write_bytes(b"not a photo")
+    (root / "locked.jpg").write_bytes(encode_jpeg(scene(9, 160, 128)))
+    (root / "Locked").chmod(0)
+    (root / "locked.jpg").chmod(0)
+    try:
+        if os.access(root / "locked.jpg", os.R_OK):
+            pytest.skip("this account may open everything")
+        app.open()
+        app.use("Pics")
+        app.home_is_there()
+        expect(app.page.get_by_role("button", name="Look again")).to_be_visible(timeout=SLOW)
+        assert _texts(_card(app.page, "Libraries"))[1:] == [
+            "Pics",
+            "6 photos",
+            "2 photos Culler can't open",
+            "1 folder Culler isn't allowed to open",
+            "Look again",
+        ]
+        assert _texts(_card(app.page, "Copies"))[1] == "1"
+    finally:
+        (root / "Locked").chmod(0o700)
+        (root / "locked.jpg").chmod(0o600)
+
+
+def test_only_a_locked_folder(app: App) -> None:
+    """Not "No photos here": Culler couldn't look everywhere."""
+    if sys.platform == "win32":
+        pytest.skip("needs POSIX permissions")
+    root = app.home / "Pics"
+    _photos(root / "Locked")
+    (root / "Locked").chmod(0)
+    try:
+        if os.access(root / "Locked", os.R_OK):
+            pytest.skip("this account may open everything")
+        app.open()
+        app.use("Pics")
+        expect(_card(app.page, "Libraries")).to_contain_text(
+            "1 folder Culler isn't allowed to open", timeout=SLOW
+        )
+        expect(app.page.get_by_text("No photos here")).to_have_count(0)
+    finally:
+        (root / "Locked").chmod(0o700)
 
 
 # --- The folder picker ---------------------------------------------------------------------
@@ -346,24 +543,23 @@ def test_a_folder_culler_may_not_open(app: App, problems: list[str]) -> None:
 # The rest needs no photos, so the answers are made up.
 
 
-def _folders(path: str, *names: str, **more: object) -> dict[str, object]:
+def _folders(path: str, *names: str) -> dict[str, object]:
     start = path.rstrip("/")
     return {
         "path": path,
         "parent": None if path == "/" else (start.rpartition("/")[0] or "/"),
-        "places": ["/Users/ana", "/"],
         "folders": [{"name": name, "path": f"{start}/{name}"} for name in names],
-        **more,
     }
 
 
 class Disk:
-    """Folders by path, and First run on screen with the picker open."""
+    """Folders by path, and First run on screen with the picker open. `drives` as GET
+    /api/drives has them, by name and path."""
 
-    def __init__(self, page: Page, **more: object) -> None:
+    def __init__(self, page: Page, drives: list[tuple[str, str]] | None = None) -> None:
         self.page = page
         self.asked: list[str | None] = []
-        self.more = more
+        self.drives = [("Main disk", "/")] if drives is None else drives
         self.folders = {
             "/": ["Users", "Volumes"],
             "/Users": ["ana"],
@@ -372,7 +568,13 @@ class Disk:
         }
         self.added: list[Any] = []
         page.route("**/api/folders*", self._list)
+        page.route("**/api/drives", self._drives)
         page.route("**/api/libraries", self._add)
+
+    def _drives(self, route: Route) -> None:
+        self.asked.append("drives")
+        drives = [{"name": name, "path": path} for name, path in self.drives]
+        route.fulfill(json={"drives": drives})
 
     def _list(self, route: Route) -> None:
         query = self.page.evaluate(
@@ -380,7 +582,7 @@ class Disk:
         )
         self.asked.append(query)
         path = query or "/Users/ana"
-        route.fulfill(json=_folders(path, *self.folders.get(path, []), **self.more))
+        route.fulfill(json=_folders(path, *self.folders.get(path, [])))
 
     def _add(self, route: Route) -> None:
         if route.request.method == "GET":
@@ -429,7 +631,7 @@ def test_finding_the_way(page: Page) -> None:
     expect(up).to_be_enabled()
     dialog.get_by_role("button", name="Drives").press("Enter")  # there is only the one
     expect(path).to_have_text("/")
-    assert disk.asked[asked:] == [None, "/"]
+    assert disk.asked[asked:] == [None, "drives", "/"]
     _round_trip(page)
     assert said()[:2] == ["Pictures, 3 folders", "ana, 2 folders"]
     assert said()[-1] == "/, 2 folders"
@@ -440,11 +642,11 @@ def test_finding_the_way(page: Page) -> None:
 
 
 def test_several_drives(page: Page) -> None:
-    disk = Disk(page, places=["C:\\Users\\ana", "C:\\", "D:\\"])
+    disk = Disk(page, [("C:\\", "C:\\"), ("D:\\", "D:\\")])
     dialog = disk.open()
     dialog.get_by_role("button", name="Drives").press("Enter")
-    assert _rows(dialog) == ["C:\\", "D:\\"]
     expect(dialog.locator(".picker-path")).to_have_text("Drives")
+    assert _rows(dialog) == ["C:\\", "D:\\"]
     expect(dialog.get_by_role("button", name="Up")).to_be_disabled()
     dialog.get_by_role("button", name="Use this folder").press("Enter")
     expect(dialog.locator(".picker-message")).to_have_text("Open a folder first.")
@@ -453,6 +655,65 @@ def test_several_drives(page: Page) -> None:
     assert disk.asked[-1] == "D:\\"
     expect(dialog.locator(".picker-message")).to_be_hidden()
     assert disk.added == []
+
+
+def test_drives_by_their_names(page: Page) -> None:
+    """As on a Mac: the main disk, and the others under /Volumes (U15)."""
+    disk = Disk(
+        page, [("Macintosh HD", "/"), ("Backup", "/Volumes/Backup"), ("Card", "/Volumes/Card")]
+    )
+    disk.folders["/Volumes/Backup"] = ["Photos"]
+    dialog = disk.open()
+    said = _listen(page)
+    dialog.get_by_role("button", name="Drives").press("Enter")
+    expect(dialog.locator(".picker-path")).to_have_text("Drives")
+    assert _rows(dialog) == ["Macintosh HD", "Backup", "Card"]
+    _until(page, lambda: said() == ["Drives, 3 drives"])
+    dialog.get_by_role("button", name="Backup", exact=True).press("Enter")
+    expect(dialog.locator(".picker-path")).to_have_text("/Volumes/Backup")
+    assert disk.asked[-1] == "/Volumes/Backup"
+    assert _rows(dialog) == ["Photos"]
+
+
+def test_drives_that_cant_be_listed(page: Page, problems: list[str]) -> None:
+    """Words that say so, never "no drives". What is open stays."""
+    disk = Disk(page)
+    refusal = {"error": {"code": "no_drives", "message": folders.NO_DRIVES}}
+    page.route("**/api/drives", lambda route: route.fulfill(status=503, json=refusal))
+    dialog = disk.open()
+    said = _listen(page)
+    dialog.get_by_role("button", name="Drives").press("Enter")
+    expect(dialog.locator(".picker-message")).to_have_text(folders.NO_DRIVES)
+    _until(page, lambda: said() == [folders.NO_DRIVES])
+    expect(dialog.locator(".picker-path")).to_have_text("/Users/ana")
+    assert _rows(dialog) == ["Music", "Pictures"]
+    dialog.get_by_role("button", name="Use this folder").press("Enter")
+    _until(page, lambda: disk.added == [{"path": "/Users/ana"}])
+    _only_failed_requests(problems)
+
+
+def test_folders_show_that_they_open(page: Page) -> None:
+    """A chevron at the end, which a screen reader doesn't say, and a look under the pointer."""
+    dialog = Disk(page).open()
+    folder = dialog.get_by_role("button", name="Pictures", exact=True)
+    after = folder.evaluate("(button) => getComputedStyle(button, '::after').content")
+    assert "\u203a" in after
+    assert after.endswith('/ ""')  # nothing to say
+    expect(folder).to_have_accessible_name("Pictures")
+    assert _rows(dialog) == ["Music", "Pictures"]
+    background = "(button) => getComputedStyle(button).backgroundColor"
+    assert folder.evaluate(background) == "rgba(0, 0, 0, 0)"
+    folder.hover()
+    page.wait_for_timeout(50)
+    bg = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg')")
+    assert folder.evaluate(background) == _rgb(bg)
+    shoot(page, "picker-hover")
+
+
+def _rgb(hex_colour: str) -> str:
+    value = hex_colour.strip().lstrip("#")
+    red, green, blue = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgb({red}, {green}, {blue})"
 
 
 def test_odd_characters_in_a_path(page: Page) -> None:

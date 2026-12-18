@@ -146,6 +146,13 @@ MIGRATIONS: tuple[str, ...] = (
            OR error = 'Couldn''t open the photo: Input/output error'
     );
     """,
+    # 6: whether a library's piles and copies are final, and how many folders its last scan
+    # couldn't open. No library is known to be sorted: earlier versions could be stopped before
+    # the piles were made, and didn't note it. The next update finds out.
+    """
+    ALTER TABLE libraries ADD COLUMN sorted INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE scans ADD COLUMN closed_folders INTEGER NOT NULL DEFAULT 0;
+    """,
 )
 
 LATEST = len(MIGRATIONS)

@@ -192,6 +192,8 @@ def group_library(catalog: Catalog, library_id: int) -> GroupReport:
                 "INSERT INTO stack_members (stack_id, photo_id, score) VALUES (?, ?, ?)",
                 [(stack_id, pid, score) for pid, score in sorted(scores.items())],
             )
+        # Final until something makes them outdated (U12), in this same write.
+        w.execute("UPDATE libraries SET sorted = 1 WHERE id = ?", (library_id,))
 
     bursts = sum(kind == "burst" for kind, _, _ in stacks)
     return GroupReport(

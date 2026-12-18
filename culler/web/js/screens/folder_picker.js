@@ -9,6 +9,8 @@ import { count, folderName } from "../text.js";
 import { closeDialog, openDialog, toast } from "../ui.js";
 
 const NO_FOLDER = "Open a folder first.";
+// If the server ever had none to name: it says so itself when it can't list them (U15).
+const NO_DRIVES = "Culler can't list the drives of this computer. Try again.";
 
 /**
  * Opens the dialog at the home folder. "Use this folder" adds the one that is open as a library
@@ -17,7 +19,6 @@ const NO_FOLDER = "Open a folder first.";
  */
 export function openFolderPicker({ onAdded }) {
   let here = null; // what is on screen, as GET /api/folders answered; null for the drives
-  let drives = [];
   let turn = 0; // counts requests: only the answer to the last one is shown
 
   const button = (label, onclick) =>
@@ -62,22 +63,33 @@ export function openFolderPicker({ onAdded }) {
       return;
     }
     here = found;
-    drives = found.places.slice(1); // the first one is the home folder
     show(found.path, found.parent !== null, found.folders, "No folders in here.");
     announce(`${folderName(found.path)}, ${count(found.folders.length, "folder")}`);
     if (fromRow) (list.querySelector("button") ?? up).focus();
   }
 
-  /** The one drive, or the list of them, as on Windows. */
-  function showDrives() {
-    if (drives.length === 1) {
-      open(drives[0]);
+  /** The one drive, or the list of them. If they can't be listed, what is open stays. */
+  async function showDrives() {
+    turn += 1;
+    const mine = turn;
+    let drives = null;
+    let refusal = null;
+    try {
+      ({ drives } = await get("/api/drives", LIMIT));
+    } catch (error) {
+      refusal = asRefusal(error);
+    }
+    if (mine !== turn || !list.isConnected) return;
+    if (refusal || drives.length === 0) {
+      say(refusal?.message ?? NO_DRIVES);
       return;
     }
-    turn += 1;
+    if (drives.length === 1) {
+      open(drives[0].path);
+      return;
+    }
     here = null;
-    const rows = drives.map((drive) => ({ name: drive, path: drive }));
-    show("Drives", false, rows, "Culler found no drives.");
+    show("Drives", false, drives, NO_DRIVES);
     announce(`Drives, ${count(drives.length, "drive")}`);
   }
 

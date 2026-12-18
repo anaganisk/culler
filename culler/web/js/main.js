@@ -11,7 +11,7 @@ import { go, onRoute } from "./router.js";
 import { analysing } from "./screens/analysing.js";
 import { firstRun } from "./screens/first_run.js";
 import { openFolderPicker } from "./screens/folder_picker.js";
-import { home } from "./screens/home.js";
+import { home, RECOVERY_FAILED } from "./screens/home.js";
 import { problem } from "./screens/problem.js";
 import { soon } from "./screens/soon.js";
 import { renderShell, SCREENS, setActive, setScreen } from "./shell.js";
@@ -24,9 +24,15 @@ let job; // the running one, else the last one, or null; undefined until the fir
 let result = null; // a job that has just ended and isn't announced yet
 let shown = null; // what is on screen, so that the same isn't drawn again
 let turn = 0; // counts loads: only the last one counts
+let loading = 0; // loads under way
+let later = 0; // timer: another load, while the running job's library isn't known yet
 
+const AGAIN = 500; // ms, as often as the job is asked for
 const isRunning = (some) => ["running", "stopping"].includes(some?.state);
+const isUpdating = (some) => isRunning(some) && ["update", "recover"].includes(some.kind);
 const nameOf = (id) => libraries?.find((library) => library.id === id)?.name;
+/** The running job is about a library that isn't loaded yet: added in another tab, or now. */
+const isNew = () => isRunning(job) && job.library_id !== null && !nameOf(job.library_id);
 
 /** Loads the libraries again and shows what is new. */
 async function refresh() {
@@ -34,16 +40,23 @@ async function refresh() {
   const mine = turn;
   let found = null;
   let error = null;
+  loading += 1;
   try {
     found = await loadLibraries();
   } catch (reason) {
     if (!(reason instanceof ApiError)) throw reason;
     error = reason;
+  } finally {
+    loading -= 1;
   }
   if (mine !== turn || pageIsLost()) return;
   libraries = found ?? libraries;
   refusal = error;
   draw();
+  if (!refusal && isNew()) {
+    clearTimeout(later); // it may not be in yet: look again in a moment
+    later = setTimeout(() => loading || !isNew() || refresh(), AGAIN);
+  }
   if (refusal || !result) return;
   const text = resultText(result);
   result = null;
@@ -54,18 +67,21 @@ function onJob(now) {
   const before = job;
   job = now;
   if (isRunning(now)) {
-    if (now.library_id === null || nameOf(now.library_id)) draw();
-    else refresh(); // added in another tab, or just now
+    draw();
+    // A load under way is never thrown away for this: with a slow answer none would ever end.
+    if (isNew() && !loading) refresh();
     return;
   }
   const isNews = before !== undefined && (before?.id !== now?.id || isRunning(before));
-  if (now && isNews) result = now;
+  // A move that was cut short is finished when Culler starts, maybe before the page is there.
+  const isFirstSight = before === undefined && now?.kind === "recover" && now.state === "failed";
+  if (now && (isNews || isFirstSight)) result = now;
   refresh(); // the screen stays as it is until the new counts are there
 }
 
 /** How a job ended, for a screen reader. Home shows the same. */
 function resultText({ kind, state, library_id: id, error }) {
-  if (state === "failed") return error;
+  if (state === "failed") return kind === "recover" ? RECOVERY_FAILED : error;
   const library = libraries?.find((one) => one.id === id);
   if (kind !== "update" || !library) return null;
   if (state === "done") return `Culler has looked through ${library.name}.`;
@@ -74,16 +90,18 @@ function resultText({ kind, state, library_id: id, error }) {
 }
 
 function draw() {
-  if (job === undefined || !(libraries || refusal)) return;
+  // While Culler looks through a library, there is one, if not loaded yet.
+  const updating = isUpdating(job);
+  if (job === undefined || !(libraries || refusal || updating)) return;
   if (refusal) {
     show(["problem", refusal.message], () =>
       problem({ message: refusal.message, onRetry: refresh }),
     );
-  } else if (libraries.length === 0) {
+  } else if (!libraries?.length && !updating) {
     show(["first run"], () => firstRun({ onChoose: choose }));
   } else if (screen !== "home") {
     show(["soon", screen], () => soon(SCREENS.get(screen)));
-  } else if (isRunning(job) && ["update", "recover"].includes(job.kind)) {
+  } else if (updating) {
     const cards = analysing({ job, name: nameOf(job.library_id) ?? "your photos" });
     show(["analysing"], () => cards);
   } else {

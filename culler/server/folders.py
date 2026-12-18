@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import stat
 import sys
@@ -24,6 +25,8 @@ NO_ACCESS: Final = "Culler isn't allowed to open that folder."
 NOT_ALLOWED: Final = "Culler keeps its own files there. Choose another folder."
 OTHER_APP: Final = "That folder belongs to another app. Choose another folder."
 OVERLAPS: Final = "That folder overlaps {root}, which is already in Culler."
+NO_DRIVES: Final = "Culler can't list the drives of this computer. Try again."
+MAIN_DISK: Final = "Main disk"
 
 _adding = threading.Lock()  # from looking for overlaps until the library is in the catalog
 
@@ -76,15 +79,7 @@ class Folder:
 class FolderList:
     path: str
     parent: str | None  # None at the top
-    places: list[str]
     folders: list[Folder]
-
-
-def _places() -> list[str]:
-    drives = ["/"]
-    if sys.platform == "win32":
-        drives = os.listdrives()
-    return [p for p in dict.fromkeys([str(Path.home()), *drives]) if _is_text(p)]
 
 
 def _shown(entry: os.DirEntry[str]) -> bool:
@@ -115,9 +110,88 @@ def list_folders(path: str | None) -> FolderList:
     return FolderList(
         path=str(here),
         parent=None if here.parent == here else str(here.parent),
-        places=_places(),
         folders=[Folder(name, str(here / name)) for name in names],
     )
+
+
+# --- Drives (U15) --------------------------------------------------------------------------
+
+_MAC_VOLUMES: Final = Path("/Volumes")
+_LINUX_MEDIA: Final = (Path("/media"), Path("/run/media"))  # then often one folder per user
+_LINUX_MNT: Final = Path("/mnt")
+
+
+@dataclass(frozen=True)
+class Drive:
+    name: str
+    path: str
+
+
+def _no_drives() -> ApiError:
+    return ApiError(503, "no_drives", NO_DRIVES)
+
+
+def _mounted(folder: Path, *, missing_ok: bool) -> list[tuple[str, Path]]:
+    """The disks mounted right inside `folder`, by name. Raises OSError if it can't be read."""
+    try:
+        with os.scandir(folder) as entries:
+            names = [e.name for e in entries if _is_text(e.name) and not e.name.startswith(".")]
+    except FileNotFoundError:
+        if missing_ok:
+            return []
+        raise
+    names.sort(key=lambda name: (name.casefold(), name))
+    return [
+        (name, folder / name)
+        for name in names
+        if not name.startswith("com.apple.") and os.path.ismount(folder / name)
+    ]
+
+
+def _mac_drives() -> list[Drive]:
+    """The disks under /Volumes. The main disk is there too, as a link to `/`."""
+    main = Drive(MAIN_DISK, "/")
+    others: list[Drive] = []
+    with os.scandir(_MAC_VOLUMES) as entries:
+        links = sorted(e.name for e in entries if e.is_symlink() and _is_text(e.name))
+    for name in links:
+        with suppress(OSError, RuntimeError):
+            if (_MAC_VOLUMES / name).resolve() == Path("/"):
+                main = Drive(name, "/")
+                break
+    for name, path in _mounted(_MAC_VOLUMES, missing_ok=False):
+        if not path.is_symlink():
+            others.append(Drive(name, str(path)))
+    return [main, *others]
+
+
+def _linux_drives() -> list[Drive]:
+    """`/`, and the disks under /media, /run/media (both also per user) and /mnt. A Linux
+    may have none of these folders."""
+    found: list[tuple[str, Path]] = []
+    user = getpass.getuser()
+    for top in _LINUX_MEDIA:
+        found += _mounted(top, missing_ok=True)
+        if _is_text(user) and user not in ("", ".", ".."):
+            found += _mounted(top / user, missing_ok=True)
+    found += _mounted(_LINUX_MNT, missing_ok=True)
+    return [Drive(MAIN_DISK, "/"), *(Drive(name, str(path)) for name, path in found)]
+
+
+def list_drives() -> list[Drive]:
+    """The drives of this computer, the main disk first. Never an empty list: if they can't be
+    read, that is an error in words."""
+    try:
+        if sys.platform == "win32":
+            drives = [Drive(d, d) for d in os.listdrives() if _is_text(d)]
+            if not drives:
+                raise _no_drives()
+            return drives
+        if sys.platform == "darwin":
+            return _mac_drives()
+        return _linux_drives()
+    except (OSError, RuntimeError, KeyError) as exc:  # getpass raises KeyError, OSError
+        raise _no_drives() from exc
 
 
 # --- Adding a library ----------------------------------------------------------------------

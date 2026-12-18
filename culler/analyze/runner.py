@@ -68,12 +68,61 @@ _TODO = f"""
 """
 
 
+# The disk refused this file when Culler last tried. Each run tries it again, but it isn't
+# waiting for anything a run can do. Use it with the files table aliased `f`.
+_REFUSED = """EXISTS (
+    SELECT 1 FROM analysis r
+    WHERE r.file_id = f.id AND r.error LIKE 'Couldn''t read the file: %')"""
+# A HEIC that was read before and couldn't be opened because the extra is missing. (A changed
+# file has no quick hash: it counts as waiting again.)
+_HEIC_STUCK = "(f.role = 'heic' AND f.quick_hash IS NOT NULL)"
+# Errors that say Culler couldn't open the photo, not that it was opened and found wanting, or
+# that Culler couldn't save what it made of it. Use it with the analysis table aliased `a`.
+_UNOPENED = """(a.error IS NOT NULL AND a.error NOT LIKE 'The photo is too small%'
+    AND a.error NOT LIKE 'Couldn''t analyse the photo:%')"""
+
+
 def waiting(conn: sqlite3.Connection, library_id: int) -> int:
-    """How many files the next run would look at. Not a HEIC that was read before and couldn't
-    be opened because the extra is missing: it stays queued, but no run gets any further with
-    it. (A changed file has no quick hash, so it counts again.)"""
-    stuck = "" if can_open_heic() else "AND NOT (f.role = 'heic' AND f.quick_hash IS NOT NULL)"
+    """How many files the next run would get further with (U13). Not a file the disk refused,
+    nor a HEIC while the extra to open it is missing: they stay queued, but no run gets any
+    further with them."""
+    stuck = f"AND NOT {_REFUSED}" + ("" if can_open_heic() else f" AND NOT {_HEIC_STUCK}")
     return int(conn.execute(f"SELECT count(*) {_TODO} {stuck}", (library_id,)).fetchone()[0])
+
+
+def heic_waiting(conn: sqlite3.Connection, library_id: int) -> int:
+    """How many photos are HEICs that need the extra Culler doesn't have (U13)."""
+    if can_open_heic():
+        return 0
+    return int(
+        conn.execute(
+            f"SELECT count(DISTINCT f.photo_id) {_TODO} AND {_HEIC_STUCK} AND NOT {_REFUSED}",
+            (library_id,),
+        ).fetchone()[0]
+    )
+
+
+def unopened(conn: sqlite3.Connection, library_id: int) -> int:
+    """How many photos have a file Culler couldn't read or open, that no run gets further with
+    (U13). A photo that is a HEIC waiting for the extra is counted there instead."""
+    heic = (
+        ""
+        if can_open_heic()
+        else f"""AND NOT EXISTS (SELECT 1 {_TODO} AND f.photo_id = p.id AND {_HEIC_STUCK}
+                   AND NOT {_REFUSED})"""
+    )
+    return int(
+        conn.execute(
+            f"""
+            SELECT count(DISTINCT p.id) FROM photos p
+            JOIN files f ON f.photo_id = p.id JOIN analysis a ON a.file_id = f.id
+            WHERE p.library_id = ? AND p.status = 'present' AND p.held_batch_id IS NULL
+              AND f.state = 'present' AND f.role != 'xmp' AND {_UNOPENED}
+              AND (f.needs_analysis = 0 OR {_REFUSED}) {heic}
+            """,
+            (library_id, *([library_id] if heic else [])),
+        ).fetchone()[0]
+    )
 
 
 def source_file(catalog: Catalog, photo_id: int) -> tuple[int, Path, str] | None:
@@ -122,8 +171,14 @@ def _tasks(catalog: Catalog, library_id: int, root: Path, cache: Path) -> Iterat
         last = rows[-1]["id"]
 
 
-def _save(catalog: Catalog, results: list[Result], report: AnalyzeReport) -> None:
+def _outdated(conn: sqlite3.Connection, library_id: int) -> None:
+    """The library's piles and copies were made without what is being saved (U12)."""
+    conn.execute("UPDATE libraries SET sorted = 0 WHERE id = ?", (library_id,))
+
+
+def _save(catalog: Catalog, library_id: int, results: list[Result], report: AnalyzeReport) -> None:
     with catalog.write() as conn:
+        _outdated(conn, library_id)
         for res in results:
             report.hashed += res.quick_hash is not None
             if res.decoder_missing or not (res.analysed or res.error):
@@ -222,9 +277,11 @@ def analyze_library(
     workers: int | None = None,
     stop: threading.Event | None = None,
     progress: Progress | None = None,
+    comparing: Progress | None = None,
 ) -> AnalyzeReport:
     """Raises LibraryUnreachable if the library's folder isn't there, or goes away meanwhile.
-    What was read before that is saved, and the rest stays queued."""
+    What was read before that is saved, and the rest stays queued. `progress` tells how many
+    files were looked at, `comparing` how many possible copies were compared whole."""
     row = catalog.conn.execute("SELECT root FROM libraries WHERE id = ?", (library_id,)).fetchone()
     if row is None:
         raise KeyError(f"No library {library_id}")
@@ -266,26 +323,31 @@ def analyze_library(
                 pending = [res for res in pending if not res.unread]
             done += len(finished)
             if len(pending) >= BATCH:
-                _save(catalog, pending, report)
+                _save(catalog, library_id, pending, report)
                 pending = []
             if progress:
                 progress(done, report.total)
         if any(res.unread for res in pending) and not reachable(root):  # gone since they failed
             lost, pending = True, [res for res in pending if not res.unread]
         if pending:
-            _save(catalog, pending, report)
+            _save(catalog, library_id, pending, report)
     if lost:
         raise LibraryUnreachable(root)
     if not (stop and stop.is_set()):
-        report.full_hashed = confirm_copies(catalog, library_id, stop=stop)
+        report.full_hashed = confirm_copies(catalog, library_id, stop=stop, progress=comparing)
     report.stopped = bool(stop and stop.is_set())
     return report
 
 
 def confirm_copies(
-    catalog: Catalog, library_id: int, *, stop: threading.Event | None = None
+    catalog: Catalog,
+    library_id: int,
+    *,
+    stop: threading.Event | None = None,
+    progress: Progress | None = None,
 ) -> int:
     """Full-hash every file whose quick hash matches another's. Returns how many were hashed.
+    `progress` hears (0, how many) first, then after each file; nothing if there are none.
 
     Candidates are read and saved in pages, so thousands of copies never sit in memory at once.
     Once `stop` is set, the files already hashed are saved and the rest wait for the next run.
@@ -303,27 +365,40 @@ def confirm_copies(
         except (OSError, HashStopped):
             return None, r[0]
 
+    candidates = f"""
+        FROM files f
+        WHERE f.library_id = ? AND f.state = 'present' AND f.full_hash IS NULL AND {_NOT_HELD}
+          AND f.quick_hash IN (
+              SELECT quick_hash FROM files
+              WHERE library_id = ? AND state = 'present' AND quick_hash IS NOT NULL
+              GROUP BY quick_hash HAVING count(*) > 1)"""
+    total = 0
+    if progress is not None:
+        total = catalog.conn.execute(
+            f"SELECT count(*) {candidates}", (library_id, library_id)
+        ).fetchone()[0]
+        if total:
+            progress(0, total)
     hashed = 0
+    compared = 0
     last = 0
     with ThreadPoolExecutor(max_workers=4) as pool:  # hashing releases the GIL; I/O bound
         while True:
             rows = catalog.conn.execute(
-                f"""
-                SELECT f.id, f.rel_path FROM files f
-                WHERE f.library_id = ? AND f.state = 'present' AND f.full_hash IS NULL
-                  AND f.id > ? AND {_NOT_HELD}
-                  AND f.quick_hash IN (
-                      SELECT quick_hash FROM files
-                      WHERE library_id = ? AND state = 'present' AND quick_hash IS NOT NULL
-                      GROUP BY quick_hash HAVING count(*) > 1)
-                ORDER BY f.id LIMIT ?
-                """,
-                (library_id, last, library_id, PAGE),
+                f"SELECT f.id, f.rel_path {candidates} AND f.id > ? ORDER BY f.id LIMIT ?",
+                (library_id, library_id, last, PAGE),
             ).fetchall()
             if not rows:
                 return hashed
-            hashes = list(pool.map(one, [(r[0], r[1]) for r in rows]))
+            hashes: list[tuple[bytes | None, int]] = []
+            for result in pool.map(one, [(r[0], r[1]) for r in rows]):
+                hashes.append(result)
+                compared += 1
+                if progress is not None and total:
+                    progress(min(compared, total), total)
             with catalog.write() as conn:
+                if any(h is not None for h, _ in hashes):
+                    _outdated(conn, library_id)
                 conn.executemany("UPDATE files SET full_hash = ? WHERE id = ?", hashes)
             hashed += sum(h is not None for h, _ in hashes)
             last = rows[-1][0]

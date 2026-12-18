@@ -403,6 +403,41 @@ def test_put_back_never_moves_a_file_paired_to_a_held_photo(lib: Lib) -> None:
     assert newcomer.read_bytes() == b"a newcomer"
 
 
+def _is_sorted(lib: Lib) -> bool:
+    row = lib.cat.conn.execute("SELECT sorted FROM libraries WHERE id = ?", (lib.lib,)).fetchone()
+    return bool(row[0])
+
+
+@pytest.mark.parametrize("updated", [False, True])
+def test_put_back_after_an_update_makes_the_groups_outdated(lib: Lib, updated: bool) -> None:
+    """The groups made meanwhile don't have the photo. Those made before still do."""
+    pid = lib.photo_of(lib.m.bursts[0].frames[0])
+    assert _is_sorted(lib)
+    held = moved(lib, [pid])
+    assert _is_sorted(lib)  # it just isn't shown
+    if updated:
+        scan_library(lib.cat, lib.lib)
+        group_library(lib.cat, lib.lib)
+        assert _is_sorted(lib)
+    assert do_put_back(lib, held.batch_id).restored == [pid]
+    assert _is_sorted(lib) is not updated
+
+
+def test_put_back_beside_a_new_file_makes_the_groups_outdated(small: HeldLibrary) -> None:
+    """The two become one photo."""
+    small.write("IMG.CR3", "other.jpg")
+    small.scan()
+    batch = small.hold(small.photo("IMG.CR3"))
+    small.write("IMG.jpg")
+    small.scan()
+    with small.cat.write() as conn:
+        conn.execute("UPDATE libraries SET sorted = 1")
+        conn.execute("UPDATE batches SET created_at = created_at + 1000")  # as if held just now
+    put_back(small.cat, batch)
+    assert small.photo("IMG.jpg") == small.photo("IMG.CR3")
+    assert small.cat.conn.execute("SELECT sorted FROM libraries").fetchone()[0] == 0
+
+
 def test_round_trip_rescan_and_regroup(lib: Lib) -> None:
     burst = next(b for b in lib.m.bursts if len(b.frames) >= 3)
     pick = lib.photo_of(burst.pick)

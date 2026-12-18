@@ -25,6 +25,7 @@ from culler.server.routes_read import Id
 
 log = logging.getLogger(__name__)
 
+COMPARE: Final = "compare"  # the step of an update that compares possible copies whole
 CANT_STOP: Final = "This can't be stopped partway. It will finish soon."
 
 
@@ -89,8 +90,9 @@ def start_recovery(ctx: ServerContext) -> None:
 
 
 def update_work(catalog: Catalog, library_id: int) -> Callable[[JobControl], dict[str, object]]:
-    """Scan, analyse and group a library. A step that stopping left out is None in the
-    result; what was saved before that stays saved, and the next update goes on from there.
+    """Scan, analyse (which ends in comparing possible copies whole) and group a library. A
+    step that stopping left out is None in the result; what was saved before that stays
+    saved, and the next update goes on from there.
     Removal plans go first, however the update ends. Then moves that were cut short are
     finished or undone, or the scan would miss those photos. Fails with LibraryUnreachable
     if the library's drive isn't there, or goes away meanwhile."""
@@ -110,8 +112,20 @@ def update_work(catalog: Catalog, library_id: int) -> Callable[[JobControl], dic
         if control.stop.is_set():
             return result
         control.step("analyse")
+
+        def comparing(done: int, total: int) -> None:
+            if done == 0:
+                control.step(COMPARE)
+            control.progress(done, total)
+
         result["analyse"] = _counts(
-            analyze_library(catalog, library_id, stop=control.stop, progress=control.progress)
+            analyze_library(
+                catalog,
+                library_id,
+                stop=control.stop,
+                progress=control.progress,
+                comparing=comparing,
+            )
         )
         if control.stop.is_set():
             return result

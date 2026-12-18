@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import getpass
 import inspect
 import io
 import os
@@ -56,6 +57,7 @@ lib = tsp.lib
 NOT_A_FOLDER = "Culler can't find that folder."
 NOT_ALLOWED = "Culler keeps its own files there. Choose another folder."
 OTHER_APP = "That folder belongs to another app. Choose another folder."
+NO_DRIVES = "Culler can't list the drives of this computer. Try again."
 NO_ACCESS = "Culler isn't allowed to open that folder."
 
 PHOTO_KEYS = {
@@ -242,6 +244,8 @@ def test_libraries(seen: Api) -> None:
     assert abs(last_scan - time.time()) < 3600
     kinds = Counter(r[0] for r in seen.lib.cat.conn.execute("SELECT kind FROM stacks"))
     assert kinds["burst"] >= len(seen.lib.m.bursts)
+    # The damaged ones, and the RAWs that are only made-up bytes but have no JPEG.
+    kinds_of_trouble = len(seen.lib.m.corrupt)
     assert row == {
         "id": seen.lib.lib,
         "root": str(seen.lib.root),
@@ -255,6 +259,10 @@ def test_libraries(seen: Api) -> None:
         "lookalikes": kinds["lookalikes"],
         "copy_sets": len(seen.lib.m.copy_sets),
         "waiting": 0,
+        "sorted": True,
+        "unopened": kinds_of_trouble,
+        "heic": 0,
+        "closed_folders": 0,
     }
 
 
@@ -490,12 +498,6 @@ def test_only_one_of_two_overlapping_adds_wins(
 # --- Folders -------------------------------------------------------------------------------
 
 
-def _drives() -> list[str]:
-    if sys.platform == "win32":
-        return os.listdrives()
-    return ["/"]
-
-
 def test_folders(empty: TestClient, tmp_path: Path) -> None:
     for name in ("b", "A", "ç é", "a 2", ".hidden", "Photos Library.photoslibrary"):
         (tmp_path / name).mkdir()
@@ -505,7 +507,6 @@ def test_folders(empty: TestClient, tmp_path: Path) -> None:
     assert answer == {
         "path": str(here),
         "parent": str(here.parent),
-        "places": [str(Path.home()), *_drives()],
         "folders": [{"name": n, "path": str(here / n)} for n in ("A", "a 2", "b", "ç é")],
     }
 
@@ -556,10 +557,6 @@ def test_names_that_arent_text(
         _refused(_add(empty, tmp_path / "link"), 422, "not_a_folder", NOT_A_FOLDER)
         response = empty.get("/api/folders", params={"path": str(tmp_path / "link")})
         _refused(response, 422, "not_a_folder", NOT_A_FOLDER)
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, "home", lambda: odd)
-        answer = empty.get("/api/folders", params={"path": str(tmp_path)})
-        assert answer.json()["places"] == _drives()
     try:
         odd.mkdir()
     except (OSError, UnicodeError):
@@ -580,6 +577,93 @@ def test_a_folder_culler_may_not_open(empty: TestClient, tmp_path: Path) -> None
             _refused(response, 403, "no_access", NO_ACCESS)
     finally:
         locked.chmod(0o700)
+
+
+# --- Drives --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder for a made-up computer. Whatever is called "disk ..." in it is a mounted disk."""
+    real = os.path.ismount
+
+    def is_mount(path: Any) -> bool:
+        return Path(path).name.startswith("disk") or real(path)
+
+    monkeypatch.setattr(os.path, "ismount", is_mount)
+    return tmp_path.resolve()
+
+
+def _found(http: TestClient) -> list[tuple[str, str]]:
+    response = http.get("/api/drives")
+    assert response.status_code == 200, response.text
+    return [(d["name"], d["path"]) for d in response.json()["drives"]]
+
+
+def test_the_drives_of_this_computer(empty: TestClient) -> None:
+    found = _found(empty)
+    if sys.platform == "win32":
+        assert found == [(d, d) for d in os.listdrives()]
+    else:
+        assert found[0][1] == "/"
+        assert all(name for name, _ in found)
+    for _, path in found[:1]:
+        assert empty.get("/api/folders", params={"path": path}).status_code == 200
+
+
+def test_the_drives_of_a_mac(
+    empty: TestClient, mounts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folders, "_MAC_VOLUMES", mounts)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _found(empty) == [("Main disk", "/")]
+    for name in ("disk B", "disk a", ".disk hidden", "com.apple.TimeMachine.localsnapshots"):
+        (mounts / name).mkdir()
+    (mounts / "left over").mkdir()  # from a disk that was pulled out
+    symlink_or_skip(mounts / "Macintosh HD", Path("/"), is_dir=True)
+    assert _found(empty) == [
+        ("Macintosh HD", "/"),
+        ("disk a", str(mounts / "disk a")),
+        ("disk B", str(mounts / "disk B")),
+    ]
+
+
+def test_the_drives_of_linux(
+    empty: TestClient, mounts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(getpass, "getuser", lambda: "ana")
+    tops = [mounts / "media", mounts / "run", mounts / "mnt"]
+    monkeypatch.setattr(folders, "_LINUX_MEDIA", (tops[0], tops[1]))
+    monkeypatch.setattr(folders, "_LINUX_MNT", tops[2])
+    assert _found(empty) == [("Main disk", "/")]
+    there = ["media/disk 1", "media/ana/disk 2", "run/ana/disk 3", "mnt/disk 4"]
+    for name in (*there, "media/ana/left over", "media/ben/disk 5", "run/ben/disk 6"):
+        (mounts / name).mkdir(parents=True)
+    expected = [("Main disk", "/"), *((n.rpartition("/")[2], str(mounts / n)) for n in there)]
+    assert _found(empty) == expected
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_drives_that_cant_be_listed(
+    empty: TestClient, mounts: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """In words, and never as if there were none."""
+    monkeypatch.setattr(sys, "platform", platform)
+    for name in ("_MAC_VOLUMES", "_LINUX_MNT"):
+        monkeypatch.setattr(folders, name, mounts / "gone")
+    monkeypatch.setattr(folders, "_LINUX_MEDIA", (mounts / "gone",))
+    if platform == "darwin":  # every Mac has that folder; a Linux may have none of these
+        _refused(empty.get("/api/drives"), 503, "no_drives", NO_DRIVES)
+    real = os.scandir
+
+    def refuse(path: Any) -> Any:
+        if "gone" in str(path):
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", refuse)
+    _refused(empty.get("/api/drives"), 503, "no_drives", NO_DRIVES)
 
 
 # --- Photos --------------------------------------------------------------------------------
@@ -998,7 +1082,7 @@ def _every_get(api: Api) -> list[str]:
     paths += [f"/api/photos/{photo}{end}" for end in ("", "/thumb", "/preview")]
     batches = api.lib.cat.conn.execute("SELECT id FROM batches")
     paths += [f"/api/batches/{r[0]}/photos" for r in batches]
-    return [*paths, "/api/status", "/api/job", "/api/libraries", "/api/folders"]
+    return [*paths, "/api/status", "/api/job", "/api/libraries", "/api/folders", "/api/drives"]
 
 
 def test_an_unreachable_library(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
