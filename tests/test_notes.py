@@ -89,3 +89,23 @@ def test_a_pick_culler_couldnt_measure_is_still_our_pick() -> None:
     got = pile_notes({1: bad, 2: m(10)}, 1)
     assert got[1] == Note("Our pick", "is our best guess. Culler couldn't measure it.")
     assert got[2].note == "Sharpest"
+
+
+def test_a_shot_tying_the_pick_at_the_top_is_just_as_sharp() -> None:
+    got = pile_notes({1: m(100), 2: m(100)}, 1)
+    assert got[2] == Note("Just as sharp", "is about as sharp as the sharpest.")
+    assert got[1].line == "is the sharpest of the two, with no blown highlights."
+
+
+def test_only_a_shot_strictly_sharper_than_the_pick_is_the_sharpest() -> None:
+    got = pile_notes({1: m(99.99), 2: m(100)}, 1)
+    assert got[2].note == "Sharpest"
+
+
+def test_a_pick_at_exactly_as_sharp_is_about_as_sharp() -> None:
+    got = pile_notes({1: m(90), 2: m(100)}, 1)
+    assert got[1] == Note(
+        "Our pick", "is about as sharp as the sharpest, with better light or more detail."
+    )
+    below = pile_notes({1: m(89.9), 2: m(100)}, 1)
+    assert below[1].line == "has the best mix of sharpness, light and detail."

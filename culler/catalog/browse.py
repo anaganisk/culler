@@ -264,18 +264,38 @@ def _groups_of(conn: sqlite3.Connection, ids: str, table: str, group: str) -> di
     }
 
 
-def _cards(conn: sqlite3.Connection, photo_ids: Sequence[int]) -> dict[int, PhotoCard]:
-    ids = json.dumps(photo_ids)
+def _read_analysis(
+    conn: sqlite3.Connection, photo_ids: Sequence[int]
+) -> tuple[dict[int, list[PhotoFile]], dict[int, int | None], dict[int, sqlite3.Row]]:
+    """The files of the photos, the file of each that analysis measures, and what analysis
+    stored of those files: read once for both the cards and the measures."""
     files = photo_files(conn, photo_ids)
     measured = {pid: _measured(fs) for pid, fs in files.items()}
     analysis = {
         int(r["file_id"]): r
         for r in conn.execute(
-            "SELECT file_id, taken_at, camera, width, height, thumb, error FROM analysis "
+            "SELECT file_id, taken_at, camera, width, height, thumb, error, "
+            "sharpness, highlights, shadows FROM analysis "
             f"WHERE file_id IN {_IDS}",
             (json.dumps([f for f in measured.values() if f is not None]),),
         )
     }
+    return files, measured, analysis
+
+
+def _cards(conn: sqlite3.Connection, photo_ids: Sequence[int]) -> dict[int, PhotoCard]:
+    files, measured, analysis = _read_analysis(conn, photo_ids)
+    return _cards_from(conn, photo_ids, files, measured, analysis)
+
+
+def _cards_from(
+    conn: sqlite3.Connection,
+    photo_ids: Sequence[int],
+    files: dict[int, list[PhotoFile]],
+    measured: dict[int, int | None],
+    analysis: dict[int, sqlite3.Row],
+) -> dict[int, PhotoCard]:
+    ids = json.dumps(photo_ids)
     piles = _groups_of(conn, ids, "stack_members", "stack_id")
     copies = _groups_of(conn, ids, "copy_members", "copy_set_id")
     out: dict[int, PhotoCard] = {}
@@ -490,21 +510,22 @@ def _members(
     return out
 
 
-def _measures(conn: sqlite3.Connection, photo_ids: Sequence[int]) -> dict[int, Measures]:
+def _measures(
+    photo_ids: Sequence[int],
+    measured: dict[int, int | None],
+    analysis: dict[int, sqlite3.Row],
+) -> dict[int, Measures]:
     """What analysis measured of each photo's measured file, as `photo` reads it."""
-    files = photo_files(conn, photo_ids)
-    by_file = {pid: _measured(fs) for pid, fs in files.items()}
-    found = {
-        int(r[0]): Measures(r[1], r[2], r[3], r[4])
-        for r in conn.execute(
-            "SELECT file_id, sharpness, highlights, shadows, error FROM analysis "
-            f"WHERE file_id IN {_IDS}",
-            (json.dumps([f for f in by_file.values() if f is not None]),),
+    none = Measures(None, None, None, None)
+    out: dict[int, Measures] = {}
+    for pid in photo_ids:
+        r = analysis.get(measured.get(pid) or 0)
+        out[pid] = (
+            none
+            if r is None
+            else Measures(r["sharpness"], r["highlights"], r["shadows"], r["error"])
         )
-    }
-    return {
-        pid: found.get(by_file.get(pid) or 0, Measures(None, None, None, None)) for pid in photo_ids
-    }
+    return out
 
 
 def _pick(stored: int, members: list[tuple[int, float]]) -> int:
@@ -556,8 +577,9 @@ def piles_page(
         ids, next_id = _cut([int(r[0]) for r in rows], limit)
         members = _members(conn, ids)
         photo_ids = [pid for pile in members.values() for pid, _ in pile]
-        cards = _cards(conn, photo_ids)
-        measured = _measures(conn, photo_ids)
+        files, by_file, analysis = _read_analysis(conn, photo_ids)
+        cards = _cards_from(conn, photo_ids, files, by_file, analysis)
+        measured = _measures(photo_ids, by_file, analysis)
         piles = []
         for r in rows[:limit]:
             mine = members[int(r[0])]

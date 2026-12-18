@@ -907,3 +907,18 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
     }
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
     assert max(times.values()) < 0.5
+
+
+def test_a_page_of_piles_reads_files_and_analysis_once(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c = (rows.photo(library) for _ in range(3))
+    rows.pile(library, {a: 0.5, b: 0.9, c: 0.2}, pick=b)
+    seen: list[str] = []
+    rows.conn.set_trace_callback(seen.append)
+    try:
+        page = browse.piles_page(rows.conn, library, limit=9)
+    finally:
+        rows.conn.set_trace_callback(None)
+    assert len(page.piles) == 1
+    assert sum("FROM analysis" in q for q in seen) == 1
+    assert sum("JOIN files f ON f.photo_id" in q for q in seen) == 1

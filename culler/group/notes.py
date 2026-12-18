@@ -60,7 +60,7 @@ def _pick(m: Measures, r: float, sharpest: bool, n: str, any_measured: bool) -> 
 _CLOSED: Final = Note("Culler couldn't open it", "is a file Culler couldn't open.")
 
 
-def _other(m: Measures, r: float, sharpest: bool, n: str) -> Note:
+def _other(m: Measures, r: float, beats_pick: bool, n: str) -> Note:
     """The first row that applies, for a shot that isn't our pick."""
     if not _measured(m):
         return _CLOSED
@@ -72,7 +72,7 @@ def _other(m: Measures, r: float, sharpest: bool, n: str) -> Note:
         return Note("Bright parts lost", "has bright parts that came out pure white.")
     if m.shadows is not None and m.shadows >= LOST:
         return Note("Dark parts lost", "has dark parts that came out pure black.")
-    if sharpest:
+    if beats_pick:
         return Note("Sharpest", f"is the sharpest of the {n}, but our pick is better overall.")
     if r < AS_SHARP:
         return Note("A hair softer", "is a hair softer than the sharpest.")
@@ -85,13 +85,21 @@ def pile_notes(measures: Mapping[int, Measures], pick_photo_id: int) -> dict[int
     sharps = [m.sharpness for m in measures.values() if m.sharpness is not None and _measured(m)]
     top = max(sharps) if sharps else None
     n = count_word(len(measures))
+    pick = measures.get(pick_photo_id)
+    pick_sharp = pick.sharpness if pick is not None and _measured(pick) else None
     out: dict[int, Note] = {}
     for photo_id, m in measures.items():
-        usable = top is not None and top > 0 and m.sharpness is not None
-        r = m.sharpness / top if usable and top and m.sharpness is not None else 1.0
-        sharpest = bool(usable and m.sharpness == top)
+        r = 1.0
+        sharpest = False
+        if top is not None and top > 0 and m.sharpness is not None:
+            r = m.sharpness / top
+            sharpest = m.sharpness == top
         if photo_id == pick_photo_id:
             out[photo_id] = _pick(m, r, sharpest, n, top is not None)
         else:
-            out[photo_id] = _other(m, r, sharpest, n)
+            # A tie with the pick at the top is "Just as sharp"; "Sharpest" is strictly sharper.
+            beats_pick = sharpest and (
+                pick_sharp is None or m.sharpness is None or pick_sharp < m.sharpness
+            )
+            out[photo_id] = _other(m, r, beats_pick, n)
     return out
