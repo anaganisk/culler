@@ -1509,3 +1509,25 @@ a.btn {
   border-color: var(--keep);
   color: var(--keep-text);
 }
+
+/* Put them back: under a batch's title (Send to Trash goes beside it), and under the pager
+   for the photo chosen (sketch M). */
+.batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+  padding-left: var(--gap-10);
+}
+
+.chosen-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-8);
+}
+
+.chosen-name {
+  color: var(--ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}

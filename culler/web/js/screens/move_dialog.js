@@ -8,6 +8,7 @@ import { announce } from "../live.js";
 import { groupReasons, reasonsList, typedCount } from "../removal.js";
 import { count, number, size } from "../text.js";
 import { closeDialog, openDialog, toast } from "../ui.js";
+import { openWhatDidntHappen } from "./what_didnt_happen.js";
 
 const NOTHING_TO_MOVE = "There's nothing to move."; // as the server says it
 const COULDNT_MOVE = "Culler couldn't move them."; // a failure that came without words
@@ -135,16 +136,4 @@ function afterMove({ moved, skipped }) {
     ? `Moved ${count(moved.length, "photo")}`
     : "Culler didn't move any photos";
   openWhatDidntHappen({ title, line: stayed, items: skipped });
-}
-
-/**
- * Sketch P: after a job, the photos it left as they were ({name, reason}), grouped by why.
- * Close only.
- */
-export function openWhatDidntHappen({ title, line, items }) {
-  openDialog({
-    title,
-    body: el("div", { class: "stack" }, el("p", {}, line), reasonsList(groupReasons(items))),
-    actions: [{ label: "Close" }],
-  });
 }

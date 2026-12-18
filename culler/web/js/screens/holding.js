@@ -1,20 +1,26 @@
-// The Holding area (H1 to H5, H12, H13, sketches M, Q and R): one library at a time, its
-// batches newest first, a page of 120 photos of the batch shown, the photos set aside and not
-// moved yet, and the notices. Moving them goes through the plan and the Move dialog (SAFETY
-// steps 1 and 2). The screen holds one page at a time, as Every photo does (C9).
+// The Holding area (H1 to H5, H10, H12, H13, sketches M, P, Q and R): one library at a time,
+// its batches newest first, a page of 120 photos of the batch shown, the photos set aside and
+// not moved yet, and the notices. Moving them goes through the plan and the Move dialog (SAFETY
+// steps 1 and 2); Put them back, of a batch or of one photo, needs no dialog (question 5). The
+// screen holds one page at a time, as Every photo does (C9).
 
 import { ApiError, get, LIMIT, post } from "../api.js";
 import { el } from "../dom.js";
+import { runJob } from "../job.js";
 import { announce } from "../live.js";
 import { count } from "../text.js";
 import { oneAtATime, toast } from "../ui.js";
 import { pageWords, paintTile, photoTile } from "./grid_cards.js";
 import * as cards from "./holding_cards.js";
 import { openMoveDialog } from "./move_dialog.js";
+import { stem } from "./pile_cards.js";
 import { problem } from "./problem.js";
+import { openWhatDidntHappen } from "./what_didnt_happen.js";
 
 const PAGE = 120; // photos a page
 const IN_HOLDING = ["in the Holding area"]; // what a tile's name says after the name (C11)
+const COULDNT_PUT_BACK = "Culler couldn't put them back."; // a failure that came without words
+const NONE_BACK = "Culler didn't put any photos back";
 
 const isRunning = (job) => ["running", "stopping"].includes(job?.state);
 
@@ -56,6 +62,7 @@ export function openHolding({
   const said = new Set(); // the notices said aloud, so each is said once
   let noticeTurn = 0;
   let checking = false; // a plan is being made
+  let removing = false; // a Put them back is sent, or runs: one at a time
   let closed = false;
 
   render([el("h1", { class: "visually-hidden" }, "Holding area")]);
@@ -268,14 +275,14 @@ export function openHolding({
 
   function choose(id) {
     chosen = id;
-    paintTiles();
+    draw(); // the tiles, and the chosen line under the pager
   }
 
   // --- Moving set-aside photos (H5) --------------------------------------------------------
 
   const move = oneAtATime(async () => {
     const of = libraryShown();
-    if (!of || of.set_aside === 0 || busy() || checking) return;
+    if (!of || of.set_aside === 0 || busy() || checking || removing) return;
     checking = true;
     draw();
     let plan;
@@ -302,6 +309,61 @@ export function openHolding({
     loadNotices();
   }
 
+  // --- Put them back (H10) -----------------------------------------------------------------
+
+  /**
+   * Puts back the photos of `batch` (`photoIds`), or all it holds (null): one request, then the
+   * job's end (H7) without a dialog. Then the toast (H8), sketch P for those still there (H9),
+   * and what is shown loads again. Marks don't change (DECISIONS).
+   */
+  async function putBack(batch, photoIds) {
+    if (closed || busy() || removing) return;
+    const one = photoIds?.length === 1 ? page?.photos.find(({ id }) => id === photoIds[0]) : null;
+    removing = true;
+    draw();
+    let job = null;
+    try {
+      job = await runJob(`/api/batches/${batch.id}/put-back`, { photo_ids: photoIds });
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      toast(error.message); // refused, or no answer: the reload below tells the rest
+    } finally {
+      removing = false;
+    }
+    if (closed) return;
+    if (job?.state === "done") putBackSaid(job.result, one?.name ?? null);
+    else if (job?.state === "failed") toast(job.error ?? COULDNT_PUT_BACK);
+    // "lost": another job ended it unseen; what loads again tells what happened.
+    changed();
+    loadBatches();
+    loadNotices();
+  }
+
+  /** H8 and H9: "Put back 312 photos" ("Put back DSCF2042" for one by name), then sketch P. */
+  function putBackSaid({ restored, not_restored: stayed }, name) {
+    const done =
+      name && restored.length === 1
+        ? `Put back ${stem(name)}`
+        : `Put back ${count(restored.length, "photo")}`;
+    if (restored.length > 0) toast(done);
+    if (stayed.length === 0) return;
+    const line =
+      stayed.length === 1
+        ? "1 photo is still in the Holding area:"
+        : `${count(stayed.length, "photo")} are still in the Holding area:`;
+    openWhatDidntHappen({ title: restored.length ? done : NONE_BACK, line, items: stayed });
+  }
+
+  const putBackOf = (batch) => oneAtATime(() => putBack(batch, null));
+
+  const putOne = oneAtATime(() => {
+    const row = batches?.find((batch) => batch.id === pageOf);
+    if (!row || chosenPhoto() === null) return undefined;
+    return putBack(row, [chosen]);
+  });
+
+  const chosenPhoto = () => page?.photos.find(({ id }) => id === chosen) ?? null;
+
   // --- Drawing -----------------------------------------------------------------------------
 
   function draw() {
@@ -319,6 +381,7 @@ export function openHolding({
     const now = new Date();
     const row = batches?.find((batch) => batch.id === pageOf) ?? null;
     const showing = noticesFor === library && notices.length > 0;
+    const off = busy() || removing;
     if (tileList) paintTiles();
     const shownCards = [
       cards.gridCard({
@@ -329,6 +392,9 @@ export function openHolding({
         onPrevious: cursors.length > 1 && previousPage,
         onNext: page?.next != null && nextPage,
         now,
+        chosen: row ? chosenPhoto() : null,
+        putOne,
+        off,
       }),
       cards.setAsideCard({
         libraries: all,
@@ -338,7 +404,8 @@ export function openHolding({
         checking,
         move,
       }),
-      batches?.length > 0 && cards.batchCard({ batches, shown, onChoose: chooseBatch, now }),
+      batches?.length > 0 &&
+        cards.batchCard({ batches, shown, onChoose: chooseBatch, now, putBack: putBackOf, off }),
       cards.explainerCard({ beside: showing }),
       showing && cards.noticesCard(notices),
     ];

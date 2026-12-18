@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -85,10 +86,19 @@ def _job_ended(page: Page, started: Json) -> Json:
     return found[0]
 
 
-def test_moving_in_a_real_library(culler: tuple[App, str]) -> None:
-    """Two photos set aside, moved from the screen: their files are in the batch's folder of
-    the Holding area with their paths, as they were; every other file is unchanged."""
-    app, _ = culler
+@dataclass
+class Moved:
+    """Two photos moved to the Holding area from the screen, and the library before."""
+
+    folder: Path  # the library
+    photos: list[Json]  # the two, as /photos had them
+    files: set[str]  # their files' paths in the library
+    before: dict[str, tuple[int, int, str]]  # every file of the library, before the move
+    batch: Path  # the batch's folder in the Holding area
+
+
+def _move_two(app: App) -> Moved:
+    """Sets two photos aside and moves them from the screen."""
     page = app.page
     folder = (app.home / NAME).resolve()
     assert_in_temp(folder)
@@ -114,17 +124,84 @@ def test_moving_in_a_real_library(culler: tuple[App, str]) -> None:
     expect(page.locator("main .batch-line")).to_have_text([re.compile(r"^2 photos · ")])
     expect(page.locator("main .photo-tile")).to_have_count(2)
     expect(card).to_contain_text("Nothing is set aside yet.")
-
     holding = folder / HOLDING_DIR
     [batch] = [path for path in holding.iterdir() if path.is_dir() and path not in earlier]
     assert_in_temp(batch)
-    after = _snapshot(folder, leave_out=batch)  # the Holding area as it was too
-    assert after == {rel: was for rel, was in before.items() if rel not in moved}
-    held = _snapshot(batch)
-    assert set(held) == moved
-    for rel in moved:
-        assert held[rel] == before[rel]  # size, time and what is in it
-        assert not (folder / rel).exists()
+    return Moved(folder, two, moved, before, batch)
+
+
+def test_moving_in_a_real_library(culler: tuple[App, str]) -> None:
+    """Two photos set aside, moved from the screen: their files are in the batch's folder of
+    the Holding area with their paths, as they were; every other file is unchanged."""
+    app, _ = culler
+    moved = _move_two(app)
+    after = _snapshot(moved.folder, leave_out=moved.batch)  # the Holding area as it was too
+    assert after == {rel: was for rel, was in moved.before.items() if rel not in moved.files}
+    held = _snapshot(moved.batch)
+    assert set(held) == moved.files
+    for rel in moved.files:
+        assert held[rel] == moved.before[rel]  # size, time and what is in it
+        assert not (moved.folder / rel).exists()
+
+
+def _marks(app: App, photos: list[Json]) -> list[str]:
+    return [app.get(f"/api/photos/{p['id']}")["mark"] for p in photos]
+
+
+def test_a_round_trip_leaves_the_library_as_it_was(culler: tuple[App, str]) -> None:
+    """Moved, then put back from the screen: every file of the library is where it was, as it
+    was (size, time, what is in it), the batch's folder holds no file, and the photos are still
+    set aside (DECISIONS: Put them back never changes marks). The Holding area is empty again."""
+    app, _ = culler
+    page = app.page
+    moved = _move_two(app)
+    page.locator("main .batch-row").get_by_role("button", name="Put them back").click()
+    expect(page.locator(".toast")).to_have_text("Put back 2 photos")
+    expect(page.locator("main .holding-grid h1")).to_have_text("The Holding area is empty")
+    expect(page.locator("main .batch-row")).to_have_count(0)
+    card = page.locator("main .card").filter(has_text="Set aside, not moved")
+    expect(card).to_contain_text("2 photos · ")
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert_in_temp(moved.folder)
+    assert _snapshot(moved.folder) == moved.before
+    assert _snapshot(moved.batch) == {}
+    assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
+
+
+def test_a_name_taken_meanwhile(culler: tuple[App, str]) -> None:
+    """A new file at a held photo's old place: Put them back leaves that photo in the Holding
+    area and sketch P gives the server's reason; the other goes back; the new file is as it
+    was."""
+    app, _ = culler
+    page = app.page
+    moved = _move_two(app)
+    taken_photo, other = moved.photos
+    rel = app.get(f"/api/photos/{taken_photo['id']}")["files"][0]["rel_path"]
+    taken = moved.folder / rel
+    assert_in_temp(taken)
+    taken.parent.mkdir(parents=True, exist_ok=True)
+    taken.write_bytes(b"new")
+    was = taken.stat()
+    page.locator("main .batch-row").get_by_role("button", name="Put them back").click()
+    expect(page.locator(".toast")).to_have_text("Put back 1 photo")
+    after = page.locator("dialog[open]")
+    expect(after.locator("h2")).to_have_text("Put back 1 photo")
+    expect(after).to_contain_text("1 photo is still in the Holding area:")
+    name = rel.rsplit("/", 1)[-1]
+    expect(after.locator(".reason-why")).to_have_text(
+        [f"Something named {name} is already where it was. (1)"]
+    )
+    expect(after.locator(".reason-names")).to_have_text([taken_photo["name"]])
+    after.get_by_role("button", name="Close").click()
+    assert taken.read_bytes() == b"new"
+    assert taken.stat().st_mtime_ns == was.st_mtime_ns
+    expect(page.locator("main .photo-tile")).to_have_count(1)
+    for f in app.get(f"/api/photos/{other['id']}")["files"]:
+        assert _snapshot(moved.folder)[f["rel_path"]] == moved.before[f["rel_path"]]
+    assert set(_snapshot(moved.batch)) == {
+        f["rel_path"] for f in app.get(f"/api/photos/{taken_photo['id']}")["files"]
+    }
+    assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
 
 
 def _two_pages(get: Callable[[str], Any], batch_id: int, limit: int) -> list[Any]:

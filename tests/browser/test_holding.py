@@ -15,6 +15,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Request, Route, expect
 
 from culler.paths import LibraryUnreachable
+from culler.server import jobs
 from tests.browser.helpers import a_library, only_failed_requests, round_trip, until
 from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan, held_photo
 from tests.browser.shots import shoot
@@ -475,6 +476,221 @@ def test_a_plan_refused(page: Page, problems: list[str]) -> None:
     expect(page.locator("dialog[open]")).to_have_count(0)
     expect(_move(page)).to_have_text(MOVE)
     only_failed_requests(problems)  # the 409
+
+
+# --- Put them back (H10) ------------------------------------------------------------------
+
+TAKEN: Final = "A file with the same name is there now."
+
+
+def _put_back(page: Page, n: int = 0) -> Locator:
+    return _rows(page).nth(n).get_by_role("button", name="Put them back")
+
+
+def _chosen_line(page: Page) -> Locator:
+    return page.locator("main .holding-grid .chosen-line")
+
+
+def _put_this_back(page: Page) -> Locator:
+    return _chosen_line(page).get_by_role("button", name="Put this one back")
+
+
+def _what_didnt_happen(page: Page) -> Locator:
+    return page.locator("dialog[open]")
+
+
+def _reasons(dialog: Locator) -> list[tuple[str, str]]:
+    return [
+        (r.locator(".reason-why").inner_text(), r.locator(".reason-names").inner_text())
+        for r in dialog.locator(".reason").all()
+    ]
+
+
+def test_put_them_back(page: Page) -> None:
+    """H10: one request for the whole batch, while it runs the button is off; then the toast,
+    and the batches and the grid load again (the batch is gone, the next one is shown)."""
+    world = _open(page)
+    world.hold_jobs = True
+    asked = _asked(page)
+    button = _put_back(page)
+    expect(button).to_have_class(re.compile(r"\bbtn\b"))
+    expect(button).to_have_attribute("aria-describedby", "batch-12")
+    button.dblclick()
+    until(page, lambda: world.job is not None)
+    round_trip(page)
+    assert world.posted("put-back") == [{"photo_ids": None}]
+    assert [path for path, _ in world.sent] == ["/api/batches/12/put-back"]
+    expect(_put_back(page)).to_have_attribute("aria-disabled", "true")
+    expect(_put_back(page, 1)).to_have_attribute("aria-disabled", "true")
+    world.finish()
+    expect(_toast(page)).to_have_text("Put back 312 photos")
+    expect(_rows(page)).to_have_count(2)
+    expect(_grid_title(page)).to_have_text(f"Batch of {TITLES[1]}")
+    expect(_row_button(page, 0)).to_have_attribute("aria-pressed", "true")
+    assert f"/api/libraries/{WEDDING}/holding" in asked()
+    assert f"/api/libraries/{WEDDING}/notices" in asked()
+    assert _pages(asked())[-1] == {"batch": "11", "limit": "120"}
+    expect(_pill(page)).to_have_text("Holding area 13 photos")
+    expect(_put_back(page)).not_to_have_attribute("aria-disabled", "true")
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert world.posted("put-back") == [{"photo_ids": None}]
+
+
+def test_put_this_one_back(page: Page) -> None:
+    """H3 and H10: a chosen tile shows its name and Put this one back under the pager; that
+    puts back that photo alone, and the toast names it."""
+    world = _open(page, _wedding([a_batch(12, NEWEST, _held(312, 2001, size=1_000_000))]))
+    expect(_chosen_line(page)).to_have_count(0)  # nothing chosen, nothing shown
+    page.locator("#tile-2042").click()
+    expect(_chosen_line(page)).to_have_text("DSCF2042Put this one back")
+    expect(_chosen_line(page).locator(".chosen-name")).to_have_text("DSCF2042")
+    pager = page.locator("main .holding-grid .pager").bounding_box()
+    line = _chosen_line(page).bounding_box()
+    assert pager is not None and line is not None and line["y"] >= pager["y"] + pager["height"]
+    page.locator("#tile-2043").click()
+    expect(_chosen_line(page).locator(".chosen-name")).to_have_text("DSCF2043")
+    page.locator("#tile-2042").click()
+    _put_this_back(page).click()
+    expect(_toast(page)).to_have_text("Put back DSCF2042")
+    assert world.posted("put-back") == [{"photo_ids": [2042]}]
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 311")
+    expect(page.locator("#tile-2042")).to_have_count(0)
+    expect(_chosen_line(page)).to_have_count(0)
+    # On another page, the chosen line goes with the page.
+    page.locator("#tile-2001").click()
+    expect(_chosen_line(page)).to_have_count(1)
+    page.get_by_role("button", name="Next page").click()
+    expect(_count_line(page)).to_have_text("Photos 121\N{EN DASH}240 of 311")
+    expect(_chosen_line(page)).to_have_count(0)
+
+
+def test_photos_that_couldnt_go_back(page: Page) -> None:
+    """H8 and H9: sketch P lists the photos still in the Holding area, grouped by why, with the
+    toast for those put back; with none put back, no toast."""
+    world = _open(page)
+    world.stay = {3: TAKEN, 5: HTML, 7: TAKEN}
+    _put_back(page).click()
+    after = _what_didnt_happen(page)
+    expect(after.locator("h2")).to_have_text("Put back 309 photos")
+    expect(after.locator(".dialog-body > .stack > p").first).to_have_text(
+        "3 photos are still in the Holding area:"
+    )
+    assert _reasons(after) == [
+        (f"{TAKEN} (2)", "DSCF0003.JPG, DSCF0007.JPG"),
+        (f"{HTML} (1)", "DSCF0005.JPG"),
+    ]
+    assert after.locator("img, b").count() == 0
+    assert [b.inner_text() for b in after.locator(".dialog-actions button").all()] == ["Close"]
+    expect(_toast(page)).to_have_text("Put back 309 photos")
+    shoot(page, "put-back-stayed")
+    after.get_by_role("button", name="Close").click()
+    expect(page.locator("dialog")).to_have_count(0)
+    expect(_rows(page).nth(0).locator(".batch-line")).to_have_text(
+        re.compile("^3 photos \N{MIDDLE DOT} ")
+    )
+
+    # One photo that can't go back: no toast, only sketch P.
+    page.locator("#tile-3").click()
+    _put_this_back(page).click()
+    after = _what_didnt_happen(page)
+    expect(after.locator("h2")).to_have_text("Culler didn't put any photos back")
+    expect(after.locator(".dialog-body > .stack > p").first).to_have_text(
+        "1 photo is still in the Holding area:"
+    )
+    assert _reasons(after) == [(f"{TAKEN} (1)", "DSCF0003.JPG")]
+    page.wait_for_timeout(300)
+    expect(_toast(page)).to_have_count(0)
+    assert world.posted("put-back")[-1] == {"photo_ids": [3]}
+
+
+def test_put_back_while_busy(page: Page, problems: list[str]) -> None:
+    """H12: while any job runs, Put them back and Put this one back are off and say why. A
+    busy refusal shows the server's words."""
+    world = _open(page)
+    page.locator("#tile-2").click()
+    world.job = a_job(5, "update", WEDDING)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the job, asked
+    expect(_set_aside(page)).to_contain_text(BUSY)
+    for button in (_put_back(page), _put_back(page, 1), _put_this_back(page)):
+        expect(button).to_have_attribute("aria-disabled", "true")
+        expect(button).to_have_class(re.compile(r"\boff\b"))
+        button.click(force=True)
+    round_trip(page)
+    assert world.posted("put-back") == []
+    world.job = {**world.job, "state": "done"}
+    expect(_put_back(page)).not_to_have_attribute("aria-disabled", "true")
+    expect(_set_aside(page)).not_to_contain_text(BUSY)
+
+    # A job that started in another tab, not seen yet: the server says it is busy.
+    world.job = a_job(6, "update", WEDDING)
+    _put_back(page).click()
+    expect(_toast(page)).to_have_text(jobs.BUSY)
+    expect(_put_back(page)).to_have_attribute("aria-disabled", "true")  # the job, asked again
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    only_failed_requests(problems)  # the 409
+
+
+def test_a_put_back_that_failed(page: Page) -> None:
+    """H7 without a dialog: a job that failed is a toast with its words, and the screen loads
+    again what it shows."""
+    world = _open(page)
+    world.ending = {"state": "failed", "error": HTML}
+    asked = _asked(page)
+    _put_back(page).click()
+    expect(_toast(page)).to_have_text(HTML)
+    until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    world.ending = {"state": "failed", "error": None}
+    _put_back(page).press("Enter")  # a second click here would be a double click's
+    expect(_toast(page)).to_have_text("Culler couldn't put them back.")
+
+
+def test_a_put_back_another_job_replaced(page: Page) -> None:
+    """The put back ended unseen and another job runs now: no toast, the screen loads again."""
+    world = _open(page)
+    world.hold_jobs = True
+    asked = _asked(page)
+    _put_back(page).click()
+    until(page, lambda: world.job is not None)
+    assert world.job is not None
+    world.job = a_job(world.job["id"] + 1, "update", WEDDING)
+    until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
+    page.wait_for_timeout(300)
+    expect(_toast(page)).to_have_count(0)
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def test_a_put_back_without_an_answer(page: Page, problems: list[str]) -> None:
+    world = _open(page)
+    page.route(re.compile(r"/api/batches/\d+/put-back$"), lambda route: route.abort())
+    asked = _asked(page)
+    _put_back(page).click()
+    expect(_toast(page)).to_have_text("Culler didn't answer. Try again.")
+    until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
+    expect(_put_back(page)).not_to_have_attribute("aria-disabled", "true")
+    assert len(world.batches[WEDDING][2]["photos"]) == 312
+    only_failed_requests(problems)
+
+
+def test_a_library_change_drops_the_chosen_photo(page: Page) -> None:
+    """The chosen photo of one library never shows beside another library's batches."""
+    first = (
+        a_library(1, "2023", set_aside=3, set_aside_bytes=78_000_000),
+        [a_batch(20, OLDER, _held(5, 7001, size=1_000_000))],
+    )
+    _open(page, first, _wedding())
+    page.locator("#tile-7001").click()
+    expect(_chosen_line(page)).to_have_count(1)
+    held: list[Route] = []
+    page.route(re.compile(r"/api/libraries/2/holding$"), held.append)
+    _set_aside(page).get_by_label("Library", exact=True).select_option(label="Wedding copy")
+    until(page, lambda: len(held) == 1)
+    round_trip(page)
+    expect(_chosen_line(page)).to_have_count(0)
+    expect(page.locator("#tile-7001")).to_have_count(0)
+    held[0].fallback()
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 312")
+    expect(_chosen_line(page)).to_have_count(0)
 
 
 # --- States ------------------------------------------------------------------------------

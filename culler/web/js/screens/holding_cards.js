@@ -5,7 +5,7 @@ import { el } from "../dom.js";
 import { batchTitle } from "../removal.js";
 import { count, size } from "../text.js";
 import { pager } from "./grid_cards.js";
-import { buttonName, REASSURE } from "./pile_cards.js";
+import { buttonName, REASSURE, stem } from "./pile_cards.js";
 
 export const BUSY = "Culler is busy with something else. Wait for it to finish.";
 const EMPTY = "The Holding area is empty";
@@ -26,8 +26,21 @@ const LOOK = "card span-7 rows-2 photo-grid holding-grid";
 /**
  * The batch shown: its title, the library, the tiles (a list kept by the screen) and the pager
  * (`place` and the moves, as grid_cards.pager has them). Without a batch, sketch Q's words.
+ * `chosen`, the photo of the tile chosen, if any: its name and Put this one back under the
+ * pager (H3), `putOne` its onclick, off while `off` (H12).
  */
-export function gridCard({ batch, libraryName, tileList, place, onPrevious, onNext, now }) {
+export function gridCard({
+  batch,
+  libraryName,
+  tileList,
+  place,
+  onPrevious,
+  onNext,
+  now,
+  chosen = null,
+  putOne,
+  off = false,
+}) {
   if (!batch) {
     return el(
       "section",
@@ -42,7 +55,38 @@ export function gridCard({ batch, libraryName, tileList, place, onPrevious, onNe
     el("h1", {}, `Batch of ${batchTitle(batch.created_at, now)}`),
     el("span", { class: "grid-library" }, libraryName),
   );
-  return el("section", { class: LOOK }, head, tileList, pager({ ...place, onPrevious, onNext }));
+  const line =
+    chosen &&
+    el(
+      "div",
+      { class: "chosen-line" },
+      el("span", { class: "chosen-name" }, stem(chosen.name)),
+      actionButton({ id: "put-this-back", label: "Put this one back", onclick: putOne, off }),
+    );
+  return el(
+    "section",
+    { class: LOOK },
+    head,
+    tileList,
+    pager({ ...place, onPrevious, onNext }),
+    line,
+  );
+}
+
+/** A small button of a removal: aria-disabled while `off`, never `disabled` (the focus). */
+function actionButton({ id, label, onclick, off, describedBy = null }) {
+  return el(
+    "button",
+    {
+      class: `btn btn-small${off ? " off" : ""}`,
+      id,
+      type: "button",
+      onclick,
+      ariaDisabled: off ? "true" : null,
+      "aria-describedby": describedBy,
+    },
+    label,
+  );
 }
 
 /**
@@ -99,9 +143,10 @@ function librarySelect(libraries, chosen, onLibrary) {
 
 /**
  * In the Holding area (sketch M): the batches, newest first, each a button that shows it in the
- * grid, with the 3 px bar on the one shown. `onChoose(id)` on a press.
+ * grid, with the 3 px bar on the one shown. `onChoose(id)` on a press. Under each, Put them
+ * back: `putBack(batch)` gives its onclick; off while `off` (H12).
  */
-export function batchCard({ batches, shown, onChoose, now }) {
+export function batchCard({ batches, shown, onChoose, now, putBack, off = false }) {
   const rows = batches.map((batch) => {
     const title = batchTitle(batch.created_at, now);
     const line = photosLine(batch.photo_count, batch.total_bytes);
@@ -120,6 +165,17 @@ export function batchCard({ batches, shown, onChoose, now }) {
         },
         el("span", { class: "batch-title-text" }, title),
         el("span", { class: "batch-line" }, line),
+      ),
+      el(
+        "div",
+        { class: "batch-actions" },
+        actionButton({
+          id: `put-back-${batch.id}`,
+          label: "Put them back",
+          onclick: putBack(batch),
+          off,
+          describedBy: `batch-${batch.id}`,
+        }),
       ),
     );
   });

@@ -146,9 +146,10 @@ class HoldWorld:
     body goes into `sent` as (path, body), before any check.
 
     A job that starts ends at once, unless `hold_jobs`: then it runs until `finish()`. A move
-    fails as the server's does for a plan in `expired` or a wrong count, or ends as `ending`
-    says; the photos in `skip` (id -> reason) stay where they are. Moving makes a batch; Put
-    them back and Empty take the photos out of it, but those in `stay` (id -> reason)."""
+    fails as the server's does for a plan in `expired` or a wrong count; a move or a Put them
+    back ends as `ending` says, if it is set; the photos in `skip` (id -> reason) stay where
+    they are. Moving makes a batch; Put them back and Empty take the photos out of it, but
+    those in `stay` (id -> reason)."""
 
     def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
         self.page = page
@@ -167,7 +168,7 @@ class HoldWorld:
         self.stay: dict[int, str] = {}
         self.job: Json | None = None
         self.hold_jobs = False
-        self.ending: Json | None = None  # what the next move ends with, if not its own end
+        self.ending: Json | None = None  # what the next move or put back ends with, if set
         self.sent: list[tuple[str, Any]] = []  # the body as sent, JSON or not
         self._ending: Json | None = None  # what the running job ends with
         self._ids = 0  # jobs
@@ -427,6 +428,10 @@ class HoldWorld:
             return
         if self._running():
             route.fulfill(status=409, json=BUSY)
+            return
+        if self.ending is not None:
+            ending, self.ending = self.ending, None
+            self._start(route, "put_back", library_id, ending)
             return
         held = {photo["id"]: photo for photo in batch["photos"]}
         wanted = list(held) if body["photo_ids"] is None else body["photo_ids"]
