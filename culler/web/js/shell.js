@@ -13,6 +13,7 @@ export const SCREENS = new Map([
   ["soft", "Soft"],
   ["keepers", "Keepers"],
   ["holding", "Holding area"],
+  ["photos", "Every photo"],
 ]);
 
 const pills = new Map(
@@ -56,10 +57,15 @@ export function setActive(name, countText) {
   for (const [other, pill] of pills) {
     pill.replaceChildren(SCREENS.get(other));
     pill.removeAttribute("aria-current");
+    pill.removeAttribute("aria-label");
   }
   const active = pills.get(name);
   active.setAttribute("aria-current", "page");
-  if (countText) active.append(" ", el("span", { class: "nav-count" }, countText));
+  if (countText) {
+    active.append(" ", el("span", { class: "nav-count" }, countText));
+    // Below 1280 px the count isn't shown; the name says it all the same.
+    active.ariaLabel = `${SCREENS.get(name)} ${countText}`;
+  }
   if (name === openScreen) return;
   document.title = `${SCREENS.get(name)} · Culler`;
   if (openScreen) announce(SCREENS.get(name));

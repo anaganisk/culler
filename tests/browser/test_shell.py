@@ -31,6 +31,7 @@ SCREENS: Final = {
     "soft": "Soft",
     "keepers": "Keepers",
     "holding": "Holding area",
+    "photos": "Every photo",
 }
 WIDTHS: Final = (1440, 1024, 800)
 
@@ -243,6 +244,68 @@ def test_shortcut_hints(page: Page) -> None:
     assert toggle is not None
     assert left["x"] + left["width"] < toggle["x"]
     assert toggle["x"] + toggle["width"] == pytest.approx(1440 - 22, abs=1)
+
+
+def test_every_photo_in_the_nav(page: Page) -> None:
+    """Sketch L: the last pill. Until its screen is built, it is coming soon."""
+    _open(page)
+    pills = page.get_by_role("navigation").get_by_role("link")
+    expect(pills.last).to_have_text("Every photo")
+    expect(pills.last).to_have_attribute("href", "#/photos")
+    pills.last.click()
+    expect(page.locator(".nav-pill[aria-current=page]")).to_have_text("Every photo")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Every photo")
+    expect(page.locator("main")).to_contain_text("Coming soon")
+    expect(page).to_have_title("Every photo · Culler")
+
+
+# The most a top bar holds: the longest count on any pill, and the longest shortcut line.
+LONGEST_BAR: Final = """async ([name, count]) => {
+  const { setActive, setHints } = await import("/app/js/shell.js");
+  setActive(name, count);
+  setHints(["P", "keep"], ["X", "set aside"], ["A", "keep our pick", "our pick"],
+           ["S", "sharp areas", "sharp"]);
+}"""
+
+ONE_ROW: Final = """() => {
+  const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+    .map((s) => document.querySelector(s));
+  const mids = parts.map((n) => { const b = n.getBoundingClientRect();
+                                  return b.top + b.height / 2; });
+  return Math.max(...mids) - Math.min(...mids) < 4;
+}"""
+
+
+@pytest.mark.parametrize("width", [1440, 1279, 1024])
+def test_the_top_bar_is_one_row_on_every_screen(page: Page, width: int) -> None:
+    """User's choice (18 Dec): the top bar is one row, now with Every photo in it too. Below
+    1280 px the active pill shows no count, and pills are closer (ruling, 18 Dec)."""
+    _open(page, width=width)
+    for name in SCREENS:
+        count = "52,310 photos" if name == "photos" else "52,310 left"
+        page.evaluate(LONGEST_BAR, [name, count])
+        expect(page.locator(".hints")).to_be_visible()
+        assert page.evaluate(ONE_ROW), name
+        fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+        assert page.evaluate(fits), name
+        assert page.evaluate(STICKS_OUT) == [], name
+
+
+@pytest.mark.parametrize(("width", "seen", "padding"), [
+    (1440, "Bursts 58 left", "6px 13px"),
+    (1280, "Bursts 58 left", "6px 13px"),
+    (1279, "Bursts", "6px 8px"),
+    (1024, "Bursts", "6px 8px"),
+])  # fmt: skip
+def test_the_count_on_the_pill_below_1280(page: Page, width: int, seen: str, padding: str) -> None:
+    """Below 1280 px the count is only hidden from sight: the pill's name stays the same."""
+    _open(page, width=width)
+    page.evaluate(LONGEST_BAR, ["bursts", "58 left"])
+    active = page.locator(".nav-pill[aria-current=page]")
+    assert active.inner_text().strip() == seen
+    expect(page.get_by_role("link", name="Bursts 58 left", exact=True)).to_have_count(1)
+    assert _css(page, ".nav-pill", "padding") == padding
+    assert _css(page, ".nav-pill[aria-current]", "padding") == padding
 
 
 # --- Theme -------------------------------------------------------------------------------
@@ -487,6 +550,7 @@ def test_tab_reaches_everything_with_a_ring(page: Page, scheme: Any) -> None:
         "Soft",
         "Keepers",
         "Holding area",
+        "Every photo",
         toggle,
         "Keep our pick",
         "Set this one aside",

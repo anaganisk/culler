@@ -166,6 +166,18 @@ p {
   }
 }
 
+/* Below 1280 px, with Every photo in the nav, the pills are closer and the active one shows no
+   count; its name keeps the count (aria-label, shell.js) for screen readers (ruling, 18 Dec). */
+@media (max-width: 1279.98px) {
+  .nav-pill {
+    padding: var(--gap-6) var(--gap-8);
+  }
+
+  .nav-count {
+    display: none;
+  }
+}
+
 /* Grid */
 
 .grid {
