@@ -7,6 +7,7 @@ import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
 import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
+import { fitFrame, hasSharpAreas, sharpAreas } from "../sharp.js";
 import { count, number } from "../text.js";
 import { toast, toastError } from "../ui.js";
 import * as cards from "./pile_cards.js";
@@ -15,6 +16,7 @@ import { problem } from "./problem.js";
 const AGAIN = 1000; // ms, before a preview that was refused as busy is asked for again (B6)
 const TRIES = 10; // times a preview is asked for, at most
 const PHOTO_GONE = "This photo isn't here any more.";
+const NO_SHARP_AREAS = "Culler has no sharp areas for this photo.";
 
 const thumbUrl = (id) => `/api/photos/${id}/thumb`;
 const previewUrl = (id) => `/api/photos/${id}/preview`;
@@ -51,11 +53,12 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let closed = false;
   let big = null; // {id, img}: the big picture, kept while the same photo is on show
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
+  let areas = null; // {id, node, stop}: the sharp areas on the big picture, while they are on
   const details = new Map(); // photo id -> GET /api/photos/{id}
   // photo id -> {state: "loading" | "shown" | "failed", tries, message, there}
   const previews = new Map();
   const timers = new Set();
-  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick }); // S: sharp areas
+  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick, s: toggleSharp });
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Bursts")]);
@@ -84,6 +87,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   function close() {
     closed = true;
     stopKeys();
+    areas?.stop();
+    areas = null;
     timers.forEach(clearTimeout);
     timers.clear();
   }
@@ -230,6 +235,35 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     review = true;
     history.length = 0;
     return load(null);
+  }
+
+  /** B9: on or off for every shot and pile while the screen is open. S does this. */
+  function toggleSharp() {
+    if (closed || state !== "pile" || noSharpAreas(shown)) return;
+    sharp = !sharp;
+    draw();
+  }
+
+  /** Known to have none. Until GET /api/photos/{id} has answered, that isn't known. */
+  function noSharpAreas(id) {
+    const photo = details.get(id);
+    return Boolean(photo) && !hasSharpAreas(photo.sharp_tiles);
+  }
+
+  /** The grid on the big picture, kept while the same photo is on show. Null while off. */
+  function sharpOverlay(id) {
+    const tiles = details.get(id)?.sharp_tiles;
+    if (!sharp || !hasSharpAreas(tiles)) {
+      areas?.stop();
+      areas = null;
+      return null;
+    }
+    if (areas?.id !== id) {
+      areas?.stop();
+      const node = sharpAreas(tiles);
+      areas = { id, node, stop: fitFrame(node, big.img) };
+    }
+    return areas.node;
   }
 
   function choose(id) {
@@ -477,11 +511,16 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   function pileCards() {
     const { pile: current, place: at, total } = pile;
     const photo = current.photos.find((one) => one.id === shown);
+    const none = noSharpAreas(shown);
+    const picture = bigPicture(photo);
     const photoCard = cards.photoCard({
       photo,
       pick: current.pick_photo_id,
-      picture: bigPicture(photo),
+      picture,
+      overlay: sharpOverlay(shown),
       message: previews.get(shown)?.message,
+      more: none && NO_SHARP_AREAS,
+      tools: [cards.sharpButton({ on: sharp && !none, off: none, onToggle: toggleSharp })],
     });
     const pill = photoCard.querySelector(".pill-mark");
     if (pill) inMotion(pill, "just-marked", marked?.id === shown ? marked.at : null, "--t-mark");

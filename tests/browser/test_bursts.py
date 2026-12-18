@@ -185,6 +185,8 @@ class PileWorld:
         self.held: list[Route] = []
         self.no_thumb: set[int] = set()
         self.files: dict[int, list[Json]] = {}
+        self.tiles: dict[int, list[float] | None] = {}  # sharp_tiles, else made up from the id
+        self.portrait: set[int] = set()  # photos whose pictures stand upright
         page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
@@ -266,8 +268,17 @@ class PileWorld:
             {"rel_path": f"{stem}.RAF", "role": "raw", "size": 40_000_000},
         ]
         route.fulfill(
-            json={**photo, "files": files, "noise": None, "sharp_tiles": None},
+            json={**photo, "files": files, "noise": None, "sharp_tiles": self._tiles(photo["id"])},
         )
+
+    def _tiles(self, photo_id: int) -> list[float] | None:
+        if photo_id in self.tiles:
+            return self.tiles[photo_id]
+        return [float((photo_id * 7 + n * 13) % 50) for n in range(24)]
+
+    def _size(self, photo_id: int, long: int) -> tuple[int, int]:
+        short = long * 2 // 3
+        return (short, long) if photo_id in self.portrait else (long, short)
 
     def _thumb(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
@@ -275,7 +286,7 @@ class PileWorld:
             nothing = {"error": {"code": "no_picture", "message": "There is no picture."}}
             route.fulfill(status=404, json=nothing)
         else:
-            route.fulfill(body=_picture(photo), content_type="image/jpeg")
+            route.fulfill(body=_picture(photo, *self._size(photo, 300)), content_type="image/jpeg")
 
     def _preview(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
@@ -290,7 +301,7 @@ class PileWorld:
         elif self.holding:
             self.held.append(route)
         else:
-            route.fulfill(body=_picture(photo, 600, 400), content_type="image/jpeg")
+            route.fulfill(body=_picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
 
     def _set(self, photo_id: int, mark: str) -> None:
         """Marks a photo, and counts it in its library as GET /api/libraries does."""
@@ -399,7 +410,7 @@ class PileWorld:
         while self.held:
             route = self.held.pop(0)
             photo = int(route.request.url.split("/")[-2])
-            route.fulfill(body=_picture(photo, 600, 400), content_type="image/jpeg")
+            route.fulfill(body=_picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
 
 
 def _world(page: Page) -> PileWorld:
@@ -1526,3 +1537,233 @@ def test_a_new_scan_while_our_pick_is_kept(page: Page) -> None:
     _press(page, "Back")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 155 of 212")
     expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
+
+
+# --- Show sharp areas --------------------------------------------------------------------
+
+SHARP: Final = "Show sharp areas"
+NO_AREAS: Final = "Culler has no sharp areas for this photo."
+# The sharpest tile is the 10th (50); then the 4th (43, 86% of it); the 6th and the 21st tie
+# at 40, and the earlier one is boxed.
+TILES: Final = [
+    43.0 if n == 3 else 50.0 if n == 9 else 40.0 if n in (5, 20) else 10.0 + n / 10
+    for n in range(24)
+]
+# Where the picture is drawn in its img: as big as it fits, in the middle (object-fit: contain).
+DRAWN: Final = """(img) => {
+  const box = img.getBoundingClientRect();
+  const scale = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+  const width = img.naturalWidth * scale;
+  const height = img.naturalHeight * scale;
+  const left = box.left + (box.width - width) / 2;
+  const top = box.top + (box.height - height) / 2;
+  return [left, top, left + width, top + height];
+}"""
+EDGES: Final = """(node) => {
+  const { left, top, right, bottom } = node.getBoundingClientRect();
+  return [left, top, right, bottom];
+}"""
+
+
+def _sharp(page: Page) -> Locator:
+    return page.get_by_role("button", name=SHARP, exact=True)
+
+
+def _overlay(page: Page) -> Locator:
+    return page.locator("main .pile-photo .photo-frame .sharp-areas")
+
+
+def _cells(page: Page) -> Locator:
+    return _overlay(page).locator(".sharp-cell")
+
+
+def _boxed(page: Page) -> list[int]:
+    """Which tiles have a box, counted from 0, row by row."""
+    return list(
+        _overlay(page).evaluate(
+            "(grid) => [...grid.children].flatMap((cell, n) => "
+            "cell.classList.contains('sharpest') ? [n] : [])"
+        )
+    )
+
+
+def _numbers_seen(page: Page) -> list[str]:
+    return list(
+        _overlay(page).evaluate(
+            "(grid) => [...grid.querySelectorAll('.sharp-score')]"
+            ".filter((n) => getComputedStyle(n).visibility === 'visible').map((n) => n.textContent)"
+        )
+    )
+
+
+def test_sharp_areas(page: Page) -> None:
+    """B9: the button and S switch the overlay; the three sharpest tiles have a 3 px blue box;
+    a number only on the tile under the pointer."""
+    world = _world(page)
+    world.tiles[PICK] = TILES
+    world.open()
+    button = _sharp(page)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(button).not_to_have_attribute("aria-disabled", "true")
+    expect(_overlay(page)).to_have_count(0)
+    button.click()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(button).to_have_text(SHARP)  # the same words, on or off
+    expect(button).to_be_focused()
+    expect(_cells(page)).to_have_count(24)
+    expect(_overlay(page)).to_have_attribute("aria-hidden", "true")
+    assert _boxed(page) == [3, 5, 9]  # the tie at 40 goes to the earlier tile
+    keep = _token(page, "keep")
+    for n in (3, 5, 9):
+        cell = _cells(page).nth(n)
+        for side in ("top", "right", "bottom", "left"):
+            expect(cell).to_have_css(f"border-{side}-width", "3px")
+            expect(cell).to_have_css(f"border-{side}-color", keep)
+            expect(cell).to_have_css(f"border-{side}-style", "solid")
+    expect(_cells(page).nth(0)).to_have_css("border-top-width", "0px")
+    # No numbers, until the pointer is on a tile.
+    page.mouse.move(0, 0)
+    assert _numbers_seen(page) == []
+    _cells(page).nth(3).hover()
+    score = _cells(page).nth(3).locator(".sharp-score")
+    expect(score).to_be_visible()
+    expect(score).to_have_text("86%")
+    assert _numbers_seen(page) == ["86%"]
+    expect(score).to_have_css(
+        "font-size",
+        page.evaluate("getComputedStyle(document.body).getPropertyValue('--fs-caption').trim()"),
+    )
+    expect(score).to_have_css("color", _token(page, "ink"))
+    expect(score).to_have_css("background-color", _token(page, "card"))
+    _cells(page).nth(9).hover()
+    assert _numbers_seen(page) == ["100%"]
+    _cells(page).nth(0).hover()
+    assert _numbers_seen(page) == ["20%"]
+    assert _overlay(page).evaluate("(grid) => grid.querySelector('[title]')") is None
+
+    # S does what the button does.
+    page.mouse.move(0, 0)
+    page.keyboard.press("s")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(_overlay(page)).to_have_count(0)
+    page.keyboard.press("S")
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    for key in ("Meta+s", "Control+s", "Alt+s"):
+        page.keyboard.press(key)
+    _round_trip(page)
+    expect(button).to_have_attribute("aria-pressed", "true")
+    for _ in range(4):
+        page.keyboard.down("s")  # held: one press
+    page.keyboard.up("s")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    page.wait_for_timeout(600)  # not a second click of the first one
+    button.dblclick()  # one press too
+    page.wait_for_timeout(100)
+    expect(button).to_have_attribute("aria-pressed", "true")
+
+
+def _fits(page: Page) -> None:
+    """The overlay is where the picture is drawn, not on the mat around it, to a pixel."""
+    _shown(page, _big(page))
+
+    def fitted() -> bool:
+        # Both asked at once: while the pile slides in, the picture moves.
+        got, want = page.evaluate(
+            f"([grid, img]) => [({EDGES})(grid), ({DRAWN})(img)]",
+            [_overlay(page).element_handle(), _big(page).element_handle()],
+        )
+        cells = _cells(page)
+        first, last = cells.first.evaluate(EDGES), cells.last.evaluate(EDGES)
+        return all(
+            _near(a, b) for a, b in zip([*got, *first[:2], *last[2:]], want * 2, strict=True)
+        )
+
+    _until(page, fitted)
+
+
+@pytest.mark.parametrize("upright", [False, True], ids=["landscape", "portrait"])
+def test_the_boxes_sit_on_the_picture(page: Page, upright: bool) -> None:
+    """Review Focus 4: at 1440 and 1024, and after the window is made 1100 wide while on."""
+    world = _world(page)
+    if upright:
+        world.portrait = {PICK}
+    world.open()
+    _sharp(page).click()
+    expect(_cells(page)).to_have_count(24)
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/preview")
+    for width, height in ((1440, 900), (1024, 768), (1100, 800)):
+        page.set_viewport_size({"width": width, "height": height})
+        _fits(page)
+        frame = page.locator("main .pile-photo .photo-frame").evaluate(EDGES)
+        got = _overlay(page).evaluate(EDGES)
+        if upright:  # the mat is left and right of it, and the boxes aren't there
+            assert got[0] > frame[0] + 20 and got[2] < frame[2] - 20
+        assert frame[0] - 1 <= got[0] and got[2] <= frame[2] + 1
+        assert frame[1] - 1 <= got[1] and got[3] <= frame[3] + 1
+    # A new shot, and the thumbnail before the preview: still on the picture.
+    world.holding = True
+    _shot(page, "2041").click()
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2041/thumb")
+    _fits(page)
+    world.release()
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2041/preview")
+    _fits(page)
+
+
+def test_it_stays_on_across_shots_and_piles(page: Page) -> None:
+    """B9: as set while the screen is open; off again when it is opened again."""
+    world = _world(page)
+    world.open()
+    page.keyboard.press("s")
+    expect(_cells(page)).to_have_count(24)
+    _shot(page, "2041").click()
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    _fits(page)
+    _press(page, "Next pile")
+    expect(_title(page)).to_have_text("Burst of 4 at 7:45am")
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    page.keyboard.press("a")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 157 of 212")
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)
+    _fits(page)
+    page.get_by_role("link", name="Home").click()
+    expect(page.locator("main h1")).to_have_text("Home")
+    page.get_by_role("link", name=re.compile("Bursts")).first.click()
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "false")
+    expect(_overlay(page)).to_have_count(0)
+
+
+def test_a_photo_without_sharp_areas(page: Page) -> None:
+    world = _world(page)
+    world.tiles[PICK] = None
+    world.tiles[2043] = [0.0] * 24  # nothing sharp anywhere: nothing to box either
+    world.open()
+    button = _sharp(page)
+    expect(button).to_have_attribute("aria-disabled", "true")
+    expect(_reason(page)).to_have_text(
+        f"DSCF2042 is the sharpest of the three, with no blown highlights. {NO_AREAS}"
+    )
+    page.keyboard.press("s")
+    button.click(force=True)  # aria-disabled: Playwright wouldn't click it otherwise
+    _round_trip(page)
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(_overlay(page)).to_have_count(0)
+
+    # On for a shot that has them; off, and greyed, for one that hasn't; on again after.
+    _shot(page, "2041").click()
+    expect(button).not_to_have_attribute("aria-disabled", "true")
+    expect(_reason(page)).to_have_text("DSCF2041 is a hair softer than the sharpest.")
+    page.keyboard.press("s")
+    expect(_cells(page)).to_have_count(24)
+    _shot(page, "2043").click()
+    expect(button).to_have_attribute("aria-disabled", "true")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(_overlay(page)).to_have_count(0)
+    expect(_reason(page)).to_have_text(f"DSCF2043 is blurry, probably a miss. {NO_AREAS}")
+    _shot(page, "2041").click()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(_cells(page)).to_have_count(24)

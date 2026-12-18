@@ -1026,3 +1026,57 @@ a.btn {
     transition: none !important;
   }
 }
+
+/*
+ * Show sharp areas (B9): a 6 × 4 grid over the picture itself, never the mat. sharp.js gives
+ * it the box the picture is drawn in. The three sharpest tiles have a box; a tile's number
+ * shows only while the pointer is on it.
+ */
+.sharp-areas {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+
+.sharp-areas[hidden] {
+  display: none;
+}
+
+.sharp-cell {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sharp-cell.sharpest {
+  border: 3px solid var(--keep);
+}
+
+.sharp-score {
+  visibility: hidden;
+  padding: var(--gap-2) var(--gap-6);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-button);
+  line-height: var(--lh-caption);
+}
+
+.sharp-cell:hover .sharp-score {
+  visibility: visible;
+}
+
+/* On: a check and a blue edge, as well as aria-pressed. */
+.sharp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-4);
+}
+
+.sharp-toggle[aria-pressed="true"] {
+  border-color: var(--keep);
+  color: var(--keep-text);
+}

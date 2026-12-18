@@ -102,11 +102,12 @@ function thumbnail(photo, alt) {
 }
 
 /**
- * The big photo: `picture` is its img, which bursts.js keeps from one drawing to the next.
- * `message` takes the place of the reason when the photo can't be shown. `tools` go at the
- * right of the reason line.
+ * The big photo: `picture` is its img, which bursts.js keeps from one drawing to the next, and
+ * `overlay` what lies on the picture, such as the sharp areas. `message` takes the place of the
+ * reason when the photo can't be shown, and `more` follows it. `tools` go at the right of the
+ * reason line.
  */
-export function photoCard({ photo, pick, picture, message, tools = [] }) {
+export function photoCard({ photo, pick, picture, overlay, message, more, tools = [] }) {
   const mark =
     (photo.mark === "keep" && el("span", { class: "pill pill-mark kept" }, check(), "Kept")) ||
     (photo.mark === "set_aside" && el("span", { class: "pill pill-mark set-aside" }, "Set aside"));
@@ -118,6 +119,7 @@ export function photoCard({ photo, pick, picture, message, tools = [] }) {
       "div",
       { class: "photo-frame" },
       picture,
+      overlay,
       photo.id === pick && el("span", { class: "pill pill-pick" }, "Our pick"),
       mark,
     ),
@@ -129,11 +131,35 @@ export function photoCard({ photo, pick, picture, message, tools = [] }) {
         { class: "reason" },
         el("b", {}, stem(photo.name)),
         " ",
-        el("span", {}, message ?? photo.line),
+        el("span", {}, [message ?? photo.line, more].filter(Boolean).join(" ")),
       ),
       ...tools,
     ),
   );
+}
+
+/**
+ * "Show sharp areas" (B9): the same words on or off, and `aria-pressed`. `off` when the photo
+ * has none: it does nothing then, and the reason line says so.
+ */
+export function sharpButton({ on, off, onToggle }) {
+  const button = el(
+    "button",
+    {
+      class: "btn btn-small sharp-toggle",
+      id: "sharp-areas",
+      type: "button",
+      "aria-pressed": String(on),
+      onclick: onToggle,
+    },
+    on && check(),
+    "Show sharp areas",
+  );
+  if (off) {
+    button.classList.add("off");
+    button.ariaDisabled = "true";
+  }
+  return button;
 }
 
 /** Sketch A. `onBack` is off without a pile to go back to, `onNext` without another pile. */
