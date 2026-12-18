@@ -879,3 +879,116 @@ def test_the_fake_refuses_like_the_server(page: Page, problems: list[str]) -> No
         )
         assert answer == [422, INVALID], query
     only_failed_requests(problems)
+
+
+# --- Screenshots -------------------------------------------------------------------------
+
+
+def _tab_to(page: Page, target: Locator) -> None:
+    """Moves the keyboard focus to `target` with Tab alone, as a user would: past a page of
+    120 tiles if need be."""
+    page.locator("body").focus()
+    page.evaluate("document.activeElement?.blur()")
+    for _ in range(PAGE + 60):
+        page.keyboard.press("Tab")
+        if target.evaluate("(node) => node === document.activeElement"):
+            expect(target).to_be_focused()
+            return
+    raise AssertionError("Tab never got there")
+
+
+def _settled(page: Page) -> None:
+    """The selected photo's preview and files are in, the tiles' pictures too, and nothing
+    moves any more."""
+    big = _selected(page).locator(".photo-frame img")
+    if big.count():
+        expect(big).to_have_attribute("src", re.compile(r"/preview$"))
+        until(page, lambda: bool(big.evaluate("(img) => img.complete && img.naturalWidth > 0")))
+        expect(_selected(page).locator(".about-lines p").last).to_contain_text("MB")
+    seen = """() => [...document.querySelectorAll("main .photo-tile img")]
+      .filter((img) => img.getBoundingClientRect().top < innerHeight)
+      .every((img) => img.complete)"""
+    until(page, lambda: bool(page.evaluate(seen)))
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+
+
+def _tiles_from_the_top(page: Page) -> None:
+    """Tabbing past the tiles scrolled their list to its end: back to its first row."""
+    page.locator("main .photo-tiles").evaluate("(list) => { list.scrollTop = 0; }")
+
+
+def _marked(photos: list[Json]) -> list[Json]:
+    """Some kept and some set aside, as on a library half gone through."""
+    for photo in photos:
+        if photo["id"] % 7 == 3:
+            photo["mark"] = "set_aside"
+        elif photo["id"] % 5 == 1:
+            photo["mark"] = "keep"
+    return photos
+
+
+def test_screenshots_of_every_photo(page: Page, problems: list[str]) -> None:
+    """Every state of the screen and its pill, with the focus on a control reached with Tab.
+    With CULLER_SHOTS set: 7 states, light and dark, 1440 and 1024 px wide."""
+    row, photos = _wedding()
+    world = PhotoWorld(page, (row, _marked(photos)))
+    world.open()
+    _settled(page)
+    _tab_to(page, _tile(page, 298))
+    shoot(page, "photos-page")
+
+    aside = 297  # the fourth tile
+    _tile(page, aside).click()
+    expect(_selected(page).locator(".pill-mark")).to_have_text("Set aside")
+    _settled(page)
+    _tab_to(page, _selected(page).get_by_role("button", name="Keep", exact=True))
+    _tiles_from_the_top(page)
+    shoot(page, "photos-selected-set-aside")
+
+    world = _filter_world(page)
+    for photo in world.photos[2]:
+        photo["mark"] = "keep" if photo["id"] % 4 == 0 else photo["mark"]
+    page.reload()
+    page.get_by_label("Library", exact=True).select_option(label="Wedding copy")
+    page.get_by_label("When", exact=True).select_option(label="July 2024 (24)")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}24 of 24")
+    _settled(page)
+    _tab_to(page, page.get_by_label("Camera", exact=True))
+    shoot(page, "photos-filters-open")
+
+    page.get_by_label("Show", exact=True).select_option(label="Set aside")
+    expect(page.locator("main .nothing")).to_have_text(NOTHING)
+    _settled(page)
+    _tab_to(page, page.get_by_label("Show", exact=True))
+    shoot(page, "photos-no-match")
+
+    page.get_by_label("Show", exact=True).select_option(label="Everything")
+    page.get_by_label("When", exact=True).select_option(label="Any time")
+    page.get_by_label("Library", exact=True).select_option(label="2023")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}10 of 10")
+    _settled(page)
+    _tab_to(page, page.get_by_label("Library", exact=True))
+    shoot(page, "photos-two-libraries")
+
+    big = _marked(_many(52_310))
+    world.libraries = [_library(2, "Wedding copy")]
+    world.photos = {2: big}
+    page.reload()
+    for shown in ("1\N{EN DASH}120", "121\N{EN DASH}240"):
+        expect(_count_line(page)).to_have_text(f"Photos {shown} of 52,310")
+        _settled(page)
+        page.get_by_role("button", name="Next page").press("Enter")  # two clicks: one press
+    expect(_count_line(page)).to_have_text("Photos 241\N{EN DASH}360 of 52,310")
+    expect(_tiles(page)).to_have_count(PAGE)
+    _settled(page)
+    _tab_to(page, page.get_by_role("button", name="Next page"))
+    _tiles_from_the_top(page)
+    shoot(page, "photos-big-library-page-3")
+
+    pill = page.get_by_role("navigation").get_by_role("link", name=re.compile("^Every photo"))
+    expect(pill).to_have_attribute("aria-current", "page")
+    expect(pill).to_have_attribute("aria-label", "Every photo 52,310 photos")
+    _tab_to(page, pill)
+    _tiles_from_the_top(page)
+    shoot(page, "nav-every-photo")
+    assert problems == []

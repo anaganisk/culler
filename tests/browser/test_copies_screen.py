@@ -16,7 +16,7 @@ from playwright.sync_api import Locator, Page, Route, expect
 from culler.server import errors, jobs, routes_decide
 from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import SCHEMES, shoot
-from tests.browser.test_bursts import _bar_is_one_row, _library, _picture
+from tests.browser.test_bursts import _bar_is_one_row, _library, _picture, _shown, _tab_to
 from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
 
@@ -1377,3 +1377,107 @@ def test_a_new_scan_while_a_copy_is_kept(page: Page) -> None:
     _press(page, "Back")
     expect(_meta(page).first).to_have_text("12 of 1,240")
     expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")
+
+
+# --- Screenshots -------------------------------------------------------------------------
+
+
+def _settled(page: Page, photo_id: int | None = PICK) -> None:
+    """The preview is in, and nothing moves any more."""
+    if photo_id is not None:
+        expect(_big(page)).to_have_attribute("src", f"/api/photos/{photo_id}/preview")
+        _shown(page, _big(page))
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+
+
+def test_screenshots_of_copies(page: Page, problems: list[str]) -> None:
+    """Every state of the screen and Home's link, with the focus on a control reached with Tab.
+    With CULLER_SHOTS set: 9 states, light and dark, 1440 and 1024 px wide."""
+    world = _world(page)
+    world.open()
+    _settled(page)
+    _tab_to(page, page.get_by_role("button", name=KEEP_COPY))
+    shoot(page, "copies-set")
+
+    # Another copy on show, kept by the user.
+    world.sets[2][1] = _reference(_2043="keep")
+    page.reload()
+    _settled(page)
+    _rows(page).nth(1).click()
+    _settled(page, 2043)
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Kept")
+    _tab_to(page, _rows(page).nth(1))
+    shoot(page, "copies-other-copy")
+
+    # Decided, and come back to with Back.
+    page.keyboard.press("a")
+    expect(_meta(page).first).to_have_text("13 of 1,240")
+    _press(page, "Back")
+    expect(_meta(page).first).to_have_text("12 of 1,240")
+    _settled(page)
+    expect(_rows(page).nth(2).locator(".copy-caption")).to_have_text("Set aside")
+    expect(_toast(page)).to_have_count(0)  # gone by itself: it would cover Up next
+    _tab_to(page, page.get_by_role("button", name="Next set"))
+    shoot(page, "copies-decided")
+
+    folders = ["2024/Wedding", "2024/Wedding/Edited", "Backup/2024", "Backup/2024/Wedding",
+               "Phone/DCIM/100APPLE", "Desktop/To sort", "", "Old laptop/Pictures"]  # fmt: skip
+    many = _set(
+        1,
+        _copy(600, folders[0], size=48_000_000, has_raw=True),
+        *[_copy(600 + n, folder) for n, folder in enumerate(folders[1:], start=1)],
+    )
+    world.libraries = [_library(1, "2023", copy_sets=2)]
+    world.sets = {1: [many, _plain(2)]}
+    page.reload()
+    expect(_title(page)).to_have_text("Eight copies of DSCF2042")
+    _settled(page, 600)
+    assert page.locator("main .copy-list").evaluate("(l) => l.scrollHeight > l.clientHeight")
+    _tab_to(page, _rows(page).nth(2))
+    page.locator("main .copy-list").evaluate("(list) => { list.scrollTop = 0; }")  # from Tab
+    shoot(page, "copies-many")
+
+    broken = {"error": {"code": "unreadable", "message": "Couldn't read the file: it is damaged."}}
+    world.libraries = [row for row, _ in _reference_world()]
+    world.sets = {row["id"]: sets for row, sets in _reference_world()}
+    world.preview_plan[PICK] = [(422, broken)] * 20
+    world.no_thumb = {PICK}
+    page.reload()
+    expect(_reason(page)).to_have_text("DSCF2042.JPG Couldn't read the file: it is damaged.")
+    _settled(page, None)
+    _tab_to(page, _rows(page).nth(1))
+    shoot(page, "copies-broken-picture")
+    world.preview_plan = {}
+    world.no_thumb = set()
+
+    world.libraries = [_library(1, "2023", sorted=False)]
+    world.sets = {1: [_plain(1)]}
+    page.reload()
+    expect(_title(page)).to_have_text("Not known yet")
+    _tab_to(page, page.get_by_role("link", name="Go to Home"))
+    shoot(page, "copies-not-known")
+
+    world.libraries = [_library(1, "2023")]
+    world.sets = {1: []}
+    page.reload()
+    expect(_title(page)).to_have_text("No copies")
+    _tab_to(page, page.get_by_role("link", name="Go to Home"))
+    shoot(page, "copies-none")
+
+    world.libraries = [_library(1, "2023", keep=1094, set_aside=603, copy_sets=2)]
+    world.sets = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2043="set_aside",
+                                                         _2044="set_aside")]}  # fmt: skip
+    page.reload()
+    expect(_title(page)).to_have_text("Every copy is decided")
+    _tab_to(page, page.get_by_role("button", name="Go through them again"))
+    shoot(page, "copies-all-decided")
+
+    world.libraries = [row for row, _ in _reference_world()]
+    world.sets = {row["id"]: sets for row, sets in _reference_world()}
+    world.open("home")
+    link = _card(page, "Copies").get_by_role("link", name="Go through them")
+    expect(link).to_have_attribute("href", "#/copies")
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+    _tab_to(page, link)
+    shoot(page, "home-copies-link")
+    only_failed_requests(problems)
