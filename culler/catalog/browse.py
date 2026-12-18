@@ -1,7 +1,8 @@
 """What a screen shows: libraries, photos, piles, copies and held photos, a page at a time.
 
-Nothing here writes, looks at the disk or loads a whole library. Each page takes a handful of
-statements however long it is, all reading the catalog as it was at one moment.
+Nothing here writes or looks at the disk. Each page takes a handful of statements however long
+it is, all reading the catalog as it was at one moment. Soft reads one small row per current
+photo of the library; nothing loads cards or files for a whole library.
 
 A pile's *current* photos are the ones present and not held. A pile or copy set with fewer
 than two of them is not shown, counted or pointed to: there is nothing left to choose.
@@ -53,6 +54,11 @@ _PICK: Final = f"""(
     WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
     ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1)"""
 _FROM_PICK: Final = f"photos p LEFT JOIN analysis a ON a.file_id = {_PICK}"
+# What analysis measured of current photo `p`: `_measured`'s file, only ever a present one, as
+# `piles_page` reads it. A photo with no present image file measured nothing.
+_FROM_MEASURED: Final = f"""photos p LEFT JOIN analysis a ON a.file_id = (
+    SELECT f.id FROM files f
+    WHERE f.photo_id = p.id AND f.state = 'present' AND f.role != 'xmp' AND {IS_SOURCE_SQL})"""
 _AT: Final = f"coalesce(a.taken_at, {_UNKNOWN})"
 _CAMERA: Final = "coalesce(a.camera, '')"
 # True when the time `at` starts with a real year and month, as the month filter accepts them.
@@ -743,7 +749,7 @@ def _find_soft(conn: sqlite3.Connection, library_id: int) -> list[_Soft]:
         f"""
         SELECT p.id, p.flag = 0, a.sharpness, a.highlights, a.shadows, a.error,
                m.stack_id, m.score, s.kind, s.pick_photo_id
-        FROM {_FROM_PICK}
+        FROM {_FROM_MEASURED}
         LEFT JOIN stack_members m ON m.photo_id = p.id LEFT JOIN stacks s ON s.id = m.stack_id
         WHERE p.library_id = ? AND {CURRENT_SQL}
         """,

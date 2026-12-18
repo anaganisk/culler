@@ -1122,35 +1122,32 @@ def test_soft_photos_of_a_pile_and_alone(rows: Rows) -> None:
 def test_soft_reads_what_piles_read(rows: Rows) -> None:
     """In a pile, Soft lists exactly what Bursts captions "Blurry, probably a miss"."""
     library = rows.library()
-    shapes: list[tuple[list[tuple[float | None, str | None]], int, str]] = [
-        ([(40.0, None), (30.0, None), (2.0, None)], 0, "burst"),
-        ([(5.0, None), (40.0, None), (1.0, None), (15.9, None)], 0, "burst"),  # pick not sharpest
-        ([(40.0, None), (40.0, None), (16.0, None)], 1, "lookalikes"),  # a tie, 0.4 exactly
+    # (measures, our pick, kind, the sharpest): each as a place in the pile, best first.
+    shapes: list[tuple[list[tuple[float | None, str | None]], int, str, int]] = [
+        ([(40.0, None), (30.0, None), (2.0, None)], 0, "burst", 0),
+        # Our pick isn't the sharpest.
+        ([(5.0, None), (40.0, None), (1.0, None), (15.9, None)], 0, "burst", 1),
+        ([(40.0, None), (40.0, None), (16.0, None)], 1, "lookalikes", 1),  # a tie, 0.4 exactly
         (
             [(30.0, None), (1.0, "Couldn't open the photo: x"), (None, None), (3.0, None)],
             0,
             "burst",
+            0,
         ),
-        ([(0.0, None), (0.0, None)], 1, "burst"),
+        ([(0.0, None), (0.0, None)], 1, "burst", 1),
     ]
-    for measures, pick, kind in shapes:
+    sharpest_of: dict[int, int] = {}  # photo -> its pile's sharpest
+    for measures, pick, kind, top in shapes:
         photos = [rows.photo(library) for _ in measures]
         for photo, (sharp, error) in zip(photos, measures, strict=True):
             rows.measure(photo, sharp, error=error)
+            sharpest_of[photo] = photos[top]
         scores = {p: 1.0 - i / 10 for i, p in enumerate(photos)}
         rows.pile(library, scores, pick=photos[pick], kind=kind)
     soft = _soft(rows, library)
     by_photo = {s.photo.id: s for s in soft.photos}
     misses = set()
     for pile in browse.piles_page(rows.conn, library, limit=99).piles:
-        best = max(
-            (
-                m
-                for m in pile.photos
-                if m.measures.error is None and m.measures.sharpness is not None
-            ),
-            key=lambda m: m.measures.sharpness or 0.0,
-        )
         for m in pile.photos:
             if m.note.note == "Blurry, probably a miss":
                 misses.add(m.photo.id)
@@ -1158,7 +1155,7 @@ def test_soft_reads_what_piles_read(rows: Rows) -> None:
                 assert by_photo[m.photo.id].line == m.note.line
                 sharpest = by_photo[m.photo.id].sharpest
                 assert sharpest is not None
-                assert sharpest.id in (best.photo.id, pile.pick_photo_id)
+                assert sharpest.id == sharpest_of[m.photo.id]
     assert set(by_photo) == misses
     assert len(misses) == 4
     assert all(s.why == "pile" for s in soft.photos)
@@ -1221,6 +1218,25 @@ def test_soft_leaves_out_held_missing_and_unmeasured(rows: Rows) -> None:
     rows.conn.execute("UPDATE photos SET status = 'missing' WHERE id = ?", (missing,))
     page = _soft(rows, library)
     assert (_soft_ids(page), page.total, page.left) == ([soft, miss], 2, 2)
+
+
+def test_soft_reads_measures_through_a_present_file(rows: Rows) -> None:
+    """As piles do: a current photo whose image files are all missing measured nothing here
+    (Bursts says Culler couldn't open it), so it is neither soft nor a pile's sharpest."""
+    library = rows.library()
+    lost = _loner(rows, library, 1.0)
+    gone, pick, low, lower = (rows.photo(library) for _ in range(4))
+    for photo, sharp in ((gone, 40.0), (pick, 10.0), (low, 5.0), (lower, 2.0)):
+        rows.measure(photo, sharp)
+    rows.pile(library, {gone: 0.9, pick: 0.8, low: 0.5, lower: 0.3}, pick=pick)
+    for photo in (lost, gone):
+        rows.conn.execute("UPDATE files SET state = 'missing' WHERE photo_id = ?", (photo,))
+    [pile] = browse.piles_page(rows.conn, library, limit=9).piles
+    notes = {m.photo.id: m.note.note for m in pile.photos}
+    assert [p for p, n in notes.items() if n == "Blurry, probably a miss"] == [lower]
+    page = _soft(rows, library)
+    assert (_soft_ids(page), page.total, page.left) == ([lower], 1, 1)
+    assert page.photos[0].sharpest == browse.photo(rows.conn, pick).photo
 
 
 def test_soft_place_left_and_pages(rows: Rows) -> None:
@@ -1426,9 +1442,9 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "photo_filters, kept": _seconds(lambda: browse.photo_filters(conn, library, flag=KEEP)),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
-    every = browse._find_soft(conn, library)
-    assert len(every) > 1_000
-    assert {s.pile_kind is None for s in every} == {True, False}  # in piles, and alone
+    every = browse.soft_page(conn, library, limit=10**9)
+    assert every.total > 1_000
+    assert {s.pile_kind is None for s in every.photos} == {True, False}  # in piles, and alone
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
     assert max(times.values()) < 0.5
 
