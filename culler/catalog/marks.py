@@ -18,6 +18,10 @@ class PileChanged(Exception):
     """The pile isn't what the user was looking at when they decided."""
 
 
+class CopiesChanged(Exception):
+    """The copies aren't what the user was looking at when they decided."""
+
+
 class PickSetAside(Exception):
     """The user had set Our pick aside."""
 
@@ -95,6 +99,37 @@ def keep_pick(
         result = KeepPickResult(
             kept=[pid for pid in unmarked if pid == pick_photo_id],
             set_aside=[pid for pid in unmarked if pid != pick_photo_id],
+        )
+        conn.executemany(
+            "UPDATE photos SET flag = ? WHERE id = ?",
+            [(KEEP, pid) for pid in result.kept] + [(SET_ASIDE, pid) for pid in result.set_aside],
+        )
+        return result
+
+
+def keep_copy(
+    catalog: Catalog, set_id: int, photo_id: int, photo_ids: Sequence[int]
+) -> KeepPickResult:
+    """Keep this copy, whatever its mark was, and set aside the other copies that have no mark.
+
+    `photo_ids` (in any order) are the copies the user saw; `photo_id` is one of them. Raises
+    CopiesChanged if the set isn't exactly that any more, or `photo_id` isn't in it. Then no
+    mark changes.
+    """
+    with catalog.write() as conn:  # compared and marked in one transaction
+        current = browse.current_copy_set(conn, set_id)
+        if current is None or sorted(current) != sorted(photo_ids) or photo_id not in current:
+            raise CopiesChanged
+        flags = {
+            int(r[0]): int(r[1])
+            for r in conn.execute(
+                "SELECT id, flag FROM photos WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(current)),),
+            )
+        }
+        result = KeepPickResult(
+            kept=[photo_id] if flags[photo_id] != KEEP else [],
+            set_aside=[pid for pid in current if pid != photo_id and flags[pid] == NONE],
         )
         conn.executemany(
             "UPDATE photos SET flag = ? WHERE id = ?",

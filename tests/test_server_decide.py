@@ -17,7 +17,7 @@ from culler.server.jobs import JobControl, JobKind
 from tests import test_browse, test_server_jobs, test_server_read
 from tests.server_client import client, make_ctx
 from tests.test_browse import Rows
-from tests.test_marks import flags, make_pile
+from tests.test_marks import flags, make_copies, make_pile
 from tests.test_server_jobs import BUSY, REMOVAL_KINDS, Slow, _ended, _until
 from tests.test_server_read import Api
 
@@ -28,6 +28,7 @@ rows = test_browse.rows
 slow = test_server_jobs.slow
 
 CHANGED = "This pile changed. Look at it again."
+COPIES_CHANGED = "These copies changed. Look at them again."
 PICK_ASIDE = "You set our pick aside. Choose one to keep first."
 NOT_FOUND = "Culler can't find that."
 
@@ -49,6 +50,10 @@ def _mark(http: TestClient, ids: object, mark: object) -> Any:
 def _keep_pick(http: TestClient, pile: int, pick: object, ids: object) -> Any:
     body = {"pick_photo_id": pick, "photo_ids": ids}
     return http.post(f"/api/piles/{pile}/keep-pick", json=body)
+
+
+def _keep_copy(http: TestClient, copy_set: int, photo: object, ids: object) -> Any:
+    return http.post(f"/api/copy-sets/{copy_set}/keep", json={"photo_id": photo, "photo_ids": ids})
 
 
 def _is(response: Any, status: int, body: object) -> None:
@@ -194,6 +199,90 @@ def test_a_pile_regrouped_since_it_was_read(api: Api) -> None:
     assert answer["kept"] == [now["pick_photo_id"]]
     assert sorted([*answer["kept"], *answer["set_aside"]]) == sorted(ids)
     assert not api.get(here, limit=1)["piles"][0]["left"]
+
+
+# --- Keep this copy -------------------------------------------------------------------------
+
+
+def test_a_copy_set_regrouped_since_it_was_read(api: Api) -> None:
+    """The twin of the pile test: the set keeps its id but not its copies."""
+    here = f"/api/libraries/{api.lib.lib}/copies"
+    sets = api.get(here, limit=100)["sets"]
+    [big] = [s for s in sets if len(s["photos"]) == 3]
+    pick, ids = big["keeper_photo_id"], [p["id"] for p in big["photos"]]
+    with api.lib.cat.write() as conn:  # one copy has left the set
+        conn.execute(
+            "DELETE FROM copy_members WHERE copy_set_id = ? AND photo_id = ?", (big["id"], ids[-1])
+        )
+    now = {s["id"]: s for s in api.get(here, limit=100)["sets"]}
+    assert len(now[big["id"]]["photos"]) == 2
+    _refused(_keep_copy(api.http, big["id"], pick, ids), 409, "copies_changed", COPIES_CHANGED)
+    assert set(flags(api.lib.cat)) == {NONE}
+
+    fresh = [p["id"] for p in now[big["id"]]["photos"]]
+    answer = _keep_copy(api.http, big["id"], pick, fresh).json()
+    assert answer["kept"] == [pick] and answer["set_aside"] == fresh[1:]
+
+
+def test_keep_this_copy(rows: Rows, http: TestClient) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, SET_ASIDE, KEEP)
+    _is(_keep_copy(http, copy_set, b, [a, b, c]), 200, {"kept": [b], "set_aside": [a]})
+    assert flags(rows.catalog) == [SET_ASIDE, KEEP, KEEP]
+    _is(_keep_copy(http, copy_set, b, [a, b, c]), 200, {"kept": [], "set_aside": []})
+
+
+def test_keep_this_copy_refusals(rows: Rows, http: TestClient) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, NONE, NONE)
+    for set_id, photo, ids in (
+        (copy_set + 1, a, [a, b, c]),  # no such set
+        (copy_set, a, [a, b]),  # one more has joined
+        (copy_set, a, [a, b, c, 99]),  # one has left
+        (copy_set, 99, [a, b, c]),  # not one of them
+    ):
+        _refused(_keep_copy(http, set_id, photo, ids), 409, "copies_changed", COPIES_CHANGED)
+    rows.hold(1, c)
+    _refused(_keep_copy(http, copy_set, a, [a, b, c]), 409, "copies_changed", COPIES_CHANGED)
+    assert flags(rows.catalog) == [NONE] * 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"photo_ids": [1, 2]},
+        {"photo_id": 1},
+        {"photo_id": 1, "photo_ids": [1, 2], "mark": "keep"},
+        {"photo_id": "1", "photo_ids": [1, 2]},
+        {"photo_id": 0, "photo_ids": [1, 2]},
+        {"photo_id": True, "photo_ids": [1, 2]},
+        {"photo_id": 1, "photo_ids": ["1", 2]},
+        {"photo_id": 1, "photo_ids": []},
+        {"photo_id": 1, "photo_ids": "12"},
+    ],
+)
+def test_keep_this_copy_is_strict(rows: Rows, http: TestClient, body: object) -> None:
+    copy_set, _ = make_copies(rows, NONE, NONE)
+    _invalid(http.post(f"/api/copy-sets/{copy_set}/keep", json=body))
+    assert flags(rows.catalog) == [NONE, NONE]
+
+
+def test_keep_this_copy_needs_the_token(rows: Rows, http: TestClient) -> None:
+    copy_set, (a, b) = make_copies(rows, NONE, NONE)
+    del http.headers[TOKEN_HEADER]
+    assert _keep_copy(http, copy_set, a, [a, b]).status_code == 403
+    assert flags(rows.catalog) == [NONE, NONE]
+
+
+@pytest.mark.parametrize("kind", REMOVAL_KINDS)
+def test_no_keep_copy_during_a_removal(
+    rows: Rows, ctx: ServerContext, http: TestClient, slow: Slow, kind: JobKind
+) -> None:
+    copy_set, (a, b) = make_copies(rows, NONE, NONE)
+    ctx.jobs.start(kind, 1, slow, stoppable=False)
+    _refused(_keep_copy(http, copy_set, a, [a, b]), 409, "busy", BUSY)
+    assert flags(rows.catalog) == [NONE, NONE]
+    slow.leave.set()
+    _ended(ctx.jobs)
+    _is(_keep_copy(http, copy_set, a, [a, b]), 200, {"kept": [a], "set_aside": [b]})
 
 
 # --- While something else runs --------------------------------------------------------------

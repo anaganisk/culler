@@ -40,7 +40,8 @@ export function focusAgain(element) {
   let target = element;
   if (!target.isConnected) target = element.id ? document.getElementById(element.id) : null;
   target?.focus({ preventScroll: true });
-  if (target && document.activeElement === target) return;
+  // A control disabled where it is may still be the active element, but it can't be used.
+  if (target && !target.disabled && document.activeElement === target) return;
   const heading = document.querySelector("main h1");
   if (!heading) return;
   heading.tabIndex = -1; // scripts may focus it, Tab doesn't stop there

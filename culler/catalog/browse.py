@@ -44,6 +44,23 @@ _TAKEN: Final = f"""coalesce((
     WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
     ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), {_UNKNOWN})"""
 
+# The measured file of photo `p`, chosen as `_TAKEN` does. Time and camera of the photos that
+# are listed come from it through one join. It is `_measured`'s file for a current photo that has
+# a present image file.
+_PICK: Final = f"""(
+    SELECT f.id FROM files f LEFT JOIN analysis a ON a.file_id = f.id
+    WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
+    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1)"""
+_FROM_PICK: Final = f"photos p LEFT JOIN analysis a ON a.file_id = {_PICK}"
+_AT: Final = f"coalesce(a.taken_at, {_UNKNOWN})"
+_CAMERA: Final = "coalesce(a.camera, '')"
+# True when the time `at` starts with a real year and month, as the month filter accepts them.
+# EXIF can say 13, 00 or "0a" (which sorts between '01' and '12'); such a time is no time here.
+_HAS_MONTH: Final = (
+    "substr(at, 1, 7) GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]' "
+    "AND substr(at, 6, 2) BETWEEN '01' AND '12'"
+)
+
 # The same for every photo of one batch, from the best file the batch holds (`_measured`'s
 # rule). Read in one go, which is quicker than asking for one photo at a time.
 _BATCH_TAKEN: Final = f"""
@@ -160,10 +177,19 @@ class CurrentPile:
 
 
 @dataclass(frozen=True)
+class CopyMember:
+    photo: PhotoCard
+    bytes: int  # its present files, sidecars too
+
+
+@dataclass(frozen=True)
 class CopySet:
     id: int
     keeper_photo_id: int
-    photos: tuple[PhotoCard, ...]  # in id order
+    place: int  # 1-based among all shown sets of the library, decided or not
+    left: bool  # some copy has no mark yet
+    why: str  # what follows our pick's name (C3)
+    photos: tuple[CopyMember, ...]  # our pick first, then the rest in the order they rank
 
 
 @dataclass(frozen=True)
@@ -171,6 +197,7 @@ class CopyPage:
     sets: tuple[CopySet, ...]
     next: int | None
     total: int
+    left: int  # sets with a copy without a mark, in the whole library
     bytes_back: int  # the size of every copy except the keepers
 
 
@@ -348,25 +375,48 @@ def _in_batch(conn: sqlite3.Connection, batch_id: int, photo_id: int) -> bool:
     return bool(row[0])
 
 
+def _count(conn: sqlite3.Connection, listed: str, args: tuple[int | str, ...]) -> int:
+    return int(conn.execute(f"SELECT count(*) FROM ({listed})", args).fetchone()[0])
+
+
 def _photo_page(
     conn: sqlite3.Connection,
     listed: str,
-    args: tuple[int, ...],
+    args: tuple[int | str, ...],
     start: tuple[str, int],
-    total: int,
+    total: int | None,
     limit: int,
 ) -> PhotoPage:
-    """The photos that `listed` selects as (id, at), in order, after `start`."""
+    """The photos that `listed` selects as (id, at), in order, after `start`. With no `total`
+    it is counted from the same pass over `listed`."""
     rows = conn.execute(
         f"""
         WITH listed AS MATERIALIZED ({listed})
-        SELECT id FROM listed WHERE (at, id) > (?, ?) ORDER BY at, id LIMIT ?
+        SELECT id, (SELECT count(*) FROM listed) FROM listed WHERE (at, id) > (?, ?)
+        ORDER BY at, id LIMIT ?
         """,
         (*args, *start, limit + 1),
-    )
+    ).fetchall()
+    if total is None:
+        total = int(rows[0][1]) if rows else _count(conn, listed, args)
     ids, next_id = _cut([int(r[0]) for r in rows], limit)
     cards = _cards(conn, ids)
     return PhotoPage(tuple(cards[i] for i in ids), next_id, total)
+
+
+def _filtered(month: str | None, camera: str | None) -> tuple[str, tuple[str, ...]]:
+    """The tests on `at` and `camera` for these filters, and their arguments. `""` is the
+    photos without a time (or with no real month) or without a camera."""
+    tests, args = [], []
+    if month == "":
+        tests.append(f"NOT ({_HAS_MONTH})")
+    elif month is not None:
+        tests.append("substr(at, 1, 7) = ?")
+        args.append(month)
+    if camera is not None:
+        tests.append("camera = ?")
+        args.append(camera)
+    return " AND ".join(tests), tuple(args)
 
 
 def photos_page(
@@ -374,13 +424,16 @@ def photos_page(
     library_id: int,
     *,
     flag: int | None = None,
+    month: str | None = None,
+    camera: str | None = None,
     after: int | None = None,
     limit: int,
 ) -> PhotoPage:
-    """Current photos by capture time, then id; photos without a time come last. `after` may
-    have left the list since. Raises NotFound if it isn't a photo of this library."""
+    """Current photos by capture time, then id; photos without a time come last. `month` is
+    `YYYY-MM` and `camera` exact text; `""` for either means the photos without one. `after`
+    may have left the list since. Raises NotFound if it isn't a photo of this library."""
     where = f"p.library_id = ? AND {CURRENT_SQL}"
-    args: tuple[int, ...] = (library_id,)
+    args: tuple[int | str, ...] = (library_id,)
     if flag is not None:
         where, args = f"{where} AND p.flag = ?", (*args, flag)
     with one_moment(conn):
@@ -395,9 +448,54 @@ def photos_page(
                 raise NotFound(f"No photo {after} in library {library_id}")
             at = None if row[1] is None else _batch_time(conn, int(row[1]), after)
             start = (at or str(row[0]), after)
-        total = conn.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
-        listed = f"SELECT p.id, {_TAKEN} AS at FROM photos p WHERE {where}"
-        return _photo_page(conn, listed, args, start, int(total), limit)
+        if month is None and camera is None:
+            total = conn.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
+            listed = f"SELECT p.id, {_TAKEN} AS at FROM photos p WHERE {where}"
+            return _photo_page(conn, listed, args, start, int(total), limit)
+        tests, more = _filtered(month, camera)
+        listed = (
+            f"SELECT id, at FROM (SELECT p.id, {_AT} AS at, {_CAMERA} AS camera "
+            f"FROM {_FROM_PICK} WHERE {where}) WHERE {tests}"
+        )
+        return _photo_page(conn, listed, (*args, *more), start, None, limit)
+
+
+@dataclass(frozen=True)
+class PhotoFilters:
+    months: tuple[tuple[str, int], ...]  # (YYYY-MM, photos), oldest first
+    no_time: int
+    cameras: tuple[tuple[str, int], ...]  # most photos first, then by name
+    no_camera: int
+
+
+def photo_filters(conn: sqlite3.Connection, library_id: int) -> PhotoFilters:
+    """The months and cameras of a library's current photos, and how many have none. A time
+    with no real month counts as no time."""
+    with one_moment(conn):
+        found = conn.execute(
+            f"SELECT CASE WHEN {_HAS_MONTH} THEN substr(at, 1, 7) END, camera, count(*) "
+            f"FROM (SELECT {_AT} AS at, {_CAMERA} AS camera FROM {_FROM_PICK} "
+            f"WHERE p.library_id = ? AND {CURRENT_SQL}) GROUP BY 1, 2",
+            (library_id,),
+        ).fetchall()
+    months: dict[str, int] = {}
+    cameras: dict[str, int] = {}
+    no_time = no_camera = 0
+    for month, camera, n in found:
+        if month is None:
+            no_time += int(n)
+        else:
+            months[month] = months.get(month, 0) + int(n)
+        if camera:
+            cameras[camera] = cameras.get(camera, 0) + int(n)
+        else:
+            no_camera += int(n)
+    return PhotoFilters(
+        months=tuple(sorted(months.items())),
+        no_time=no_time,
+        cameras=tuple(sorted(cameras.items(), key=lambda c: (-c[1], c[0]))),
+        no_camera=no_camera,
+    )
 
 
 def contents_of(batch_id: int, photo_ids: Iterable[int]) -> str:
@@ -603,12 +701,15 @@ def piles_page(
 
 # --- Copies --------------------------------------------------------------------------------
 
-# Each current photo of the library's copy sets: its size, its place in the set (1 is the one
-# to keep) and how many are in the set. If the keeper itself is gone from the set, the next
-# best is kept, by the rule that chose it (culler/group/copies.py).
-_RANKED: Final = f"""
+
+# Each current photo of the library's copy sets: its size, what ranks it and its place in the
+# set (1 is the one to keep). `scope` narrows the sets. If the keeper itself is gone from the
+# set, the next best is kept, by the rule that chose it (culler/group/copies.py).
+def _ranked(scope: str) -> str:
+    return f"""
     WITH copies AS (
         SELECT m.copy_set_id AS set_id, p.id AS photo_id, p.id = s.keeper_photo_id AS chosen,
+               p.flag = 0 AS unmarked,
                sum(f.size) AS bytes, max(f.role = 'raw') AS raw, max(f.role = 'xmp') AS xmp,
                min(f.mtime_ns) FILTER (WHERE f.role != 'xmp') AS mtime,
                min(f.rel_path) FILTER (WHERE f.role != 'xmp') AS path
@@ -616,45 +717,104 @@ _RANKED: Final = f"""
         JOIN copy_members m ON m.copy_set_id = s.id
         JOIN photos p ON p.id = m.photo_id
         JOIN files f ON f.photo_id = p.id AND f.state = 'present'
-        WHERE s.library_id = ? AND s.id > ? AND {CURRENT_SQL}
+        WHERE s.library_id = ? AND {scope} AND {CURRENT_SQL}
         GROUP BY m.copy_set_id, p.id
     ), ranked AS (
-        SELECT set_id, photo_id, bytes, count(*) OVER (PARTITION BY set_id) AS n,
+        SELECT set_id, photo_id, bytes, raw, xmp, mtime, count(*) OVER (PARTITION BY set_id) AS n,
+               max(unmarked) OVER (PARTITION BY set_id) AS undecided,
                row_number() OVER (PARTITION BY set_id ORDER BY
                    chosen DESC, raw DESC, xmp DESC, mtime, length(path), path) AS place
         FROM copies
     )"""
 
 
-def copies_page(
-    conn: sqlite3.Connection, library_id: int, *, after: int | None = None, limit: int
-) -> CopyPage:
-    """Copy sets in id order. `total` and `bytes_back` cover the whole library."""
-    with one_moment(conn):
-        total, bytes_back = conn.execute(
-            f"{_RANKED} SELECT count(*) FILTER (WHERE place = 1), "
-            "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) FROM ranked WHERE n > 1",
-            (library_id, 0),
-        ).fetchone()
-        keepers = {
-            int(r[0]): int(r[1])
-            for r in conn.execute(
-                f"{_RANKED} SELECT set_id, photo_id FROM ranked WHERE n > 1 AND place = 1 "
-                "ORDER BY set_id LIMIT ?",
-                (library_id, after or 0, limit + 1),
-            )
-        }
-        ids, next_id = _cut(list(keepers), limit)
-        members: dict[int, list[int]] = {i: [] for i in ids}
+_ALL_SETS: Final = "1"
+_THESE_SETS: Final = f"s.id IN {_IDS}"
+
+
+def current_copy_set(conn: sqlite3.Connection, set_id: int) -> tuple[int, ...] | None:
+    """The set's current photos as `copies_page` shows them (any order), or None if the set is
+    unknown or has fewer than two."""
+    row = conn.execute("SELECT library_id FROM copy_sets WHERE id = ?", (set_id,)).fetchone()
+    if row is None:
+        return None
+    ids = [
+        int(r[0])
         for r in conn.execute(
-            "SELECT m.copy_set_id, p.id FROM copy_members m JOIN photos p ON p.id = m.photo_id "
-            f"WHERE m.copy_set_id IN {_IDS} AND {CURRENT_SQL} ORDER BY p.id",
-            (json.dumps(ids),),
+            f"{_ranked('s.id = ?')} SELECT photo_id FROM ranked WHERE n > 1 ORDER BY place",
+            (int(row[0]), set_id),
+        )
+    ]
+    return tuple(ids) if ids else None
+
+
+def _why(members: Sequence[sqlite3.Row]) -> str:
+    """Why the first of these is our pick (C3): the first row that applies."""
+    pick, others = members[0], members[1:]
+    if pick["raw"] and not all(o["raw"] for o in others):
+        return "is our pick: it has its RAW file with it."
+    if pick["xmp"] and not all(o["xmp"] for o in others):
+        return "is our pick: it has an edits file (XMP) beside it."
+    if pick["mtime"] is not None and all(
+        o["mtime"] is not None and pick["mtime"] < o["mtime"] for o in others
+    ):
+        return "is our pick: it is the oldest copy."
+    return "is our pick. The copies are all the same."
+
+
+def copies_page(
+    conn: sqlite3.Connection,
+    library_id: int,
+    *,
+    after: int | None = None,
+    limit: int,
+    left_only: bool = False,
+) -> CopyPage:
+    """Copy sets in id order. `total`, `left` and `bytes_back` cover the whole library;
+    `place` is a set's position among all of them."""
+    with one_moment(conn):
+        # One pass over the library's sets (`whole`, worked out once): the totals are one row
+        # over all of them, and the page is joined to it, so a page past the end or with
+        # nothing left still has its totals, from the same pass.
+        found = conn.execute(
+            f"{_ranked(_ALL_SETS)}, whole AS MATERIALIZED (SELECT * FROM ranked WHERE n > 1), "
+            "totals AS (SELECT count(*) FILTER (WHERE place = 1) AS total, "
+            "count(*) FILTER (WHERE place = 1 AND undecided) AS left_, "
+            "coalesce(sum(bytes) FILTER (WHERE place > 1), 0) AS back FROM whole), "
+            "numbered AS (SELECT set_id, photo_id, undecided, "
+            "row_number() OVER (ORDER BY set_id) AS sno FROM whole WHERE place = 1), "
+            "page AS (SELECT set_id, photo_id, sno FROM numbered "
+            "WHERE set_id > ? AND (NOT ? OR undecided) ORDER BY set_id LIMIT ?) "
+            "SELECT page.set_id, page.photo_id, page.sno, totals.total, totals.left_, "
+            "totals.back FROM totals LEFT JOIN page ORDER BY page.set_id",
+            (library_id, after or 0, left_only, limit + 1),
+        ).fetchall()
+        total, left, bytes_back = found[0]["total"], found[0]["left_"], found[0]["back"]
+        rows = [r for r in found if r["set_id"] is not None]
+        ids, next_id = _cut([int(r[0]) for r in rows], limit)
+        members: dict[int, list[sqlite3.Row]] = {i: [] for i in ids}
+        for r in conn.execute(
+            f"{_ranked(_THESE_SETS)} SELECT set_id, photo_id, bytes, raw, xmp, mtime FROM ranked "
+            "WHERE n > 1 ORDER BY set_id, place",
+            (library_id, json.dumps(ids)),
         ):
-            members[int(r[0])].append(int(r[1]))
-        cards = _cards(conn, [pid for photos in members.values() for pid in photos])
-        sets = tuple(CopySet(i, keepers[i], tuple(cards[p] for p in members[i])) for i in ids)
-        return CopyPage(sets, next_id, int(total), int(bytes_back))
+            members[int(r["set_id"])].append(r)
+        cards = _cards(conn, [int(m["photo_id"]) for mine in members.values() for m in mine])
+        sets = []
+        for r in rows[:limit]:
+            mine = members[int(r["set_id"])]
+            photos = tuple(CopyMember(cards[int(m["photo_id"])], int(m["bytes"])) for m in mine)
+            sets.append(
+                CopySet(
+                    id=int(r["set_id"]),
+                    keeper_photo_id=int(r["photo_id"]),
+                    place=int(r["sno"]),
+                    left=any(p.photo.flag == 0 for p in photos),
+                    why=_why(mine),
+                    photos=photos,
+                )
+            )
+        return CopyPage(tuple(sets), next_id, int(total), int(left), int(bytes_back))
 
 
 # --- Libraries -----------------------------------------------------------------------------

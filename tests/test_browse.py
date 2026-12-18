@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -46,6 +47,7 @@ class Rows:
         *names: str,
         folder: str = "",
         taken: str | None = None,
+        camera: str | None = None,
         flag: int = NONE,
         size: int = 10,
         missing: bool = False,
@@ -65,9 +67,11 @@ class Rows:
         found = source_file(self.catalog, photo)
         if found is not None:
             self._insert(
-                "INSERT INTO analysis (file_id, taken_at, thumb, analyzed_at) VALUES (?, ?, ?, 1)",
+                "INSERT INTO analysis (file_id, taken_at, camera, thumb, analyzed_at) "
+                "VALUES (?, ?, ?, ?, 1)",
                 found[0],
                 taken,
+                camera,
                 f"thumbs/{found[0]}.jpg",
             )
         return photo
@@ -224,6 +228,121 @@ def test_photos_leave_out_held_and_missing_and_filter_by_mark(rows: Rows) -> Non
     for flag, photo in ((KEEP, keep), (NONE, none), (SET_ASIDE, aside)):
         page = browse.photos_page(rows.conn, library, flag=flag, limit=9)
         assert (_ids(page), page.total, page.next) == ([photo], 1, None)
+
+
+def _by(rows: Rows, library: int, limit: int = 9, **kw: Any) -> list[int]:
+    return _ids(browse.photos_page(rows.conn, library, limit=limit, **kw))
+
+
+def test_photos_by_month(rows: Rows) -> None:
+    library = rows.library()
+    june = [rows.photo(library, taken=f"2024-06-0{i} 10:00:00") for i in (3, 1, 2)]
+    rows.photo(library, taken="2024-05-31 23:59:59.999")
+    rows.photo(library, taken="2024-07-01 00:00:00")
+    rows.photo(library)
+    rows.photo(rows.library("/photos/Other"), taken="2024-06-01 10:00:00")
+    in_time = [june[1], june[2], june[0]]
+    assert _by(rows, library, month="2024-06") == in_time
+    assert browse.photos_page(rows.conn, library, month="2024-06", limit=9).total == 3
+    first = browse.photos_page(rows.conn, library, month="2024-06", limit=2)
+    assert (_ids(first), first.next, first.total) == (in_time[:2], in_time[1], 3)
+    second = browse.photos_page(rows.conn, library, month="2024-06", after=first.next, limit=2)
+    assert (_ids(second), second.next, second.total) == (in_time[2:], None, 3)
+    assert _by(rows, library, month="2023-06") == []
+
+
+def test_photos_without_a_time(rows: Rows) -> None:
+    library = rows.library()
+    rows.photo(library, taken="2024-06-01 10:00:00")
+    a, b = rows.photo(library), rows.photo(library)
+    page = browse.photos_page(rows.conn, library, month="", limit=9)
+    assert (_ids(page), page.total) == ([a, b], 2)
+
+
+def test_photos_by_camera(rows: Rows) -> None:
+    library = rows.library()
+    odd = "Canon <b>R5</b> \u00e9"
+    canon = rows.photo(library, camera="Canon R5", taken="2024-06-01 10:00:00")
+    lower = rows.photo(library, camera="canon r5", taken="2024-06-01 10:00:01")
+    html = rows.photo(library, camera=odd, taken="2024-06-01 10:00:02")
+    none = rows.photo(library, taken="2024-06-01 10:00:03")
+    empty = rows.photo(library, camera="", taken="2024-06-01 10:00:04")
+    assert _by(rows, library, camera="Canon R5") == [canon]  # exact, case-sensitive
+    assert _by(rows, library, camera="canon r5") == [lower]
+    assert _by(rows, library, camera=odd) == [html]
+    assert _by(rows, library, camera="Canon") == []
+    assert _by(rows, library, camera="") == [none, empty]
+    page = browse.photos_page(rows.conn, library, camera="", limit=1)
+    assert (page.total, page.next) == (2, none)
+    assert [
+        p.camera for p in browse.photos_page(rows.conn, library, camera=odd, limit=9).photos
+    ] == [odd]
+
+
+def test_a_time_with_no_real_month_counts_as_no_time(rows: Rows) -> None:
+    """EXIF can say month 13 or 00. Nothing the month filter accepts matches it."""
+    library = rows.library()
+    good = rows.photo(library, taken="2024-06-01 10:00:00")
+    bad = [rows.photo(library, taken=t) for t in ("2024-13-01 10:00:00", "2024-00-09 10:00:00")]
+    none = rows.photo(library)
+    assert _by(rows, library, month="") == [bad[1], bad[0], none]  # by time, then none
+    assert _by(rows, library, month="2024-06") == [good]
+    found = browse.photo_filters(rows.conn, library)
+    assert (found.months, found.no_time) == ((("2024-06", 1),), 3)
+
+
+def test_a_month_that_isnt_digits_counts_as_no_time(rows: Rows) -> None:
+    """'0a' sorts between '01' and '12' as text; it is still no month the filter accepts."""
+    library = rows.library()
+    good = rows.photo(library, taken="2024-06-01 10:00:00")
+    odd = ("2024-0a-01 10:00:00", "2024-1:-01 10:00:00", "20x4-06-01 10:00:00")
+    bad = [rows.photo(library, taken=t) for t in odd]
+    assert _by(rows, library, month="") == bad  # by time, as text
+    assert _by(rows, library, month="2024-06") == [good]
+    found = browse.photo_filters(rows.conn, library)
+    assert (found.months, found.no_time) == ((("2024-06", 1),), 3)
+
+
+def test_filters_together(rows: Rows) -> None:
+    library = rows.library()
+    want = rows.photo(library, camera="A", taken="2024-06-01 10:00:00")
+    rows.photo(library, camera="A", taken="2024-06-01 10:00:01", flag=KEEP)
+    rows.photo(library, camera="B", taken="2024-06-01 10:00:02")
+    rows.photo(library, camera="A", taken="2024-07-01 10:00:00")
+    rows.photo(library, camera="A")
+    page = browse.photos_page(rows.conn, library, month="2024-06", camera="A", flag=NONE, limit=9)
+    assert (_ids(page), page.total) == ([want], 1)
+    page = browse.photos_page(rows.conn, library, month="", camera="A", limit=9)
+    assert page.total == 1
+    page = browse.photos_page(rows.conn, library, month="2024-06", camera="A", limit=9)
+    assert page.total == 2
+
+
+def test_photo_filters_counts(rows: Rows) -> None:
+    library = rows.library()
+    for taken, camera in (
+        ("2024-07-02 10:00:00", "Pixel 8"),
+        ("2024-06-02 10:00:00", "Canon R5"),
+        ("2024-06-03 10:00:00", "Canon R5"),
+        ("2024-06-04 10:00:00", "Pixel 8"),
+        ("2024-06-05 10:00:00", "A7"),
+        ("2023-12-31 23:59:59", "A7"),
+        (None, "Pixel 8"),
+        ("2024-06-06 10:00:00", None),
+        (None, None),
+    ):
+        rows.photo(library, taken=taken, camera=camera, flag=KEEP if taken is None else NONE)
+    rows.photo(library, taken="2020-01-01 00:00:00", camera="Gone", missing=True)
+    rows.hold(library, rows.photo(library, taken="2021-01-01 00:00:00", camera="Held"))
+    rows.photo(rows.library("/photos/Other"), taken="2019-01-01 00:00:00", camera="Other")
+    assert browse.photo_filters(rows.conn, library) == browse.PhotoFilters(
+        months=(("2023-12", 1), ("2024-06", 5), ("2024-07", 1)),
+        no_time=2,
+        cameras=(("Pixel 8", 3), ("A7", 2), ("Canon R5", 2)),
+        no_camera=2,
+    )
+    empty = rows.library("/photos/Empty")
+    assert browse.photo_filters(rows.conn, empty) == browse.PhotoFilters((), 0, (), 0)
 
 
 def test_paging_goes_on_after_a_photo_that_left_the_list(rows: Rows) -> None:
@@ -557,7 +676,7 @@ def test_copies_count_every_file_except_the_keepers(rows: Rows) -> None:
     assert (page.total, page.next, page.bytes_back) == (2, first, 307 + 3)
     [only] = page.sets
     assert (only.id, only.keeper_photo_id) == (first, keeper)
-    assert [p.id for p in only.photos] == [keeper, pair, single]
+    assert [m.photo.id for m in only.photos] == [keeper, pair, single]
     page = browse.copies_page(rows.conn, library, after=page.next, limit=1)
     assert (page.total, page.next, page.bytes_back) == (2, None, 310)
     assert (page.sets[0].id, page.sets[0].keeper_photo_id) == (second, more[1])
@@ -573,7 +692,143 @@ def test_a_set_whose_keeper_was_moved_away_keeps_another(rows: Rows) -> None:
     rows.hold(library, keeper)
     page = browse.copies_page(rows.conn, library, limit=9)
     assert (page.sets[0].keeper_photo_id, page.bytes_back) == (raw, 5)
-    assert [p.id for p in page.sets[0].photos] == [plain, raw]
+    assert [m.photo.id for m in page.sets[0].photos] == [raw, plain]
+
+
+def test_copies_left_only_and_place(rows: Rows) -> None:
+    library = rows.library()
+    sets = [
+        rows.copies(library, [a, b], keeper=a)
+        for a, b in ((rows.photo(library), rows.photo(library)) for _ in range(4))
+    ]
+    for photo in (1, 2):  # the first set is decided
+        rows.conn.execute("UPDATE photos SET flag = ? WHERE id = ?", (KEEP, photo))
+    rows.conn.execute("UPDATE photos SET flag = ? WHERE id = 3", (SET_ASIDE,))  # half of the 2nd
+
+    def seen(**kw: Any) -> list[tuple[int, int, bool]]:
+        page = browse.copies_page(rows.conn, library, limit=9, **kw)
+        assert (page.total, page.left) == (4, 3)
+        return [(s.id, s.place, s.left) for s in page.sets]
+
+    every = seen()
+    assert every == [
+        (sets[0], 1, False),
+        (sets[1], 2, True),
+        (sets[2], 3, True),
+        (sets[3], 4, True),
+    ]
+    assert seen(left_only=True) == every[1:]
+    paged = browse.copies_page(rows.conn, library, after=sets[1], limit=1, left_only=True)
+    assert [(s.id, s.place) for s in paged.sets] == [(sets[2], 3)]
+    assert paged.next == sets[2]  # the cursor is the last one shown
+    end = browse.copies_page(rows.conn, library, after=sets[3], limit=9)
+    assert (end.sets, end.total, end.left, end.bytes_back) == ((), 4, 3, 40)
+    rows.hold(library, 7)  # a set of one is no set: the later ones keep counting from 1
+    page = browse.copies_page(rows.conn, library, limit=9)
+    assert [(s.id, s.place) for s in page.sets] == [(sets[0], 1), (sets[1], 2), (sets[2], 3)]
+
+
+def test_an_empty_page_of_copies_reads_the_library_once(rows: Rows) -> None:
+    """Past the end, or with nothing left, the totals come from the same one pass over the
+    library's sets as a page with sets in it."""
+    library = rows.library()
+    sets = [
+        rows.copies(library, [a, b], keeper=a)
+        for a, b in ((rows.photo(library), rows.photo(library)) for _ in range(3))
+    ]
+    rows.conn.execute("UPDATE photos SET flag = ? WHERE id IN (1, 2)", (KEEP,))
+    seen: list[str] = []
+    rows.conn.set_trace_callback(seen.append)
+    try:
+        end = browse.copies_page(rows.conn, library, after=sets[2], limit=9)
+        rows.conn.execute("UPDATE photos SET flag = ?", (KEEP,))
+        none_left = browse.copies_page(rows.conn, library, limit=9, left_only=True)
+    finally:
+        rows.conn.set_trace_callback(None)
+    assert (end.sets, end.next, end.total, end.left, end.bytes_back) == ((), None, 3, 2, 30)
+    assert (none_left.sets, none_left.total, none_left.left) == ((), 3, 0)
+    whole = [sql for sql in seen if "FROM copy_sets s" in sql and "s.id IN" not in sql]
+    assert len(whole) == 2  # one each
+    empty = rows.library("/photos/Empty")
+    nothing = browse.copies_page(rows.conn, empty, limit=9)
+    assert (nothing.sets, nothing.total, nothing.left, nothing.bytes_back) == ((), 0, 0, 0)
+
+
+def test_copy_members_in_rank_order_with_bytes(rows: Rows) -> None:
+    library = rows.library()
+    plain = rows.photo(library, "a.jpg", size=5)
+    raw = rows.photo(library, "b.jpg", "b.cr3", "b.xmp", size=40)
+    keeper = rows.photo(library, "c.jpg", size=7)
+    rows.copies(library, [plain, raw, keeper], keeper=keeper)
+    [only] = browse.copies_page(rows.conn, library, limit=9).sets
+    assert only.keeper_photo_id == keeper
+    assert [(m.photo.id, m.bytes) for m in only.photos] == [(keeper, 7), (raw, 120), (plain, 5)]
+
+
+_LIBRARIES = itertools.count(1)
+
+
+def _copies_of(rows: Rows, *each: tuple[list[str], int]) -> browse.CopySet:
+    """One copy set; each copy is its files and their mtime. The first is our pick."""
+    library = rows.library(f"/photos/set {next(_LIBRARIES)}")
+    photos = [rows.photo(library, *files) for files, _ in each]
+    for photo, (_, mtime) in zip(photos, each, strict=True):
+        rows.conn.execute("UPDATE files SET mtime_ns = ? WHERE photo_id = ?", (mtime, photo))
+    rows.copies(library, photos, keeper=photos[0])
+    return browse.copies_page(rows.conn, library, limit=9).sets[0]
+
+
+def _two_copies(
+    rows: Rows, ours: list[str], other: list[str], ours_mtime: int, other_mtime: int
+) -> browse.CopySet:
+    return _copies_of(rows, (ours, ours_mtime), (other, other_mtime))
+
+
+@pytest.mark.parametrize(
+    ("ours", "other", "mine", "theirs", "why"),
+    [
+        (["a.jpg", "a.cr3"], ["b.jpg"], 9, 1, "is our pick: it has its RAW file with it."),
+        (["a.jpg", "a.xmp"], ["b.jpg"], 9, 1, "is our pick: it has an edits file (XMP) beside it."),
+        (["a.jpg"], ["b.jpg"], 1, 9, "is our pick: it is the oldest copy."),
+        (["a.jpg"], ["b.jpg"], 5, 5, "is our pick. The copies are all the same."),
+    ],
+)
+def test_why_our_pick(
+    rows: Rows, ours: list[str], other: list[str], mine: int, theirs: int, why: str
+) -> None:
+    assert _two_copies(rows, ours, other, mine, theirs).why == why
+
+
+def test_why_when_every_copy_has_a_raw(rows: Rows) -> None:
+    both = _two_copies(rows, ["a.jpg", "a.cr3"], ["b.jpg", "b.cr3"], 1, 9)
+    assert both.why == "is our pick: it is the oldest copy."
+    both = _two_copies(rows, ["a.jpg", "a.cr3", "a.xmp"], ["b.jpg", "b.cr3", "b.xmp"], 5, 5)
+    assert both.why == "is our pick. The copies are all the same."
+
+
+def test_why_when_only_our_pick_has_an_xmp_beside_a_raw_in_each(rows: Rows) -> None:
+    both = _two_copies(rows, ["a.jpg", "a.cr3", "a.xmp"], ["b.jpg", "b.cr3"], 5, 5)
+    assert both.why == "is our pick: it has an edits file (XMP) beside it."
+
+
+def test_why_oldest_needs_to_be_older_than_every_other_copy(rows: Rows) -> None:
+    one = ["a.jpg"]
+    tie = _copies_of(rows, (one, 5), (["b.jpg"], 5), (["c.jpg"], 9))
+    assert tie.why == "is our pick. The copies are all the same."
+    older = _copies_of(rows, (one, 1), (["b.jpg"], 5), (["c.jpg"], 9))
+    assert older.why == "is our pick: it is the oldest copy."
+    newer = _copies_of(rows, (one, 5), (["b.jpg"], 9), (["c.jpg"], 1))
+    assert newer.why == "is our pick. The copies are all the same."
+
+
+def test_copies_left_only_with_nothing_left_still_has_the_totals(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c, d = (rows.photo(library, size=s) for s in (1, 2, 3, 4))
+    rows.copies(library, [a, b], keeper=a)
+    rows.copies(library, [c, d], keeper=c)
+    rows.conn.execute("UPDATE photos SET flag = ?", (KEEP,))
+    page = browse.copies_page(rows.conn, library, limit=9, left_only=True)
+    assert (page.sets, page.next, page.total, page.left, page.bytes_back) == ((), None, 2, 0, 6)
 
 
 # --- Libraries -----------------------------------------------------------------------------
@@ -885,6 +1140,7 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
     here = f"/api/libraries/{library}"
     middle = browse.photos_page(conn, library, limit=500).next
     mid_pile = int(conn.execute("SELECT max(id) / 2 FROM stacks").fetchone()[0])
+    mid_set = int(conn.execute("SELECT max(id) / 2 FROM copy_sets").fetchone()[0])
     times = {
         "GET photos": _seconds(lambda: _get(http, f"{here}/photos")),
         "GET piles": _seconds(lambda: _get(http, f"{here}/piles")),
@@ -892,17 +1148,34 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
             lambda: _get(http, f"{here}/piles?left_only=true&after={mid_pile}&limit=100")
         ),
         "GET copies": _seconds(lambda: _get(http, f"{here}/copies")),
+        "GET copies left_only, from the middle": _seconds(
+            lambda: _get(http, f"{here}/copies?left_only=true&after={mid_set}&limit=100")
+        ),
+        "GET photos, a month": _seconds(
+            lambda: _get(http, f"{here}/photos?month=2023-11&limit=120")
+        ),
+        "GET photos, a camera, from the middle": _seconds(
+            lambda: _get(http, f"{here}/photos?camera=Canon EOS R5&limit=120&after={middle}")
+        ),
+        "GET photo-filters": _seconds(lambda: _get(http, f"{here}/photo-filters")),
         "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
         "photos": _seconds(lambda: browse.photos_page(conn, library, limit=200)),
         "photos, 500 from the middle": _seconds(
             lambda: browse.photos_page(conn, library, after=middle, limit=500)
         ),
+        "photo_filters": _seconds(lambda: browse.photo_filters(conn, library)),
         "piles": _seconds(lambda: browse.piles_page(conn, library, limit=20)),
         "piles, 100": _seconds(lambda: browse.piles_page(conn, library, limit=100)),
         "piles, left_only": _seconds(
             lambda: browse.piles_page(conn, library, limit=20, left_only=True)
         ),
         "copies": _seconds(lambda: browse.copies_page(conn, library, limit=20)),
+        "copies, left_only": _seconds(
+            lambda: browse.copies_page(conn, library, limit=20, left_only=True)
+        ),
+        "copies, past the end": _seconds(
+            lambda: browse.copies_page(conn, library, after=10**9, limit=2)
+        ),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))

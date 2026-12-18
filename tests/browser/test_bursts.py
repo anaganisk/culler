@@ -16,8 +16,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import SCHEMES, SIZES, shoot
-from tests.browser.test_api import _only_failed_requests, _round_trip, _until
 from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
 from tests.fixtures.images import encode_jpeg, scene
@@ -262,7 +262,7 @@ class PileWorld:
             route.fulfill(json=answer)
 
     def _copies(self, route: Route) -> None:
-        route.fulfill(json={"sets": [], "next": None, "total": 0, "bytes_back": 0})
+        route.fulfill(json={"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0})
 
     def _photo(self, route: Route) -> None:
         if self.holding_details:
@@ -449,7 +449,7 @@ def _shots(page: Page) -> Locator:
 
 
 def _labels(page: Page) -> list[str | None]:
-    """What each shot's button is called: one name, the alt text of B10."""
+    """What each shot's button is called: one name, what it shows first (C11)."""
     return [shot.get_attribute("aria-label") for shot in _shots(page).all()]
 
 
@@ -526,7 +526,7 @@ def _motion(page: Page, name: str, look: str) -> set[str]:
 
 
 def _shown(page: Page, locator: Locator) -> None:
-    _until(page, lambda: bool(locator.evaluate("(img) => img.complete && img.naturalWidth > 0")))
+    until(page, lambda: bool(locator.evaluate("(img) => img.complete && img.naturalWidth > 0")))
 
 
 # --- Layout ------------------------------------------------------------------------------
@@ -704,13 +704,17 @@ def test_shots_and_captions(page: Page) -> None:
     for img in _shots(page).locator("img").all():
         expect(img).to_have_attribute("src", re.compile(r"/thumb$"))
     assert _labels(page) == [
-        "DSCF2042, our pick",
-        "DSCF2041",
-        "DSCF2043",
+        "2042, Our pick, DSCF2042",
+        "2041, A hair softer, DSCF2041",
+        "2043, Blurry, probably a miss, DSCF2043",
     ]
     # One name each, said once: the picture inside says nothing of its own.
     assert [img.get_attribute("alt") for img in _shots(page).locator("img").all()] == [""] * 3
-    for name in ("DSCF2042, our pick", "DSCF2041", "DSCF2043"):
+    for name in (
+        "2042, Our pick, DSCF2042",
+        "2041, A hair softer, DSCF2041",
+        "2043, Blurry, probably a miss, DSCF2043",
+    ):
         expect(page.get_by_role("button", name=name, exact=True)).to_have_count(1)
     expect(page.locator("main .shot-badge")).to_have_count(0)
 
@@ -727,9 +731,9 @@ def test_shots_and_captions(page: Page) -> None:
     assert _css_of(kept.locator(".pile-shot-frame"), "opacity") == "1"
     expect(page.locator("main .shot-badge")).to_have_count(1)
     assert _labels(page) == [
-        "DSCF2042, our pick",
-        "DSCF2041, kept",
-        "DSCF2043, set aside",
+        "2042, Our pick, DSCF2042",
+        "2041, A hair softer, DSCF2041, kept",
+        "2043, Blurry, probably a miss, DSCF2043, set aside",
     ]
     shoot(page, "bursts-marks")
 
@@ -892,7 +896,7 @@ def test_back_and_next_pile(page: Page) -> None:
         expect(meta).to_have_text(expected)
         expect(back).not_to_have_attribute("aria-disabled", "true")
     expect(next_pile).to_be_focused()
-    _until(page, lambda: len(said()) == 3)
+    until(page, lambda: len(said()) == 3)
     assert said() == [
         "Pile 3 of 4. Burst of 2 at 11:00am.",
         "Pile 4 of 4. Burst of 2 at 12:00pm.",
@@ -903,7 +907,7 @@ def test_back_and_next_pile(page: Page) -> None:
         expect(meta).to_have_text(expected)
     expect(back).to_have_attribute("aria-disabled", "true")
     back.press("Enter")
-    _round_trip(page)
+    round_trip(page)
     expect(meta).to_have_text("Pile 1 of 4")
 
 
@@ -913,7 +917,7 @@ def test_the_last_pile_left(page: Page) -> None:
     assert _texts(_card(page, "Up next")) == ["Up next", "Nothing after this one."]
     expect(_card(page, "Up next").locator("img")).to_have_count(0)
     _press(page, "Next pile")
-    _round_trip(page)
+    round_trip(page)
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
 
 
@@ -965,13 +969,13 @@ def test_the_states(page: Page) -> None:
     page.get_by_role("button", name="Go through them again").click()
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 1 of 2")
     expect(page.locator(".hints-long")).to_have_text(HINTS)
-    expect(_shots(page).first).to_have_attribute("aria-label", "IMG_10010, our pick, kept")
+    expect(_shots(page).first).to_have_attribute("aria-label", "10010, Our pick, IMG_10010, kept")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
     assert _labels(page) == [
-        "DSCF2042, our pick, kept",
-        "DSCF2041, kept",
-        "DSCF2043, set aside",
+        "2042, Our pick, DSCF2042, kept",
+        "2041, A hair softer, DSCF2041, kept",
+        "2043, Blurry, probably a miss, DSCF2043, set aside",
     ]
     assert all("left_only=false" in asked for asked in world.asked[-2:])
 
@@ -989,12 +993,12 @@ def test_the_preview_replaces_the_thumbnail(page: Page) -> None:
     world.open()
     expect(_big(page)).to_have_attribute("src", "/api/photos/2042/thumb")
     _shown(page, _big(page))
-    _until(page, lambda: PICK in world.previews)
+    until(page, lambda: PICK in world.previews)
     world.release()
     expect(_big(page)).to_have_attribute("src", "/api/photos/2042/preview")
     _shown(page, _big(page))
     # Once the pile is drawn, the next pile's pick is asked for, so that it is there at once.
-    _until(page, lambda: 2050 in world.previews)
+    until(page, lambda: 2050 in world.previews)
     world.release()
 
 
@@ -1023,7 +1027,11 @@ def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> No
     assert _css_of(frame, "background-color") == _token(page, "photo-mat")
     _shot(page, "2043").click()
     expect(_reason(page)).to_have_text("DSCF2043 is blurry, probably a miss.")
-    _only_failed_requests(problems)
+    # The big photo asks for the missing thumbnail too: its 404 is in only once the preview is
+    # shown, and the browser tells of it after the test otherwise.
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2043/preview")
+    expect(_big(page)).to_be_visible()
+    only_failed_requests(problems)
 
 
 def test_a_pile_without_any_pictures(page: Page, problems: list[str]) -> None:
@@ -1035,9 +1043,9 @@ def test_a_pile_without_any_pictures(page: Page, problems: list[str]) -> None:
     world.open()
     expect(_shots(page).locator("img")).to_have_count(0)
     expect(page.locator("main .pile-photo .photo-frame")).to_be_visible()
-    _round_trip(page)
+    round_trip(page)
     expect(_big(page)).to_be_hidden()
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_a_preview_that_cant_be_decoded_isnt_asked_for_again(page: Page) -> None:
@@ -1045,7 +1053,7 @@ def test_a_preview_that_cant_be_decoded_isnt_asked_for_again(page: Page) -> None
     world = _world(page)
     world.preview_plan[PICK] = [(200, b"not a picture")] * 20
     world.open()
-    _until(page, lambda: world.previews.count(PICK) >= 4)
+    until(page, lambda: world.previews.count(PICK) >= 4)
     page.wait_for_timeout(1500)
     # The picture and the same request to learn why, twice: the second time is for a picture
     # that came between the two.
@@ -1067,7 +1075,7 @@ def test_pictures_are_asked_for_again_after_a_new_scan(page: Page, problems: lis
     expect(_reason(page)).to_have_text(
         "DSCF2042 is the sharpest of the three, with no blown highlights."
     )
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_a_next_pile_that_cant_be_loaded_isnt_a_step_back(page: Page, problems: list[str]) -> None:
@@ -1085,7 +1093,7 @@ def test_a_next_pile_that_cant_be_loaded_isnt_a_step_back(page: Page, problems: 
     page.get_by_role("button", name="Try again").click()
     expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
     expect(page.get_by_role("button", name="Back")).to_have_attribute("aria-disabled", "true")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def _forty(page: Page) -> PileWorld:
@@ -1167,7 +1175,7 @@ def test_names_with_html_in_them(page: Page) -> None:
     world.open()
     expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
     expect(_shots(page).locator(".pile-shot-name")).to_have_text([HTML, f"{HTML}2"])
-    expect(_shots(page).first).to_have_attribute("aria-label", f"{HTML}, our pick")
+    expect(_shots(page).first).to_have_attribute("aria-label", f"{HTML}, Our pick")
     expect(_big(page)).to_have_attribute("alt", f"{HTML}, our pick")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
@@ -1215,9 +1223,9 @@ def test_only_piles_on_screen_and_next_are_asked_for(page: Page) -> None:
     world.open()
     for _ in range(3):
         _press(page, "Next pile")
-        _round_trip(page)
+        round_trip(page)
     _press(page, "Back")
-    _round_trip(page)
+    round_trip(page)
     mine = [asked for asked in world.asked if "kind=" not in asked]  # Home's are by kind
     assert mine
     assert all("limit=2" in asked for asked in mine)
@@ -1253,13 +1261,13 @@ def test_leaving_stops_the_timers(page: Page, problems: list[str]) -> None:
     busy = {"error": {"code": "busy_pictures", "message": "Busy."}}
     world.preview_plan[PICK] = [(503, busy)] * 20
     world.open()
-    _until(page, lambda: world.previews.count(PICK) >= 2)
+    until(page, lambda: world.previews.count(PICK) >= 2)
     page.get_by_role("link", name="Home").click()
     expect(page.locator("main h1")).to_have_text("Home")
     asked = world.previews.count(PICK)
     page.wait_for_timeout(2500)
     assert world.previews.count(PICK) == asked
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_a_pile_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
@@ -1276,7 +1284,7 @@ def test_a_pile_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
     page.unroute(re.compile(r"/api/libraries/\d+/piles\?left_only"))
     page.get_by_role("button", name="Try again").click()
     expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # --- Deciding ----------------------------------------------------------------------------
@@ -1320,14 +1328,14 @@ def test_keep_our_pick(page: Page) -> None:
     ]
     expect(_title(page)).to_have_text("Burst of 4 at 7:45am")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 156 of 212")
-    _until(page, lambda: "Pile 156 of 212. Burst of 4 at 7:45am." in said())
+    until(page, lambda: "Pile 156 of 212. Burst of 4 at 7:45am." in said())
     assert "Kept DSCF2042, set aside 2 photos" in said()
     # So far and the hill move.
     expect(_card(page, "So far").locator("dd")).to_have_text(["1,095", "605", "21.4 GB"])
     expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 57 left")
     assert _dot(page) != dot
     shoot(page, "bursts-kept-pick")
-    _until(page, lambda: _motion(page, "slide-in", "up-next") != set())
+    until(page, lambda: _motion(page, "slide-in", "up-next") != set())
     slid = {look for name, where, _ in _moved(page) if name == "slide-in" for look in where.split()}
     assert {"pile-photo", "pile-title", "shots-card", "up-next"} <= slid
     assert "decide" not in slid
@@ -1390,14 +1398,14 @@ def test_keep_and_set_aside_this_one(page: Page) -> None:
     expect(_shot(page, "2042").locator(".shot-badge")).to_have_count(1)
     expect(meta).to_have_text("Pile 155 of 212")
     expect(_card(page, "So far").locator("dd").first).to_have_text("1,095")
-    _until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
+    until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
 
     page.get_by_role("button", name="Set this one aside").click()
     expect(_toast(page)).to_have_text("Set aside DSCF2041")
     assert world.sent[-1] == ("mark", {"photo_ids": [2041], "mark": "set_aside"})
     expect(_shot(page, "2043")).to_have_attribute("aria-pressed", "true")
     expect(_shot(page, "2041").locator(".pile-shot-frame")).to_have_css("opacity", "0.55")
-    _until(page, lambda: _motion(page, "set-aside-in", "pile-shot-frame") == {"0.15s"})
+    until(page, lambda: _motion(page, "set-aside-in", "pile-shot-frame") == {"0.15s"})
 
     # P and X do the same. The last shot without a mark stays on show.
     page.keyboard.press("x")
@@ -1410,7 +1418,7 @@ def test_keep_and_set_aside_this_one(page: Page) -> None:
     expect(_toast(page)).to_have_text("Kept DSCF2043")
     assert world.sent[-1] == ("mark", {"photo_ids": [2043], "mark": "keep"})
     expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Kept")
-    _until(page, lambda: _motion(page, "mark-in", "pill-mark") == {"0.15s"})
+    until(page, lambda: _motion(page, "mark-in", "pill-mark") == {"0.15s"})
     expect(meta).to_have_text("Pile 155 of 212")
     expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 57 left")
     assert len(world.sent) == 4
@@ -1435,32 +1443,32 @@ def test_one_press_one_mark(page: Page) -> None:
     page.wait_for_timeout(600)
     page.get_by_role("button", name="Set this one aside").click(click_count=3)
     expect(_toast(page)).to_have_text("Set aside DSCF2041")
-    _round_trip(page)
+    round_trip(page)
     assert len(world.sent) == 2
     for n, key in enumerate(("p", "x"), start=3):
         for _ in range(4):
             page.keyboard.down(key)  # held: the later ones are repeats
         page.keyboard.up(key)
-        _until(page, _sent(world, n))
+        until(page, _sent(world, n))
         page.wait_for_timeout(300)
-        _round_trip(page)
+        round_trip(page)
         assert len(world.sent) == n
     for key in ("Meta+a", "Control+a", "Alt+a", "Control+x", "Meta+p", "Shift+Control+p"):
         page.keyboard.press(key)
-    _round_trip(page)
+    round_trip(page)
     assert len(world.sent) == 4
     for _ in range(4):
         page.keyboard.down("a")
     page.keyboard.up("a")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 156 of 212")
     page.wait_for_timeout(300)
-    _round_trip(page)
+    round_trip(page)
     assert [what for what, _ in world.sent].count("keep-pick 155") == 1
     assert len(world.sent) == 5
     page.get_by_role("button", name=KEEP_PICK).dblclick()
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 157 of 212")
     page.wait_for_timeout(300)
-    _round_trip(page)
+    round_trip(page)
     assert len(world.sent) == 6
 
 
@@ -1474,17 +1482,17 @@ def test_refusals(page: Page, problems: list[str]) -> None:
     world.refusals = [(409, PILE_CHANGED)]
     page.get_by_role("button", name=KEEP_PICK).click()
     expect(_toast(page)).to_have_text("This pile changed. Look at it again.")
-    _until(page, lambda: len(_mine(world)) > before)
+    until(page, lambda: len(_mine(world)) > before)
     assert _mine(world)[before] == "2?left_only=true&limit=2"  # the same place
     expect(meta).to_have_text("Pile 155 of 212")
-    _round_trip(page)
+    round_trip(page)
     assert len(world.sent) == 1
 
     world.refusals = [(409, PICK_SET_ASIDE)]
     before = len(_mine(world))
     page.keyboard.press("a")
     expect(_toast(page)).to_have_text("You set our pick aside. Choose one to keep first.")
-    _round_trip(page)
+    round_trip(page)
     assert len(_mine(world)) == before  # nothing moves
     expect(meta).to_have_text("Pile 155 of 212")
     expect(_shot(page, "2042")).to_have_attribute("aria-pressed", "true")
@@ -1493,7 +1501,7 @@ def test_refusals(page: Page, problems: list[str]) -> None:
     world.refusals = [(404, missing)]
     page.get_by_role("button", name="Keep this one").click()
     expect(_toast(page)).to_have_text("This photo isn't here any more.")
-    _until(page, lambda: len(_mine(world)) > before)
+    until(page, lambda: len(_mine(world)) > before)
     assert _mine(world)[before] == "2?left_only=true&limit=2"  # the pile loads again
     expect(_shot(page, "2042")).not_to_have_class(re.compile("kept"))
 
@@ -1502,11 +1510,11 @@ def test_refusals(page: Page, problems: list[str]) -> None:
     before = len(_mine(world))
     page.keyboard.press("x")
     expect(_toast(page)).to_have_text("Culler is moving files. Try again in a moment.")
-    _round_trip(page)
+    round_trip(page)
     assert len(_mine(world)) == before
     assert len(world.sent) == 4
     assert all(photo["mark"] == "none" for photo in world.photos_of(155))
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_decide_card_hit_targets(page: Page) -> None:
@@ -1558,7 +1566,7 @@ def test_the_made_up_server_refuses_as_the_real_one_does(page: Page, problems: l
     page.keyboard.press("a")
     expect(_toast(page)).to_have_text("You set our pick aside. Choose one to keep first.")
     assert [photo["mark"] for photo in world.photos_of(155)] == ["set_aside", "none", "none"]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_a_new_scan_while_a_mark_is_made(page: Page) -> None:
@@ -1567,10 +1575,10 @@ def test_a_new_scan_while_a_mark_is_made(page: Page) -> None:
     world.open()
     world.holding_marks = True
     page.keyboard.press("p")
-    _until(page, _sent(world, 1))
+    until(page, _sent(world, 1))
     before = len(_mine(world))
     _a_new_scan(page, world)
-    _until(page, lambda: len(_mine(world)) > before)  # asked for before the mark is in
+    until(page, lambda: len(_mine(world)) > before)  # asked for before the mark is in
     page.wait_for_timeout(300)
     world.release_marks()
     expect(_toast(page)).to_have_text("Kept DSCF2042")
@@ -1586,13 +1594,13 @@ def test_a_new_scan_whose_answer_comes_after_the_mark(page: Page) -> None:
     world.open()
     world.holding_marks = True
     page.keyboard.press("p")
-    _until(page, _sent(world, 1))
+    until(page, _sent(world, 1))
     world.holding_piles = True
     _a_new_scan(page, world)
-    _until(page, lambda: len(world.held_piles) == 1)
+    until(page, lambda: len(world.held_piles) == 1)
     world.release_marks()
     expect(_toast(page)).to_have_text("Kept DSCF2042")
-    _round_trip(page)
+    round_trip(page)
     assert len(world.held_piles) == 2  # the old answer, and the pile asked for again
     world.release_piles()
     page.wait_for_timeout(300)
@@ -1605,10 +1613,10 @@ def test_a_new_scan_while_our_pick_is_kept(page: Page) -> None:
     world.open()
     world.holding_marks = True
     page.keyboard.press("a")
-    _until(page, _sent(world, 1))
+    until(page, _sent(world, 1))
     before = len(_mine(world))
     _a_new_scan(page, world)
-    _until(page, lambda: len(_mine(world)) > before)
+    until(page, lambda: len(_mine(world)) > before)
     page.wait_for_timeout(300)
     world.release_marks()
     expect(_toast(page)).to_have_text("Kept DSCF2042, set aside 2 photos")
@@ -1733,7 +1741,7 @@ def test_sharp_areas(page: Page) -> None:
     expect(_cells(page)).to_have_count(24)
     for key in ("Meta+s", "Control+s", "Alt+s"):
         page.keyboard.press(key)
-    _round_trip(page)
+    round_trip(page)
     expect(button).to_have_attribute("aria-pressed", "true")
     for _ in range(4):
         page.keyboard.down("s")  # held: one press
@@ -1761,7 +1769,7 @@ def _fits(page: Page) -> None:
             _near(a, b) for a, b in zip([*got, *first[:2], *last[2:]], want * 2, strict=True)
         )
 
-    _until(page, fitted)
+    until(page, fitted)
 
 
 @pytest.mark.parametrize("upright", [False, True], ids=["landscape", "portrait"])
@@ -1832,7 +1840,7 @@ def test_a_photo_without_sharp_areas(page: Page) -> None:
     )
     page.keyboard.press("s")
     button.click(force=True)  # aria-disabled: Playwright wouldn't click it otherwise
-    _round_trip(page)
+    round_trip(page)
     expect(button).to_have_attribute("aria-pressed", "false")
     expect(_overlay(page)).to_have_count(0)
 
@@ -1858,7 +1866,7 @@ def test_s_while_the_details_are_on_their_way(page: Page) -> None:
     world.tiles[PICK] = TILES
     world.holding_details = True
     world.open()
-    _until(page, lambda: len(world.held_details) == 1)
+    until(page, lambda: len(world.held_details) == 1)
     page.keyboard.press("s")
     expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
     expect(_overlay(page)).to_have_count(0)
@@ -1876,7 +1884,7 @@ def test_details_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
     world.holding_details = True
     world.details_fail = {PICK}
     world.open()
-    _until(page, lambda: len(world.held_details) == 1)
+    until(page, lambda: len(world.held_details) == 1)
     page.keyboard.press("s")
     expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
     world.release_details()
@@ -1896,7 +1904,7 @@ def test_details_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
     expect(_reason(page)).to_have_text(
         "DSCF2042 is the sharpest of the three, with no blown highlights."
     )
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_a_new_scan_keeps_the_boxes_until_new_ones_come(page: Page) -> None:
@@ -1922,14 +1930,14 @@ def test_a_new_scan_keeps_the_boxes_until_new_ones_come(page: Page) -> None:
     world.holding_details = True
     asked = len(_mine(world))
     _a_new_scan(page, world)
-    _until(page, lambda: len(_mine(world)) > asked)
-    _until(page, lambda: len(world.held_details) >= 1)
+    until(page, lambda: len(_mine(world)) > asked)
+    until(page, lambda: len(world.held_details) >= 1)
     page.wait_for_timeout(300)
     expect(_cells(page)).to_have_count(24)
     assert _boxed(page) == old
     assert page.evaluate("window.gone") == 0
     world.release_details()
-    _until(page, lambda: _boxed(page) == [3, 5, 9])
+    until(page, lambda: _boxed(page) == [3, 5, 9])
     expect(_sharp(page)).to_have_attribute("aria-pressed", "true")
     _fits(page)
 
@@ -1941,14 +1949,14 @@ def test_a_mark_made_during_a_new_scan_moves_in(page: Page) -> None:
     _watch_motion(page)
     world.holding_marks = True
     page.keyboard.press("p")
-    _until(page, _sent(world, 1))
+    until(page, _sent(world, 1))
     before = len(_mine(world))
     _a_new_scan(page, world)
-    _until(page, lambda: len(_mine(world)) > before)
+    until(page, lambda: len(_mine(world)) > before)
     page.wait_for_timeout(300)
     world.release_marks()
     expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
-    _until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
+    until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
 
 
 # --- Screenshots (docs/CONTRIBUTING.md §4) ----------------------------------------------------------
@@ -1972,7 +1980,7 @@ def _settled(page: Page, photo_id: int | None = PICK) -> None:
         expect(_big(page)).to_have_attribute("src", f"/api/photos/{photo_id}/preview")
         _shown(page, _big(page))
         expect(_card(page, "About this shot")).to_contain_text("MB")
-    _until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
 
 
 def _shoot_hovering(page: Page, name: str, target: Locator) -> None:
@@ -2100,7 +2108,7 @@ def test_screenshots_of_bursts(page: Page, problems: list[str]) -> None:
     world.open("home")
     link = _card(page, "Bursts").get_by_role("link", name="Go through them")
     expect(link).to_have_attribute("href", "#/bursts")
-    _until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
     _tab_to(page, link)
     shoot(page, "home-with-links")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)

@@ -6,7 +6,8 @@ const SHOTS = 4; // photos on each of Home's large cards (U14)
 
 /**
  * Every library as GET /api/libraries has it, plus `piles`, how many of those have something
- * `left` to decide, `bytes_back`, the size of its extra copies, and `shots`: for "copies",
+ * `left` to decide, `bytes_back`, the size of its extra copies, `copies_left`, how many of its
+ * copy sets have a copy without a mark, and `shots`: for "copies",
  * "burst" and "lookalikes", the photo Culler keeps or our pick of each of the first sets and
  * piles, as {id, name}, only those with a thumbnail. A library that isn't sorted has none of
  * these: its piles and copies aren't final, and Home doesn't count them (U12).
@@ -16,7 +17,7 @@ export async function loadLibraries() {
   return Promise.all(
     libraries.map(async (library) => {
       if (!library.sorted) {
-        return { ...library, piles: 0, left: 0, bytes_back: 0, shots: {} };
+        return { ...library, piles: 0, left: 0, bytes_back: 0, copies_left: 0, shots: {} };
       }
       const here = `/api/libraries/${library.id}`;
       const [bursts, lookalikes, copies] = await Promise.all([
@@ -29,6 +30,7 @@ export async function loadLibraries() {
         piles: bursts.total + lookalikes.total,
         left: bursts.left + lookalikes.left,
         bytes_back: copies.bytes_back,
+        copies_left: copies.left,
         shots: {
           burst: bursts.piles.map((pile) => shot(pile.photos, pile.pick_photo_id)),
           lookalikes: lookalikes.piles.map((pile) => shot(pile.photos, pile.pick_photo_id)),

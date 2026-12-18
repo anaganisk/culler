@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,6 +12,7 @@ from playwright.sync_api import Browser, Locator, Page, Request, Route, expect
 
 from culler.server import errors, folders, guard, jobs, routes_jobs, routes_remove
 from tests.browser.conftest import new_tab, running_culler, shell_only
+from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import shoot
 from tests.test_server_run import _free_port
 
@@ -53,20 +53,6 @@ def _error(status: int, code: str, message: str) -> dict[str, object]:
     return {"known": True, "status": status, "code": code, "message": message}
 
 
-def _round_trip(page: Page) -> None:
-    """Whatever the page has sent by now has been seen by the test, answered or not."""
-    page.evaluate("""async () => {
-      try { await (await fetch("/api/preferences")).text(); } catch { /* refused */ }
-    }""")
-
-
-def _until(page: Page, true: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + 10
-    while not true():
-        assert time.monotonic() < deadline, "it never happened"
-        _round_trip(page)
-
-
 def _pass_time(page: Page, true: Callable[[], bool]) -> None:
     """Time goes by until it happens. After a request that failed, the test can't know when the
     page has heard of that and set its timer, so one jump ahead could come too early."""
@@ -75,7 +61,7 @@ def _pass_time(page: Page, true: Callable[[], bool]) -> None:
         page.clock.run_for(100)
         return true()
 
-    _until(page, happened)
+    until(page, happened)
 
 
 def _stop_the_clock(page: Page, screen: str = "home") -> None:
@@ -84,13 +70,6 @@ def _stop_the_clock(page: Page, screen: str = "home") -> None:
     page.clock.install(time=start)
     _open(page, screen)
     page.clock.pause_at(start + timedelta(hours=1))
-
-
-def _only_failed_requests(problems: list[str]) -> None:
-    """The browser's own lines about requests that failed, and nothing else."""
-    assert problems
-    assert [p for p in problems if not p.startswith("console: Failed to load resource")] == []
-    problems.clear()
 
 
 def _notice(page: Page) -> Any:
@@ -128,7 +107,7 @@ def test_only_changes_carry_the_token(page: Page, problems: list[str]) -> None:
         ("POST", None),
     ]
     assert [r.all_headers().get("x-culler-token") for r in sent] == [None, token, token, token]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_every_request_stays_at_its_address(page: Page, problems: list[str]) -> None:
@@ -151,7 +130,7 @@ def test_every_request_stays_at_its_address(page: Page, problems: list[str]) -> 
     }""")
     paths = ["/api/job", "/api/preferences", "/api/piles/1/keep-pick", "/api/status"]
     assert options == [[path, "same-origin", "error"] for path in paths]
-    _only_failed_requests(problems)  # the pile that isn't there
+    only_failed_requests(problems)  # the pile that isn't there
 
 
 @pytest.mark.parametrize("address", ["http://127.0.0.1:1/api/job", "//127.0.0.1:1/api/job"])
@@ -192,10 +171,10 @@ def test_a_refusal_has_the_servers_own_words(
     page.route("**/api/libraries", lambda route: route.fulfill(status=status, json=answer))
     _open(page)
     assert _call(page, "post", "/api/libraries", {"path": "x"}) == _error(status, code, message)
-    _round_trip(page)
+    round_trip(page)
     expect(_notice(page)).to_have_count(0)  # a refusal never replaces the page
     expect(page.get_by_role("navigation")).to_be_visible()
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.parametrize(
@@ -219,7 +198,7 @@ def test_an_answer_that_makes_no_sense(
     _open(page)
     assert _call(page, "get", "/api/job") == _error(status, "unexpected", errors.UNEXPECTED)
     if status != 200:
-        _only_failed_requests(problems)
+        only_failed_requests(problems)
 
 
 def test_no_answer_to_one_request(page: Page, problems: list[str]) -> None:
@@ -235,7 +214,7 @@ def test_no_answer_to_one_request(page: Page, problems: list[str]) -> None:
     assert _call(page, "post", "/api/photos/mark", {}) == _error(0, "no_answer", NO_ANSWER)
     assert len(tries) == 1
     expect(_notice(page)).to_have_count(0)
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.parametrize("failures", [1, 2])
@@ -247,18 +226,18 @@ def test_a_short_interruption(page: Page, problems: list[str], failures: int) ->
       const { get } = await import("/app/js/api.js");
       get("/api/libraries").catch((error) => { window.code = error.code; });
     }""")
-    _until(page, lambda: len(asked) >= 2)
-    _round_trip(page)
+    until(page, lambda: len(asked) >= 2)
+    round_trip(page)
     if failures == 2:
         assert asked == ["GET libraries", "GET status"]
         page.clock.run_for(900)
-        _round_trip(page)
+        round_trip(page)
         assert len(asked) == 2
     _pass_time(page, lambda: page.evaluate("window.code") is not None)
     assert page.evaluate("window.code") == "no_answer"
     expect(_notice(page)).to_have_count(0)
     assert asked == ["GET libraries", *["GET status"] * failures]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_one_look_for_all_that_fail_together(page: Page, problems: list[str]) -> None:
@@ -272,7 +251,7 @@ def test_one_look_for_all_that_fail_together(page: Page, problems: list[str]) ->
     _pass_time(page, lambda: page.evaluate("window.codes.length") == 3)
     assert page.evaluate("window.codes") == ["gone"] * 3
     assert sorted(asked) == ["GET job"] * 3 + ["GET status"] * 2
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.parametrize("failures", [1, 2])
@@ -297,7 +276,7 @@ def test_no_answer_because_another_run_has_started(
     assert page.evaluate("window.ended") == [403, "old_page", guard.OLD_PAGE]
     _says(page, guard.OLD_PAGE)
     assert asked == ["POST mark", *["GET status"] * failures]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # --- The two notices ---------------------------------------------------------------------
@@ -316,7 +295,7 @@ def _refuse_everything(page: Page, times: int | None = None) -> list[str]:
 
     def refuse(route: Route) -> None:
         name = route.request.url.rpartition("/")[2]
-        if name != "preferences":  # that is `_round_trip`
+        if name != "preferences":  # that is `round_trip`
             asked.append(f"{route.request.method} {name}")
         if times is not None and len(asked) > times:
             route.continue_()
@@ -360,7 +339,7 @@ def test_a_notice_replaces_everything(page: Page, problems: list[str]) -> None:
     page.go_back()
     _says(page, GONE)
     expect(page).to_have_title("Culler")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_the_gone_notice_notices_culler_is_back(page: Page, problems: list[str]) -> None:
@@ -371,13 +350,13 @@ def test_the_gone_notice_notices_culler_is_back(page: Page, problems: list[str])
     asked.clear()
     for times in (1, 2, 3):
         page.clock.run_for(2500)
-        _round_trip(page)
+        round_trip(page)
         assert len(asked) == times - 1  # no more than once every three seconds or so
         _pass_time(page, lambda times=times: len(asked) == times)  # type: ignore[misc]
     assert asked == ["GET status"] * 3
     _hide(page, True)
     page.clock.run_for(9000)
-    _round_trip(page)
+    round_trip(page)
     assert len(asked) == 3  # nobody is looking
     _hide(page, False)
     page.unroute("**/*")
@@ -386,9 +365,9 @@ def test_the_gone_notice_notices_culler_is_back(page: Page, problems: list[str])
     sent: list[str] = []
     page.on("request", lambda request: sent.append(request.url.rpartition("/")[2]))
     page.clock.run_for(9000)
-    _round_trip(page)
+    round_trip(page)
     assert sent == ["preferences"]  # it knows enough
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_a_tab_from_an_earlier_run(chromium: Browser, tmp_path: Path, problems: list[str]) -> None:
@@ -429,7 +408,7 @@ def test_a_tab_from_an_earlier_run(chromium: Browser, tmp_path: Path, problems: 
                 assert _call(tab, "put", "/api/preferences", {"theme": "system"}) == {
                     "theme": "system"
                 }
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # --- The running job ---------------------------------------------------------------------
@@ -465,16 +444,16 @@ class _Jobs:
 
     def answer(self, job: dict[str, object] | None = None, *, status: int = 200) -> None:
         """Waits for the page to ask, and answers."""
-        _until(self.page, lambda: bool(self.waiting))
+        until(self.page, lambda: bool(self.waiting))
         assert len(self.waiting) == 1  # one request at a time
         with self.page.expect_response("**/api/job"):
             self.waiting.pop().fulfill(status=status, json={"job": job})
-        _round_trip(self.page)  # the page has read it
+        round_trip(self.page)  # the page has read it
 
     def asks_no_more(self) -> None:
         asked = self.asked
         self.page.clock.run_for(5000)
-        _round_trip(self.page)
+        round_trip(self.page)
         assert self.asked == asked
 
 
@@ -498,7 +477,7 @@ def test_a_job_is_followed_to_its_end(page: Page) -> None:
     server.answer(_job(done=0))
     for done in (1, 2):
         page.clock.run_for(499)
-        _round_trip(page)
+        round_trip(page)
         assert server.waiting == []
         page.clock.run_for(1)
         server.answer(_job(done=done))
@@ -534,7 +513,7 @@ def test_a_hidden_tab_asks_nothing(page: Page) -> None:
     _hide(page, False)
     server.answer(_job(done=2))  # at once
     page.clock.run_for(500)
-    _until(page, lambda: len(server.waiting) == 1)
+    until(page, lambda: len(server.waiting) == 1)
     _hide(page, True)  # while it waits for the answer
     server.answer(_job("done", done=3))
     server.asks_no_more()
@@ -558,7 +537,7 @@ def test_many_watch_and_one_asks(page: Page) -> None:
     page.clock.run_for(500)
     server.answer(_job(done=1))
     page.clock.run_for(499)
-    _round_trip(page)
+    round_trip(page)
     assert server.asked == 3
     page.evaluate("window.stops.a(); window.stops.a()")
     page.clock.run_for(1)
@@ -575,7 +554,7 @@ def test_an_answer_after_stopping_changes_nothing(page: Page) -> None:
     server = _Jobs(page)
     _stop_the_clock(page)
     page.evaluate(WATCH, "a")
-    _until(page, lambda: len(server.waiting) == 1)
+    until(page, lambda: len(server.waiting) == 1)
     page.evaluate("window.stops.a()")
     server.answer(_job())
     assert _seen(page) == []
@@ -589,12 +568,12 @@ def test_a_slow_answer_is_waited_for(page: Page) -> None:
     server = _Jobs(page)
     _stop_the_clock(page)
     page.evaluate(WATCH, "a")
-    _until(page, lambda: len(server.waiting) == 1)
+    until(page, lambda: len(server.waiting) == 1)
     server.asks_no_more()
     _hide(page, True)
     _hide(page, False)
     page.clock.run_for(4900)
-    _round_trip(page)
+    round_trip(page)
     assert server.asked == 1
     server.answer(_job(done=1))
     assert _seen(page) == ["running 1"]
@@ -608,11 +587,11 @@ def test_a_poll_is_given_up_after_ten_seconds(page: Page, problems: list[str]) -
     server = _Jobs(page)
     _stop_the_clock(page)
     page.evaluate(WATCH, "a")
-    _until(page, lambda: len(server.waiting) == 1)
+    until(page, lambda: len(server.waiting) == 1)
     with page.expect_event("requestfailed"):
         page.clock.run_for(10_000)
     server.waiting.clear()
-    _round_trip(page)
+    round_trip(page)
     expect(_notice(page)).to_have_count(0)
     page.clock.run_for(500)
     server.answer(_job(done=1))
@@ -633,12 +612,12 @@ def test_only_looking_has_a_time_limit(page: Page) -> None:
       isRunning().then((answer) => { window.ends.look = answer; });
       post("/api/photos/mark", {}).then((answer) => { window.ends.change = answer; });
     }""")
-    _until(page, lambda: len(marks.waiting) == len(held) == 1)
+    until(page, lambda: len(marks.waiting) == len(held) == 1)
     page.clock.run_for(60_000)
-    _round_trip(page)
+    round_trip(page)
     assert page.evaluate("window.ends") == {"look": False}
     marks.waiting.pop().fulfill(json={"changed": 1})
-    _until(page, lambda: page.evaluate("window.ends.change") == {"changed": 1})
+    until(page, lambda: page.evaluate("window.ends.change") == {"changed": 1})
 
 
 def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
@@ -649,13 +628,13 @@ def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
     page.clock.run_for(500)
     server.answer(_job(done=1))
     page.clock.run_for(500)
-    _until(page, lambda: len(server.waiting) == 1)
+    until(page, lambda: len(server.waiting) == 1)
     server.waiting.pop().abort()  # Culler itself still answers
-    _round_trip(page)
+    round_trip(page)
     page.clock.run_for(500)
     server.answer(_job("done", done=2))
     assert _seen(page) == ["running 1", "done 2"]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_after_many_failures_it_asks_less_often(page: Page, problems: list[str]) -> None:
@@ -667,7 +646,7 @@ def test_after_many_failures_it_asks_less_often(page: Page, problems: list[str])
     for wait in (500, 1000, 2000, 4000, 8000, 8000):
         server.answer(status=500)
         page.clock.run_for(wait - 1)
-        _round_trip(page)
+        round_trip(page)
         assert server.waiting == [], wait
         page.clock.run_for(1)
     server.answer(_job(done=2))
@@ -679,7 +658,7 @@ def test_after_many_failures_it_asks_less_often(page: Page, problems: list[str])
     _hide(page, False)  # somebody looks: at once
     server.answer(_job("done", done=3))
     assert _seen(page) == ["running 1", "running 2", "done 3"]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_watching_ends_when_culler_is_gone(page: Page, problems: list[str]) -> None:
@@ -690,10 +669,10 @@ def test_watching_ends_when_culler_is_gone(page: Page, problems: list[str]) -> N
     _pass_time(page, lambda: _notice(page).count() == 1)
     _says(page, GONE)
     page.clock.run_for(2000)
-    _round_trip(page)
+    round_trip(page)
     assert asked == ["GET job", "GET status", "GET status"]
     assert _seen(page) == []
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_one_broken_screen_does_not_stop_the_others(page: Page, problems: list[str]) -> None:
@@ -745,7 +724,7 @@ def test_starting_and_stopping_a_job(page: Page, problems: list[str]) -> None:
     assert page.evaluate(stop, 1) == routes_jobs.CANT_STOP  # from the real Culler
     server.answer(_job("done", job_id=2))
     assert _seen(page)[4:] == ["running 0", "done 0"]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # --- Addresses ---------------------------------------------------------------------------
@@ -837,7 +816,7 @@ def test_two_quick_clicks_send_one_request(page: Page, how: str) -> None:
         keep.focus()
         page.keyboard.press("Enter")
         page.keyboard.press("Enter")
-    _round_trip(page)
+    round_trip(page)
     assert len(marks.waiting) == 1
     expect(keep).to_be_disabled()
     expect(page.get_by_role("button", name="Other")).to_be_enabled()
@@ -846,7 +825,7 @@ def test_two_quick_clicks_send_one_request(page: Page, how: str) -> None:
     expect(keep).to_be_focused()
     expect(page.locator(".toast")).to_have_text("Kept 2042")
     page.keyboard.press("Enter")
-    _until(page, lambda: len(marks.waiting) == 1)  # and again, when the first is through
+    until(page, lambda: len(marks.waiting) == 1)  # and again, when the first is through
 
 
 def _instant_marks(page: Page) -> list[str]:
@@ -883,13 +862,13 @@ def test_a_double_click_is_one_press(page: Page, times: int, counted: bool) -> N
     page.evaluate(BUTTON, "toast")
     keep = page.get_by_role("button", name="Keep")
     _clicks(page, keep, times, counted=counted)
-    _round_trip(page)
+    round_trip(page)
     assert len(marks) == 1
     page.get_by_role("button", name="Other").click()  # another button, straight away
-    _until(page, lambda: len(marks) == 2)
+    until(page, lambda: len(marks) == 2)
     page.wait_for_timeout(600)
     _clicks(page, keep, 1, counted=True)  # later: a press of its own
-    _until(page, lambda: len(marks) == 3)
+    until(page, lambda: len(marks) == 3)
 
 
 def test_a_slow_double_click_is_one_press_too(page: Page) -> None:
@@ -898,7 +877,7 @@ def test_a_slow_double_click_is_one_press_too(page: Page) -> None:
     _open(page)
     page.evaluate(BUTTON, "toast")
     _clicks(page, page.get_by_role("button", name="Keep"), 2, counted=True, gap=600)
-    _round_trip(page)
+    round_trip(page)
     assert len(marks) == 1
 
 
@@ -918,11 +897,11 @@ def test_a_double_click_never_confirms_what_it_opened(page: Page) -> None:
     }""")
     _clicks(page, page.get_by_role("button", name="Ask"), 2, counted=True)
     expect(page.get_by_role("dialog")).to_be_visible()
-    _round_trip(page)
+    round_trip(page)
     assert marks == []
     page.wait_for_timeout(600)
     page.get_by_role("button", name="Yes").click()
-    _until(page, lambda: len(marks) == 1)
+    until(page, lambda: len(marks) == 1)
 
 
 @pytest.mark.parametrize(("apart", "presses"), [(0, 1), (30, 1), (60, 2)])
@@ -942,11 +921,11 @@ def test_two_taps_of_a_finger(
         page.touchscreen.tap(x, y)
         page.wait_for_timeout(100)
         page.touchscreen.tap(x + apart, y)
-        _round_trip(page)
+        round_trip(page)
         assert len(marks) == presses
         page.wait_for_timeout(600)
         page.touchscreen.tap(x, y)
-        _until(page, lambda: len(marks) == presses + 1)
+        until(page, lambda: len(marks) == presses + 1)
     assert problems == []
 
 
@@ -960,8 +939,8 @@ def test_two_clicks_of_a_mouse_apart(page: Page) -> None:
     assert box is not None
     for apart in (20, 50):
         page.mouse.click(box["x"] + apart, box["y"] + 10)
-        _round_trip(page)
-    _until(page, lambda: len(marks) == 2)
+        round_trip(page)
+    until(page, lambda: len(marks) == 2)
 
 
 def _hold(page: Page, key: str) -> None:
@@ -969,7 +948,7 @@ def _hold(page: Page, key: str) -> None:
         page.keyboard.down(key)
         page.wait_for_timeout(15)
     page.keyboard.up(key)
-    _round_trip(page)
+    round_trip(page)
 
 
 @pytest.mark.parametrize("key", ["Enter", "Space", "NumpadEnter"])
@@ -983,8 +962,8 @@ def test_a_held_key_is_one_press(page: Page, key: str) -> None:
     for _ in range(2):
         expect(page.get_by_role("button", name="Keep")).to_be_enabled()  # the one before is through
         page.keyboard.press(key)
-        _round_trip(page)
-    _until(page, lambda: len(marks) == 3)
+        round_trip(page)
+    until(page, lambda: len(marks) == 3)
 
 
 @pytest.mark.parametrize("key", ["Enter", "Space"])
@@ -1010,8 +989,8 @@ def test_a_held_key_never_confirms_a_dialog(page: Page, key: str, opens: str) ->
     expect(page.get_by_role("dialog", name="Sure?")).to_be_visible()
     assert marks == []
     page.keyboard.press(key)  # a press of its own
-    _until(page, lambda: len(marks) == 1)
-    _round_trip(page)
+    until(page, lambda: len(marks) == 1)
+    round_trip(page)
     assert len(marks) == 1
 
 
@@ -1049,7 +1028,7 @@ def test_a_button_drawn_again_stays_busy(page: Page, by: str) -> None:
     keep = page.get_by_role("button", name="Keep")
     other = page.get_by_role("button", name="Other")
     keep.press("Enter")
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     page.evaluate("(by) => window.draw(by)", by)
     if by == "setScreen":
         expect(keep).to_be_disabled()
@@ -1058,12 +1037,12 @@ def test_a_button_drawn_again_stays_busy(page: Page, by: str) -> None:
     keep.focus()
     page.keyboard.press("Enter")
     page.evaluate("document.getElementById('Keep').click()")
-    _round_trip(page)
+    round_trip(page)
     assert len(marks.waiting) == 1
     marks.waiting.pop().fulfill(json={})
     expect(keep).to_be_enabled()
     page.keyboard.press("Enter")
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
 
 
 # A dialog whose action sends a mark, says so, and closes it, as a screen would write it.
@@ -1090,7 +1069,7 @@ def test_a_dialog_at_work_stays_open(page: Page, problems: list[str], focus: str
     dialog = page.get_by_role("dialog", name="First")
     cancel = dialog.get_by_role("button", name="Cancel")
     dialog.get_by_role("button", name="Yes").press("Enter")
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     expect(cancel).to_be_disabled()
     cancel.click(force=True)
     if focus == "page":
@@ -1098,14 +1077,14 @@ def test_a_dialog_at_work_stays_open(page: Page, problems: list[str], focus: str
     for _ in range(3):  # Chromium closes a dialog at the second Escape, whatever the page says
         page.keyboard.press("Escape")
     page.evaluate("document.querySelector('dialog').requestClose()")  # what Back is on a phone
-    _round_trip(page)
+    round_trip(page)
     expect(dialog).to_be_visible()
     marks.waiting.pop().fulfill(status=500, json={})
     expect(cancel).to_be_enabled()
     expect(dialog).to_be_visible()  # it failed, and now it can be closed
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.parametrize("focus", ["Yes", "Photos"])
@@ -1133,7 +1112,7 @@ def test_the_body_of_a_dialog_at_work_is_still(page: Page, focus: str) -> None:
         page.get_by_role("button", name="Yes").press("Enter")
     else:  # a browser that doesn't focus a button that is clicked
         page.evaluate("document.querySelector('.dialog-actions button').click()")
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     page.mouse.click(box["x"] + 5, box["y"] + 5)
     for key in ("Enter", "Tab", "Enter", "Tab", "Enter") if focus == "Yes" else ("Enter",):
         page.keyboard.press(key)
@@ -1154,13 +1133,13 @@ def test_an_action_closes_only_its_own_dialog(page: Page) -> None:
     first = page.get_by_role("dialog", name="First")
     second = page.get_by_role("dialog", name="Second")
     first.get_by_role("button", name="Yes").click()
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     page.evaluate("window.second()")  # waits for its turn
     expect(first).to_be_visible()
     expect(second).to_have_count(0)
     marks.waiting.pop().fulfill(json={})
     expect(second).to_be_visible()
-    _round_trip(page)
+    round_trip(page)
     expect(first).to_have_count(0)
     expect(second).to_be_visible()
     second.get_by_role("button", name="OK").press("Enter")
@@ -1176,7 +1155,7 @@ def test_a_new_address_waits_for_a_dialog_at_work(
     page.evaluate(FIRST)
     dialog = page.get_by_role("dialog", name="First")
     dialog.get_by_role("button", name="Yes").click()
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     page.evaluate("location.hash = '#/copies'")
     heading = page.get_by_role("heading", level=1, include_hidden=True)
     expect(heading).to_have_text("Copies")
@@ -1185,7 +1164,7 @@ def test_a_new_address_waits_for_a_dialog_at_work(
     expect(dialog).to_have_count(0)  # it belongs to the screen before
     expect(page.locator(".toast")).to_have_text("Kept 2042" if status == 200 else errors.UNEXPECTED)
     if status != 200:
-        _only_failed_requests(problems)
+        only_failed_requests(problems)
 
 
 def test_the_button_comes_back_after_an_error(page: Page, problems: list[str]) -> None:
@@ -1194,18 +1173,18 @@ def test_the_button_comes_back_after_an_error(page: Page, problems: list[str]) -
     page.evaluate(BUTTON, "break")
     keep = page.get_by_role("button", name="Keep")
     keep.click()
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     busy = {"error": {"code": "busy", "message": jobs.BUSY}}
     marks.waiting.pop().fulfill(status=409, json=busy)
     expect(page.locator(".toast")).to_have_text(jobs.BUSY)  # said without any more code
     expect(keep).to_be_enabled()
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
     # A mistake in our own code isn't hidden, but the button comes back too.
     keep.press("Enter")
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     marks.waiting.pop().fulfill(json={})
     expect(keep).to_be_enabled()
-    _until(page, lambda: bool(problems))
+    until(page, lambda: bool(problems))
     assert problems == ["page: broken"]
     problems.clear()
 
@@ -1217,12 +1196,12 @@ def test_a_dialogs_button_sends_one_request_too(page: Page, problems: list[str])
     page.evaluate("window.ask()")
     yes = page.get_by_role("dialog").get_by_role("button", name="Yes")
     yes.dblclick()
-    _round_trip(page)
+    round_trip(page)
     assert len(marks.waiting) == 1
     marks.waiting.pop().fulfill(status=500, json={})
     expect(yes).to_be_enabled()
     expect(page.locator("dialog .toast")).to_have_text(errors.UNEXPECTED)
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.parametrize(("then", "focused"), [("dialog", "Keep"), ("redraw", "Next")])
@@ -1231,7 +1210,7 @@ def test_the_focus_is_not_lost_while_a_button_works(page: Page, then: str, focus
     _open(page)
     page.evaluate(BUTTON, then)
     page.get_by_role("button", name="Keep").press("Enter")
-    _until(page, lambda: len(marks.waiting) == 1)
+    until(page, lambda: len(marks.waiting) == 1)
     marks.waiting.pop().fulfill(json={})
     expect(page.get_by_role("heading", name="Next")).to_be_visible()
     if then == "dialog":
@@ -1261,4 +1240,4 @@ def test_screenshots_of_the_notices(page: Page, problems: list[str]) -> None:
     _pass_time(page, lambda: page.get_by_role("button", name="Reload").count() == 1)
     _says(page, BACK)
     shoot(page, "back")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)

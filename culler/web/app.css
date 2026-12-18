@@ -166,6 +166,19 @@ p {
   }
 }
 
+/* Below 1360 px, with Every photo in the nav, the pills are closer and the active one shows no
+   count; its name keeps the count (aria-label, shell.js) for screen readers (ruling, 18 Dec).
+   The long shortcut line needs this room from 1280 px, where it comes back. */
+@media (max-width: 1359.98px) {
+  .nav-pill {
+    padding: var(--gap-6) var(--gap-8);
+  }
+
+  .nav-count {
+    display: none;
+  }
+}
+
 /* Grid */
 
 .grid {
@@ -796,11 +809,13 @@ p {
 
 /*
  * Motion, only in answer to an action (§10): a mark animates in, the next pile slides in from
- * the right. bursts.js sets `--since`, how long ago it began, so that a card drawn again
- * meanwhile goes on from there. With less motion asked for, none of this runs.
+ * the right (a set of copies too). bursts.js and copies.js set `--since`, how long ago it
+ * began, so that a card drawn again meanwhile goes on from there. With less motion asked for,
+ * none of this runs.
  */
 .pile-shot.just-marked .shot-badge,
-.pill-mark.just-marked {
+.pill-mark.just-marked,
+.copy-caption.just-marked {
   animation: mark-in var(--t-mark) var(--ease) var(--since, 0ms) backwards;
 }
 
@@ -875,6 +890,219 @@ p {
 .up-next .note {
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
+}
+
+/* Copies: a row each (sketch G). Folder in bold, file and size muted, then the caption. The
+   copy on show has the 3 px bar at its left edge; a copy set aside is struck, its words not
+   dimmed (they must stay easy to read: ruling, 18 Dec). */
+.copy-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+  max-height: 40vh;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+@media (min-width: 1280px) {
+  .copy-list {
+    flex: 1;
+    max-height: none;
+  }
+}
+
+.copy-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: var(--gap-4) var(--gap-4) var(--gap-4) var(--gap-10);
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.copy-row::before {
+  content: "";
+  position: absolute;
+  top: var(--gap-4);
+  bottom: var(--gap-4);
+  left: 0;
+  width: 3px;
+  border-radius: var(--r-pill);
+}
+
+.copy-row[aria-pressed="true"]::before {
+  background: var(--ink);
+}
+
+.copy-folder {
+  font-weight: 800;
+}
+
+.copy-file {
+  color: var(--muted);
+}
+
+.copy-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-4);
+  font-weight: 700;
+}
+
+.copy-row.pick .copy-caption {
+  color: var(--keep-text);
+}
+
+.copy-row.kept .copy-caption {
+  color: var(--ink);
+}
+
+.copy-row.set-aside :is(.copy-folder, .copy-file) {
+  text-decoration: line-through;
+}
+
+.copy-row.set-aside .copy-caption {
+  color: var(--set-aside);
+}
+
+/* Up next on Copies: one square picture, half as wide as the card's two would be. */
+.next-copy {
+  grid-template-columns: minmax(0, 1fr);
+  width: calc((100% - var(--gap-6)) / 4);
+}
+
+/* Every photo (sketches H, I and J). The grid is at most 75% of the window high and scrolls
+   inside itself; its tiles are Bursts' shots, with the file name under each. */
+.grid:has(> .photo-grid) {
+  align-content: start; /* with few photos, the cards keep their own height */
+}
+
+.photo-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+  min-height: 0;
+  max-height: 75vh;
+}
+
+.grid-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap-4) var(--gap-10);
+}
+
+.grid-head h1 {
+  margin: 0;
+}
+
+.grid-library {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+}
+
+.photo-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  align-content: start;
+  gap: var(--gap-10);
+  flex: 1;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-8);
+}
+
+.page-count {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+.pager-moves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+  margin-left: auto;
+}
+
+/* The selected photo: the whole picture, 3:2, then what it is and how to decide. */
+.selected-photo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+}
+
+.selected-photo .photo-frame {
+  flex: none;
+  aspect-ratio: 3 / 2;
+}
+
+.selected-name {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.selected-folder {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+/* Filters: native selects as secondary pills, each with its label above it. */
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-10) var(--gap-22);
+}
+
+.filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.filter label {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.filter select {
+  max-width: 100%;
+  padding: var(--pad-button-small);
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-button);
 }
 
 .pile-state {

@@ -66,7 +66,7 @@ Contrast: all text pairs pass WCAG AA (4.5:1). `--set-aside` and `--keep-text` o
 ## 6. Layout
 
 ### Top bar (every screen)
-Height ~56 px, `--card` with bottom border. Left: logo (ink dot with a sun crescent, "Culler" 19/900). Middle: nav pills (Home, Bursts, Copies, Soft, Keepers, Holding area); the active pill is filled `--ink` with the remaining count ("58 left"). Right: shortcut hints for the current screen.
+Height ~56 px, `--card` with bottom border. Left: logo (ink dot with a sun crescent, "Culler" 19/900). Middle: nav pills (Home, Bursts, Copies, Soft, Keepers, Holding area, Every photo; Every photo added in 6c-1, sketch L, approved 18 Dec 2026, address `#/photos`); the active pill is filled `--ink` with the remaining count ("58 left"; on Every photo the photos of the library shown, "52,310 photos"). Below 1360 px the pills sit closer (6 × 8 padding) and the active pill shows its name only, the count staying in its accessible name, so the bar stays one row with seven pills. Right: shortcut hints for the current screen.
 
 ### Bento grid
 12 columns, `repeat(12, minmax(0,1fr))`, auto rows, 14 px gap, fills the window height. Reference layout (Bursts, ≥1280 px wide):
@@ -161,6 +161,29 @@ The reference layout in §6, one pile at a time. Bursts and lookalikes are one l
 - **Keys (B8).** P, X, A and S, shown in the top bar only with a pile on screen: "Shortcuts: **P** keep, **X** set aside, **A** keep our pick, **S** sharp areas" from 1280 px, and below it the shorter "**P** keep · **X** set aside · **A** our pick · **S** sharp", so the top bar stays one row (approved by the user on 18 Dec 2026). From 900 to 1279 px the bar's gaps are 6 px. A held key, a key with Ctrl, Cmd or Alt, a key typed in a field or pressed under a dialog does nothing.
 - **States (sketch D).** "Not known yet" (Culler hasn't finished sorting, and no sorted library has a pile), "No bursts or lookalikes", "Every pile is decided" with "Kept {n}, set aside {n}. Nothing is deleted until you say so." and "Go through them again".
 - **Home (sketch E).** The Bursts and Lookalikes cards say "Go through them", a link to this screen, when their number is shown and above 0.
+
+### Copies (as built in Phase 6c-1, sketches F, G and K approved 18 Dec 2026)
+
+Bursts' grid (C12): the copy on show `span-7 rows-3`; title, the copies and Decide `span-5` on the right; Space you'll get back (`span-7`) and Up next (`span-5`) below. At 1440 × 900 with three copies the page doesn't scroll; 900 to 1279 px and below 900 px as Bursts (the decide card sticks to the bottom below 900).
+
+- **Which sets (C4).** As Bursts: the sorted libraries in the order they were added, their copy sets in id order, "{n} of {total}" across them. The screen opens at the first set with a copy without a mark; Next set goes to the next one left and wraps; Back as in Bursts; "Go through them again" walks every set until the screen is left. Each request asks for two sets.
+- **Title card (sketch F).** "12 of 1,240" and the day of our pick, the title "Three copies of DSCF2042", the line "The same photo, byte for byte, in three places. Keep one and set the others aside.", then Back and Next set.
+- **The copies (sketch G).** One row per copy, our pick first, each a button (`aria-pressed` on the copy on show, the 3 px `--ink` bar at its left). Line 1 the folder in bold (the library's name for its top folder), line 2 the file name and size in `--muted`, line 3 the caption: "Our pick" in `--keep-text`, "Kept" with a check, or "Set aside" in `--set-aside` with folder and name struck through. The words of a row set aside are not dimmed (55% would bring them under 4.5:1; ruling of 18 Dec 2026). A long list scrolls inside its card. A row's name starts with what it shows (C11): "2024/Wedding, DSCF2042.JPG, 24 MB, Set aside".
+- **The copy on show.** As Bursts' big photo (thumbnail, then preview, never dimmed): "Our pick" top left on our pick, "Kept" or "Set aside" top right once decided. Reason line: bold file name, then why our pick (C3): "is our pick: it has its RAW file with it.", "… it has an edits file (XMP) beside it.", "… it is the oldest copy.", "is our pick. The copies are all the same."; another copy: "is the same photo as {our pick's name} in {its folder}."
+- **Decide (C7).** "Keep this copy, set the others aside" (A) keeps the copy on show, sets the others without a mark aside, and the next set slides in. "Keep this one" (P) and "Set this one aside" (X) mark the copy on show and move to the next copy without a mark; the set stays. Toasts: "Kept the copy in 2024/Wedding, set aside 2 copies", "Set aside 2 copies", "Kept the copy in 2024/Wedding", "Set aside the copy in 2024/Wedding". A set changed meanwhile: "These copies changed. Look at them again." and the same place loads again. Marks only: nothing moves on disk.
+- **Bottom row (sketch F).** Space you'll get back: "From these copies" (every copy but the one on show), "From every copy", "Set aside so far". Up next: our pick of the next set and "2 copies, in 2023/Trip", or "Nothing after this one."
+- **Keys.** P, X and A, shown only with a set on screen: "Shortcuts: **P** keep, **X** set aside, **A** keep this copy" from 1280 px, "**P** keep · **X** set aside · **A** this copy" below. The nav pill: "Copies 58 left".
+- **States (sketch K).** "Not known yet", "No copies" ("Culler found no photos you have more than once."), "Every copy is decided" ("Kept {n}, set aside {n}. Nothing is deleted until you say so." and "Go through them again"). Home's Copies card says "Go through them", a link here, when its number is shown and above 0.
+
+### Every photo (as built in Phase 6c-1, sketches H, I, J and L approved 18 Dec 2026)
+
+The grid `span-7 rows-3` (at most 75% of the window high, scrolling inside), the selected photo `span-5 rows-3`, the filters `span-12` below. From 900 to 1279 px the grid and the selected photo are full width; below 900 px one column.
+
+- **Pages (C8, C9).** One library at a time (the first, or the one chosen in Filters), 120 photos a page in the order they were taken (then by id; photos without a time last). "Photos 121–240 of 52,310", "Previous page" and "Next page". The screen never holds more than one page; thumbnails load lazily. A changed filter goes to page 1 and announces "{n} photos". A library looked through again loads the same page again.
+- **Tiles (sketch H).** The picture on its mat (3:2, radius 9), the name under it; a photo kept has the check, one set aside is at 55% and struck through (§7). The selected tile has the `--ink` bar under its picture and `aria-pressed`. A tile's name is its name, then its mark (C11).
+- **Selected photo (sketch I).** The picture (never dimmed) with the mark pill, the bold file name, its folder (the library's name for its top folder), the B7 lines, then "Keep" (P) and "Set aside" (X) and "Nothing is deleted until you say so.". A mark changes the tile in place; the page keeps its photos until the user changes page or filter. With none: "Choose a photo to see it here."
+- **Filters (sketch J).** Native selects with a label above: Library (only with more than one), When ("Any time", "June 2024 (312)", …, "No date (4)"), Camera ("Any camera", "FUJIFILM X-T5 (900)", …, "Camera not known (12)") and Show ("Everything", "Kept", "Set aside", "No mark yet"; in place of §8's rating filter until Culler has ratings). Nothing to show: "No photos match these filters." with the filters as chosen; an empty library: "No photos found."
+- **Keys.** P and X, only with a photo selected: "Shortcuts: **P** keep, **X** set aside" from 1280 px, "**P** keep · **X** set aside" below. Keys typed in a select are the select's.
 
 ### Choosing a folder (approved 17 Dec 2026, "One list")
 

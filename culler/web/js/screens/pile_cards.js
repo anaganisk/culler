@@ -38,14 +38,31 @@ export function shortNames(photos) {
   return new Map(photos.map((photo, i) => [photo.id, alike ? parts[i][2] : stems[i]]));
 }
 
-/** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
-export function altText(photo, pick) {
+/** ["our pick", "kept"]: what a photo is, in words. */
+function states(photo, pick) {
   const state = [
     photo.id === pick && "our pick",
     photo.mark === "keep" && "kept",
     photo.mark === "set_aside" && "set aside",
   ];
-  return [stem(photo.name), ...state].filter(Boolean).join(", ");
+  return state.filter(Boolean);
+}
+
+/** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
+export function altText(photo, pick) {
+  return [stem(photo.name), ...states(photo, pick)].join(", ");
+}
+
+/**
+ * C11: a button's name starts with what it shows, so that a name said aloud finds it (WCAG
+ * 2.5.3). The `visible` texts in order, then those of `extra` not said yet (in any case).
+ */
+export function buttonName(visible, extra) {
+  const said = [];
+  for (const text of [...visible, ...extra]) {
+    if (text && !said.some((one) => one.toLowerCase() === text.toLowerCase())) said.push(text);
+  }
+  return said.join(", ");
 }
 
 const order = (t) =>
@@ -83,7 +100,7 @@ export function pileWords(pile, thisYear) {
   };
 }
 
-function check() {
+export function check() {
   return svg(
     "svg",
     { class: "check", viewBox: "0 0 16 16", "aria-hidden": "true" },
@@ -91,11 +108,13 @@ function check() {
   );
 }
 
-/** A picture that can't be had leaves the mat, never a broken picture. */
-function thumbnail(photo, alt) {
+/** A picture that can't be had leaves the mat, never a broken picture. `lazy`: it is loaded
+ * only when it is about to be seen. */
+export function thumbnail(photo, alt, { lazy = false } = {}) {
   if (!photo.has_thumb) return null;
   return el("img", {
     alt,
+    loading: lazy ? "lazy" : null, // before `src`, or it is loaded at once
     src: `/api/photos/${photo.id}/thumb`,
     onerror: ({ target }) => target.remove(),
   });
@@ -105,12 +124,10 @@ function thumbnail(photo, alt) {
  * The big photo: `picture` is its img, which bursts.js keeps from one drawing to the next, and
  * `overlay` what lies on the picture, such as the sharp areas. `message` takes the place of the
  * reason when the photo can't be shown, and `more` follows it. `tools` go at the right of the
- * reason line.
+ * reason line. `name`, in bold before the reason, is the file name without its extension unless
+ * given.
  */
-export function photoCard({ photo, pick, picture, overlay, message, more, tools = [] }) {
-  const mark =
-    (photo.mark === "keep" && el("span", { class: "pill pill-mark kept" }, check(), "Kept")) ||
-    (photo.mark === "set_aside" && el("span", { class: "pill pill-mark set-aside" }, "Set aside"));
+export function photoCard({ photo, pick, picture, overlay, message, more, tools = [], name }) {
   return el(
     "section",
     { class: "card span-7 rows-3 roomy pile-photo" },
@@ -121,7 +138,7 @@ export function photoCard({ photo, pick, picture, overlay, message, more, tools 
       picture,
       overlay,
       photo.id === pick && el("span", { class: "pill pill-pick" }, "Our pick"),
-      mark,
+      markPill(photo),
     ),
     el(
       "div",
@@ -129,13 +146,25 @@ export function photoCard({ photo, pick, picture, overlay, message, more, tools 
       el(
         "p",
         { class: "reason" },
-        el("b", {}, stem(photo.name)),
+        el("b", {}, name ?? stem(photo.name)),
         " ",
         el("span", {}, [message ?? photo.line, more].filter(Boolean).join(" ")),
       ),
       ...tools,
     ),
   );
+}
+
+/** The user's own mark, top right on a big photo (sketch C): "Kept" with a check, or "Set
+ * aside". Nothing without one. */
+export function markPill(photo) {
+  if (photo.mark === "keep") {
+    return el("span", { class: "pill pill-mark kept" }, check(), "Kept");
+  }
+  if (photo.mark === "set_aside") {
+    return el("span", { class: "pill pill-mark set-aside" }, "Set aside");
+  }
+  return null;
 }
 
 /**
@@ -162,20 +191,22 @@ export function sharpButton({ on, off, onToggle }) {
   return button;
 }
 
+/** A small pill such as Back or Next pile: off (`aria-disabled`) without an `action`. */
+export function moveButton(id, label, action) {
+  const button = el(
+    "button",
+    { class: "btn btn-small", id, type: "button", onclick: action ?? undefined },
+    label,
+  );
+  if (!action) {
+    button.classList.add("off");
+    button.ariaDisabled = "true";
+  }
+  return button;
+}
+
 /** Sketch A. `onBack` is off without a pile to go back to, `onNext` without another pile. */
 export function titleCard({ place, total, words, onBack, onNext }) {
-  const move = (id, label, action) => {
-    const button = el(
-      "button",
-      { class: "btn btn-small", id, type: "button", onclick: action ?? undefined },
-      label,
-    );
-    if (!action) {
-      button.classList.add("off");
-      button.ariaDisabled = "true";
-    }
-    return button;
-  };
   return el(
     "section",
     { class: "card span-5 pile-title" },
@@ -190,8 +221,8 @@ export function titleCard({ place, total, words, onBack, onNext }) {
     el(
       "div",
       { class: "pile-moves" },
-      move("back", "Back", onBack),
-      move("next-pile", "Next pile", onNext),
+      moveButton("back", "Back", onBack),
+      moveButton("next-pile", "Next pile", onNext),
     ),
   );
 }
@@ -213,7 +244,10 @@ export function shotsCard({ pile, shown, onChoose }) {
         id: `shot-${photo.id}`,
         type: "button",
         // One name, said once: the picture inside has none of its own (alt="").
-        "aria-label": altText(photo, pile.pick_photo_id),
+        "aria-label": buttonName(
+          [names.get(photo.id), photo.note],
+          [stem(photo.name), ...states(photo, pile.pick_photo_id)],
+        ),
         "aria-pressed": String(photo.id === shown),
         onclick: () => onChoose(photo.id),
       },
@@ -237,11 +271,19 @@ export function shotsCard({ pile, shown, onChoose }) {
   );
 }
 
+const DECIDE = {
+  primary: "Keep our pick, set the rest aside",
+  keep: "Keep this one",
+  setAside: "Set this one aside",
+};
+
 /**
- * The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick, and
- * `busy`, the id of the button whose action runs.
+ * The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick,
+ * `busy`, the id of the button whose action runs, and `labels`, their words: {primary, keep,
+ * setAside}, those of Bursts when left out.
  */
 export function decideCard(actions = {}) {
+  const labels = { ...DECIDE, ...actions.labels };
   const button = (id, look, label, onclick) => {
     const busy = actions.busy === id ? "true" : null;
     return el("button", { class: look, id, type: "button", onclick, ariaDisabled: busy }, label);
@@ -250,12 +292,12 @@ export function decideCard(actions = {}) {
     "section",
     { class: "card span-5 decide" },
     el("h2", { class: "visually-hidden" }, "Decide"),
-    button("keep-pick", "btn btn-primary", "Keep our pick, set the rest aside", actions.keepPick),
+    button("keep-pick", "btn btn-primary", labels.primary, actions.keepPick),
     el(
       "div",
       { class: "decide-pair" },
-      button("keep-one", "btn", "Keep this one", actions.keep),
-      button("set-aside-one", "btn btn-set-aside", "Set this one aside", actions.setAside),
+      button("keep-one", "btn", labels.keep, actions.keep),
+      button("set-aside-one", "btn btn-set-aside", labels.setAside, actions.setAside),
     ),
     el("p", { class: "reassure" }, REASSURE),
   );
@@ -279,6 +321,12 @@ export function soFarCard({ kept, setAside, bytes }) {
 
 /** B7, a line each. `photo` has `files` once GET /api/photos/{id} has answered. */
 export function aboutCard(photo) {
+  const title = el("h2", {}, "About this shot");
+  return el("section", { class: "card span-3" }, title, aboutLines(photo));
+}
+
+/** B7's lines on their own: the camera, when, the size in pixels, and the files. */
+export function aboutLines(photo) {
   const taken = parseTaken(photo.taken_at);
   const lines = [
     photo.camera || "Camera not known",
@@ -286,12 +334,8 @@ export function aboutCard(photo) {
     photo.width && photo.height && `${number(photo.width)} × ${number(photo.height)} pixels`,
     photo.files && filesLine(photo.files),
   ];
-  return el(
-    "section",
-    { class: "card span-3" },
-    el("h2", {}, "About this shot"),
-    el("div", { class: "about-lines" }, ...lines.filter(Boolean).map((line) => el("p", {}, line))),
-  );
+  const shown = lines.filter(Boolean).map((line) => el("p", {}, line));
+  return el("div", { class: "about-lines" }, ...shown);
 }
 
 /** "RAW + JPEG, 48 MB" */

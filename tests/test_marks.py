@@ -170,6 +170,74 @@ def test_keep_pick_goes_by_the_pile_as_it_is_shown(rows: Rows) -> None:
         marks.keep_pick(rows.catalog, pile, best, [best])
 
 
+# --- Keep this copy -------------------------------------------------------------------------
+
+
+def make_copies(rows: Rows, *given: int) -> tuple[int, list[int]]:
+    """A copy set with these marks. Its first photo is the keeper."""
+    library = rows.library()
+    photos = [rows.photo(library, flag=flag) for flag in given]
+    return rows.copies(library, photos, photos[0]), photos
+
+
+def test_keep_copy_keeps_it_and_sets_the_rest_aside(rows: Rows) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, NONE, NONE)
+    rows.photo(1)  # not in the set
+    result = marks.keep_copy(rows.catalog, copy_set, a, [c, b, a])  # in any order
+    assert result == marks.KeepPickResult(kept=[a], set_aside=[b, c])
+    assert flags(rows.catalog) == [KEEP, SET_ASIDE, SET_ASIDE, NONE]
+    assert marks.keep_copy(rows.catalog, copy_set, a, [a, b, c]) == marks.KeepPickResult([], [])
+
+
+def test_keep_copy_keeps_a_copy_that_was_set_aside(rows: Rows) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, SET_ASIDE, NONE)
+    result = marks.keep_copy(rows.catalog, copy_set, b, [a, b, c])
+    assert result == marks.KeepPickResult(kept=[b], set_aside=[a, c])
+    assert flags(rows.catalog) == [SET_ASIDE, KEEP, SET_ASIDE]
+
+
+def test_keep_copy_leaves_other_marks(rows: Rows) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, NONE, KEEP)
+    result = marks.keep_copy(rows.catalog, copy_set, a, [a, b, c])
+    assert result == marks.KeepPickResult(kept=[a], set_aside=[b])
+    assert flags(rows.catalog) == [KEEP, SET_ASIDE, KEEP]
+
+
+def test_keep_copy_refuses_anything_but_the_set_as_it_is(rows: Rows) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, NONE, NONE)
+    stranger = rows.photo(1)
+    for set_id, photo, ids in (
+        (copy_set + 1, a, [a, b, c]),  # no such set
+        (copy_set, a, [a, b]),  # one more has joined
+        (copy_set, a, [a, b, c, stranger]),  # one has left
+        (copy_set, a, [a, b, stranger]),
+        (copy_set, a, [a, b, b]),
+        (copy_set, stranger, [a, b, c]),  # not one of them
+        (copy_set, a, []),
+    ):
+        with pytest.raises(marks.CopiesChanged):
+            marks.keep_copy(rows.catalog, set_id, photo, ids)
+    rows.hold(1, c)  # held copies are not shown
+    with pytest.raises(marks.CopiesChanged):
+        marks.keep_copy(rows.catalog, copy_set, a, [a, b, c])
+    rows.hold(1, b)  # one copy is no set
+    with pytest.raises(marks.CopiesChanged):
+        marks.keep_copy(rows.catalog, copy_set, a, [a])
+    assert flags(rows.catalog) == [NONE] * 4
+
+
+def test_a_copy_set_is_compared_in_the_transaction_that_marks_it(rows: Rows) -> None:
+    copy_set, (a, b, c) = make_copies(rows, NONE, NONE, NONE)
+    with pytest.raises(marks.CopiesChanged):
+        _while_waiting(
+            rows.catalog,
+            "DELETE FROM copy_members WHERE photo_id = ?",
+            (c,),
+            lambda: marks.keep_copy(rows.catalog, copy_set, a, [a, b, c]),
+        )
+    assert flags(rows.catalog) == [NONE] * 3
+
+
 def _while_waiting(
     catalog: Catalog, change: str, args: tuple[int, ...], mark: Callable[[], object]
 ) -> None:

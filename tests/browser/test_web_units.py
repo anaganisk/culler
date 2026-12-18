@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from playwright.sync_api import Browser, Page
 
 from tests.browser.conftest import shell_only
+from tests.browser.helpers import only_failed_requests, until
+from tests.fixtures.images import encode_jpeg, scene
 
 pytestmark = pytest.mark.browser
 
@@ -211,3 +213,347 @@ def test_the_hill_is_the_same_on_any_screen(page: Page) -> None:
         "No piles to go through",
         True,
     ]
+
+
+BUTTON_NAME: Final = """async ([visible, extra]) =>
+  (await import("/app/js/screens/pile_cards.js")).buttonName(visible, extra)"""
+
+
+def test_button_name(page: Page) -> None:
+    """C11: what is shown, in order, then what isn't said yet (WCAG 2.5.3 label in name)."""
+    ready(page)
+    cases = [
+        (["2042", "Our pick"], ["DSCF2042", "our pick", "kept"], "2042, Our pick, DSCF2042, kept"),
+        (["DSCF2042", "A hair softer"], ["DSCF2042"], "DSCF2042, A hair softer"),
+        (["2043", "Softer"], ["DSCF2043", "Set aside", "SET ASIDE"],
+         "2043, Softer, DSCF2043, Set aside"),
+        (["Wedding"], [], "Wedding"),
+    ]  # fmt: skip
+    for visible, extra, name in cases:
+        assert page.evaluate(BUTTON_NAME, [visible, extra]) == name
+
+
+DECIDE_WORDS: Final = """async (labels) => {
+  const { decideCard } = await import("/app/js/screens/pile_cards.js");
+  const card = decideCard(labels === null ? {} : { labels });
+  return [...card.querySelectorAll("button")].map((b) => [b.id, b.textContent]);
+}"""
+
+
+def test_decide_card_labels(page: Page) -> None:
+    """Bursts' words unless a screen gives its own; the ids, and so the keys, stay."""
+    ready(page)
+    assert page.evaluate(DECIDE_WORDS, None) == [
+        ["keep-pick", "Keep our pick, set the rest aside"],
+        ["keep-one", "Keep this one"],
+        ["set-aside-one", "Set this one aside"],
+    ]
+    labels = {"primary": "Keep this copy, set the others aside"}
+    assert page.evaluate(DECIDE_WORDS, labels) == [
+        ["keep-pick", "Keep this copy, set the others aside"],
+        ["keep-one", "Keep this one"],
+        ["set-aside-one", "Set this one aside"],
+    ]
+
+
+WALK_SETS: Final = """async () => {
+  const { openWalk } = await import("/app/js/walk.js");
+  const libraries = [{ id: 7, copy_sets: 3 }, { id: 8, copy_sets: 2 }];
+  const walk = openWalk({ list: "sets", libraries: () => libraries });
+  const found = await walk.find(null, false);
+  return [found.place, found.item.one.id, found.item.place, found.item.total, found.next];
+}"""
+
+
+def test_walking_copy_sets(page: Page) -> None:
+    """C10: the same walk over copy sets, from their own address, two at a time."""
+    ready(page)
+    asked: list[str] = []
+
+    def answer(route: Any) -> None:
+        asked.append(route.request.url.split("/api/")[1])
+        if "/libraries/7/" in route.request.url:  # the second of its three sets is left
+            route.fulfill(json={"sets": [{"id": 30, "place": 2, "left": True}], "total": 3})
+        else:
+            route.fulfill(json={"sets": [{"id": 80, "place": 1, "left": True}], "total": 2})
+
+    page.route("**/api/libraries/*/copies?*", answer)
+    assert page.evaluate(WALK_SETS) == [
+        {"library": 7, "after": 0},
+        30,
+        2,
+        5,
+        {"one": {"id": 80, "place": 1, "left": True}, "after": 0, "library": 8},
+    ]
+    assert asked == [
+        "libraries/7/copies?left_only=true&limit=2",
+        "libraries/8/copies?left_only=true&limit=2",
+    ]
+
+
+def test_a_walk_with_nothing_shown_goes_nowhere(page: Page) -> None:
+    ready(page)
+    got = page.evaluate("""async () => {
+      const { openWalk } = await import("/app/js/walk.js");
+      const walk = openWalk({ list: "piles", libraries: () => [] });
+      return [walk.next(), walk.back()];
+    }""")
+    assert got == [{"from": None, "to": None}, None]
+
+
+class SetsFake:
+    """GET /copies as the server answers it, for the walk only: sets in id order, `place` among
+    all of the library's, `left_only`, `after`, `limit`, and the whole library's `total`."""
+
+    def __init__(self, page: Page, sets: dict[int, list[int]]) -> None:
+        self.sets = sets  # library id -> its set ids
+        self.decided: set[int] = set()
+        self.asked: list[str] = []
+        page.route("**/api/libraries/*/copies?*", self._answer)
+
+    def _answer(self, route: Any) -> None:
+        url = route.request.url
+        self.asked.append(url.split("/api/libraries/")[1])
+        query = dict(part.split("=") for part in url.split("?")[1].split("&"))
+        mine = self.sets[int(url.split("/api/libraries/")[1].split("/")[0])]
+        after = int(query.get("after", 0))
+        assert query["limit"] == "2"
+        shown = [
+            {"id": one, "place": n, "left": one not in self.decided}
+            for n, one in enumerate(mine, 1)
+            if one > after and (query["left_only"] == "false" or one not in self.decided)
+        ]
+        route.fulfill(json={"sets": shown[:2], "total": len(mine)})
+
+
+WALK_STEPS: Final = """async (steps) => {
+  const { openWalk } = await import("/app/js/walk.js");
+  window.walk ??= openWalk({ list: "sets", libraries: () => window.libraries });
+  const out = [];
+  for (const [step, arg] of steps) {
+    if (step === "find") {
+      const found = await window.walk.find(arg, false);
+      window.found = found;
+      out.push(found && [found.item.one.id, found.item.place, found.item.total,
+                         found.next?.one.id ?? null]);
+    } else if (step === "exact") {
+      const found = await window.walk.find(arg, true);
+      window.found = found;
+      out.push(found && [found.item.one.id, found.item.place, found.next?.one.id ?? null]);
+    } else if (step === "show") {
+      window.walk.show(window.found, window.from ?? null);
+      out.push(window.walk.history.map((one) => one.id));
+    } else if (step === "next") {
+      const { from, to } = window.walk.next();
+      window.from = from;
+      window.to = to;
+      out.push([from, to]);
+    } else if (step === "back") {
+      window.to = window.walk.back();
+      out.push(window.to);
+    } else if (step === "review") {
+      window.walk.review(arg);
+      out.push(window.walk.history.length);
+    }
+  }
+  return out;
+}"""
+
+
+def _steps(page: Page, *steps: tuple[str, Any]) -> list[Any]:
+    return page.evaluate(WALK_STEPS, [list(step) for step in steps])  # type: ignore[no-any-return]
+
+
+def test_walking_copy_sets_on_back_and_again(page: Page) -> None:
+    """C4 and C10 for sets: next goes to the next set left and wraps round, Back to the very
+    set shown before, decided or not, and "Go through them again" walks every set."""
+    ready(page)
+    fake = SetsFake(page, {7: [30, 31, 32], 8: [80, 81]})
+    fake.decided = {31}
+    page.evaluate("window.libraries = [{ id: 7, copy_sets: 3 }, { id: 8, copy_sets: 2 }]")
+    to = "window.to"
+    # 30, then 32 (31 is decided), then 80 in the next library.
+    assert _steps(page, ("find", None), ("show", None)) == [[30, 1, 5, 32], []]
+    assert _steps(page, ("next", None)) == [
+        [{"library": 7, "after": 29, "id": 30}, {"library": 7, "after": 30}]
+    ]
+    assert _steps(page, ("find", page.evaluate(to)), ("show", None)) == [[32, 3, 5, 80], [30]]
+    assert _steps(page, ("next", None)) == [
+        [{"library": 7, "after": 31, "id": 32}, {"library": 8, "after": 0}]
+    ]
+    assert _steps(page, ("find", page.evaluate(to)), ("show", None)) == [[80, 4, 5, 81], [30, 32]]
+    # Off the end of the last library: round to the first set left.
+    _steps(page, ("next", None))
+    assert _steps(page, ("find", page.evaluate(to)), ("show", None))[0] == [81, 5, 5, 30]
+    assert _steps(page, ("next", None))[0][1] == {"library": 7, "after": 0}
+
+    # Back: the very set, even once it is decided, then the one before it.
+    fake.decided |= {32}
+    assert _steps(page, ("back", None)) == [{"library": 8, "after": 79, "id": 80}]
+    assert _steps(page, ("back", None)) == [{"library": 7, "after": 31, "id": 32}]
+    assert _steps(page, ("exact", page.evaluate(to))) == [[32, 3, 80]]
+    assert fake.asked[-2] == "7/copies?left_only=false&after=31&limit=2"
+    # A set that has gone: the first one left after where it was.
+    fake.sets[7] = [30, 31]
+    gone = {"library": 7, "after": 31, "id": 32}
+    assert _steps(page, ("exact", gone)) == [[80, 4, 81]]
+    assert _steps(page, ("back", None)) == [{"library": 7, "after": 29, "id": 30}]
+    assert _steps(page, ("back", None)) == [None]
+
+    # Go through them again: every set from the first, decided or not; Back starts again.
+    fake.decided = {30, 31, 80, 81}
+    fake.asked.clear()
+    assert _steps(page, ("find", None)) == [None]  # nothing left
+    assert _steps(page, ("review", True), ("find", None)) == [0, [30, 1, 4, 31]]
+    assert fake.asked[-1] == "7/copies?left_only=false&limit=2"
+    assert _steps(page, ("show", None), ("next", None))[1][1] == {"library": 7, "after": 30}
+    assert _steps(page, ("review", False), ("back", None)) == [0, None]
+
+
+NAMED_SHOTS: Final = """async (pile) => {
+  const { shotsCard } = await import("/app/js/screens/pile_cards.js");
+  const card = shotsCard({ pile, shown: pile.pick_photo_id, onChoose: () => {} });
+  return [...card.querySelectorAll("button")].map((b) => [
+    b.getAttribute("aria-label"), b.querySelector(".pile-shot-note").textContent]);
+}"""
+
+
+def test_button_names_of_a_pick_with_another_note(page: Page) -> None:
+    """C11: "our pick" is said once the note isn't exactly "Our pick", and a pick without a
+    note (a 422 for its file) is still named by its name and that it is our pick."""
+    ready(page)
+    cases = [
+        (["2042", "Our pick."], ["DSCF2042", "our pick"], "2042, Our pick., DSCF2042, our pick"),
+        (["2042", "Culler couldn't open it"], ["DSCF2042", "our pick", "kept"],
+         "2042, Culler couldn't open it, DSCF2042, our pick, kept"),
+        (["2042", None], ["DSCF2042", "our pick"], "2042, DSCF2042, our pick"),
+        (["2042", ""], ["DSCF2042", "our pick"], "2042, DSCF2042, our pick"),
+    ]  # fmt: skip
+    for visible, extra, name in cases:
+        assert page.evaluate(BUTTON_NAME, [visible, extra]) == name
+
+    def photo(photo_id: int, note: str | None, mark: str = "none") -> dict[str, Any]:
+        return {"id": photo_id, "name": f"DSCF{photo_id}.JPG", "note": note, "mark": mark,
+                "has_thumb": False}  # fmt: skip
+
+    pile = {
+        "pick_photo_id": 2042,
+        "photos": [photo(2042, "Culler couldn't open it", "keep"), photo(2043, None)],
+    }
+    assert page.evaluate(NAMED_SHOTS, pile) == [
+        ["2042, Culler couldn't open it, DSCF2042, our pick, kept", "Culler couldn't open it"],
+        ["2043, DSCF2043", ""],
+    ]
+    pile = {"pick_photo_id": 2042, "photos": [photo(2042, None), photo(2043, "Softer")]}
+    assert page.evaluate(NAMED_SHOTS, pile)[0] == ["2042, DSCF2042, our pick", ""]
+
+
+PREVIEWS: Final = """async (id) => {
+  const { openPreviews } = await import("/app/js/previews.js");
+  window.told = [];
+  window.previews = openPreviews({ onMessage: (one) => window.told.push(one) });
+  const img = window.previews.bigPicture({ id, has_thumb: true }, "DSCF2042, our pick");
+  document.body.append(img);
+  window.previews.load(id);
+  return [img.getAttribute("src"), img.alt];
+}"""
+
+
+def test_the_big_picture_shared_by_the_screens(page: Page, problems: list[str]) -> None:
+    """B6, once for Bursts and Copies: the thumbnail, then the preview; busy is asked again;
+    a file that can't be read says why; nothing is asked for once closed."""
+    ready(page)
+    asked: list[int] = []
+    plan: dict[int, list[tuple[int, Any]]] = {
+        1: [(503, {"error": {"code": "busy_pictures", "message": "Busy."}})],
+        2: [(422, {"error": {"code": "unreadable", "message": "It is damaged."}})] * 2,
+    }
+
+    def answer(route: Any) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        asked.append(photo)
+        if plan.get(photo):
+            status, body = plan[photo].pop(0)
+            route.fulfill(status=status, json=body)
+        else:
+            route.fulfill(body=_picture(), content_type="image/jpeg")
+
+    page.route("**/api/photos/*/preview", answer)
+    page.route("**/api/photos/*/thumb", lambda route: route.fulfill(body=_picture()))
+    assert page.evaluate(PREVIEWS, 1) == ["/api/photos/1/thumb", "DSCF2042, our pick"]
+    until(
+        page, lambda: page.evaluate("document.querySelector('body > img').src").endswith("/preview")
+    )
+    assert asked == [1, 1, 1]  # the picture and why, then again a second later
+
+    page.evaluate(PREVIEWS, 2)
+    until(page, lambda: page.evaluate("window.told.length") == 1)
+    assert page.evaluate("[window.told, window.previews.message(2)]") == [[2], "It is damaged."]
+    page.evaluate("window.previews.load(2)")  # asked once only, until clear()
+    page.evaluate("window.previews.clear(); window.previews.close(); window.previews.load(3)")
+    page.wait_for_timeout(200)
+    assert asked == [1, 1, 1, 2, 2]
+    only_failed_requests(problems)  # the 503 and the 422s
+
+
+def test_closing_stops_a_busy_preview_from_being_asked_again(
+    page: Page, problems: list[str]
+) -> None:
+    """A preview refused as busy is asked again a second later, unless the screen is closed
+    meanwhile: then nothing is asked for."""
+    ready(page)
+    asked: list[int] = []
+
+    def answer(route: Any) -> None:
+        asked.append(int(route.request.url.split("/")[-2]))
+        busy = {"error": {"code": "busy_pictures", "message": "Busy."}}
+        route.fulfill(status=503, json=busy)
+
+    page.route("**/api/photos/*/preview", answer)
+    page.route("**/api/photos/*/thumb", lambda route: route.fulfill(body=_picture()))
+    page.evaluate(PREVIEWS, 4)
+    until(page, lambda: asked == [4, 4])  # the picture, and why: busy
+    page.wait_for_timeout(200)  # the answer is heard of, and the timer set
+    page.evaluate("window.previews.close()")
+    page.wait_for_timeout(1500)  # past the second it would have waited
+    assert asked == [4, 4]
+    only_failed_requests(problems)  # the two 503s
+
+
+def _picture() -> bytes:
+    return encode_jpeg(scene(7, 300, 200))
+
+
+MOTION: Final = """async () => {
+  const { openMotion } = await import("/app/js/motion.js");
+  const moves = openMotion();
+  const card = document.createElement("div");
+  document.querySelector("main").append(card);
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  // How far into its run the animation is, in ms, against how long ago it began.
+  const along = (since) => {
+    const [running] = card.getAnimations();
+    const into = running.currentTime - running.effect.getComputedTiming().delay;
+    return [Math.round(into), Math.round(performance.now() - since)];
+  };
+  const slid = performance.now();
+  moves.inMotion(card, "slide-in", slid, "--t-next");
+  await wait(100);
+  moves.inMotion(card, "slide-in", slid, "--t-next"); // drawn again, in place
+  await frame();
+  const kept = along(slid);
+  const again = performance.now();
+  moves.inMotion(card, "slide-in", again, "--t-next"); // another one, on the same card
+  await frame();
+  return [kept, along(again)];
+}"""
+
+
+def test_motion_goes_on_where_it_was_on_a_card_drawn_again_in_place(page: Page) -> None:
+    """A card that stays on the page while the screen is drawn again goes on from where its
+    motion was, not twice as far; a new motion on it starts from the beginning."""
+    ready(page)
+    (kept_at, kept_since), (new_at, new_since) = page.evaluate(MOTION)
+    assert abs(kept_at - kept_since) <= 40, (kept_at, kept_since)
+    assert abs(new_at - new_since) <= 40, (new_at, new_since)

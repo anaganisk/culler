@@ -14,8 +14,8 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from culler.paths import LibraryUnreachable
 from culler.server import errors, jobs
+from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import SCHEMES, shoot
-from tests.browser.test_api import _only_failed_requests, _round_trip, _until
 from tests.browser.test_shell import LONG_NAMES, PAIRS, STICKS_OUT, WIDTHS, _css, _luminance
 from tests.fixtures.images import encode_jpeg, scene
 
@@ -155,7 +155,7 @@ class World:
                 self._answer(self.held.pop(0)[1])
 
     def _answer(self, route: Route) -> None:
-        extra = ("piles", "left", "bytes_back", "shots")
+        extra = ("piles", "left", "bytes_back", "copies_left", "shots")
         rows = [{k: v for k, v in row.items() if k not in extra} for row in self.libraries]
         route.fulfill(json={"libraries": rows})
 
@@ -184,11 +184,24 @@ class World:
             answer = {"piles": piles, "next": None, "total": total, "left": left}
         else:
             sets = [
-                {"id": n + 1, "keeper_photo_id": keeper, "photos": [_photo(keeper, name)]}
+                {
+                    "id": n + 1,
+                    "keeper_photo_id": keeper,
+                    "place": n + 1,
+                    "left": True,
+                    "why": "is our pick. The copies are all the same.",
+                    "photos": [_copy(keeper, name), _copy(keeper + 1000, name)],
+                }
                 for n, (keeper, name) in enumerate(shots)
             ]
             total, back = row["copy_sets"], row["bytes_back"]
-            answer = {"sets": sets, "next": None, "total": total, "bytes_back": back}
+            answer = {
+                "sets": sets,
+                "next": None,
+                "total": total,
+                "left": row.get("copies_left", total),
+                "bytes_back": back,
+            }
         route.fulfill(json=answer)
 
     def _thumb(self, route: Route) -> None:
@@ -217,13 +230,33 @@ class World:
     def polled(self, times: int = 2) -> None:
         """So many more answers about the job have been given."""
         before = self.polls
-        _until(self.page, lambda: self.polls >= before + times)
-        _round_trip(self.page)
+        until(self.page, lambda: self.polls >= before + times)
+        round_trip(self.page)
 
 
 def _photo(photo_id: int, name: str) -> Json:
-    """A photo as the piles and copies have it, with what Home uses of it."""
+    """A photo as the piles have it, with what Home uses of it."""
     return {"id": photo_id, "name": name, "has_thumb": True}
+
+
+def _copy(photo_id: int, name: str) -> Json:
+    """A copy as GET /copies has it, every key (test_copies_screen_real.py checks them)."""
+    return {
+        "id": photo_id,
+        "name": name,
+        "folder": "2024",
+        "mark": "none",
+        "taken_at": None,
+        "camera": None,
+        "width": 300,
+        "height": 200,
+        "has_raw": False,
+        "has_thumb": True,
+        "pile_id": None,
+        "copy_set_id": None,
+        "error": None,
+        "bytes": 1_000_000,
+    }
 
 
 @functools.cache
@@ -265,7 +298,7 @@ def test_home_when_nothing_is_decided_yet(page: Page) -> None:
         "Copies",
         "124",
         "photos you have more than once",
-        SOON,
+        GO,
     ]
     assert _texts(_card(page, "Bursts")) == [
         "Bursts",
@@ -279,9 +312,10 @@ def test_home_when_nothing_is_decided_yet(page: Page) -> None:
         "piles of photos that look nearly the same",
         GO,
     ]
-    # Bursts and lookalikes are gone through on the Bursts screen; Copies has none yet.
-    expect(page.locator("main a")).to_have_text([GO, GO])
-    expect(page.locator("main a").first).to_have_attribute("href", "#/bursts")
+    # Copies on their own screen, bursts and lookalikes on the Bursts screen.
+    expect(page.locator("main a")).to_have_text([GO, GO, GO])
+    hrefs = [link.get_attribute("href") for link in page.locator("main a").all()]
+    assert hrefs == ["#/copies", "#/bursts", "#/bursts"]
     assert _texts(_card(page, "Libraries")) == [
         "Libraries",
         "Wedding copy",
@@ -523,8 +557,8 @@ def test_after_a_failed_update(page: Page) -> None:
     row = _card(page, "Libraries").get_by_role("listitem").first
     expect(row).to_contain_text(jobs.UPDATE_FAILED)
     assert _texts(row) == ["Wedding copy", "1,240 photos", jobs.UPDATE_FAILED, "Look again"]
-    _until(page, lambda: jobs.UPDATE_FAILED in said())
-    _round_trip(page)
+    until(page, lambda: jobs.UPDATE_FAILED in said())
+    round_trip(page)
     assert said().count(jobs.UPDATE_FAILED) == 1
     expect(_card(page, "Libraries").get_by_text(jobs.UPDATE_FAILED)).to_have_count(1)
     shoot(page, "home-failed")
@@ -554,7 +588,7 @@ def test_a_drive_that_went_away_during_an_update(page: Page) -> None:
     assert _texts(row) == [
         "Wedding copy", "1,240 photos", "Not finished yet", "Can't reach its drive", "Go on",
     ]  # fmt: skip
-    _until(page, lambda: message in said())
+    until(page, lambda: message in said())
     assert _texts(_card(page, "Copies"))[1] == NOT_KNOWN  # stopped before the copies were known
     shoot(page, "home-drive-away")
     world.libraries[0]["reachable"] = True  # plugged in again
@@ -570,7 +604,7 @@ def test_a_library_that_was_never_looked_at(page: Page) -> None:
     assert _texts(_card(page, "Copies"))[1] == NOT_KNOWN
     expect(page.get_by_text("No photos")).to_have_count(0)
     page.get_by_role("button", name="Look now").click()
-    _until(page, lambda: world.sent == ["libraries/1/update"])
+    until(page, lambda: world.sent == ["libraries/1/update"])
 
 
 def test_no_photos_at_all(page: Page) -> None:
@@ -628,7 +662,7 @@ def test_look_again_while_culler_is_busy_elsewhere(page: Page, problems: list[st
     page.get_by_role("button", name="Look again").click()
     expect(page.locator(".toast")).to_have_text(jobs.BUSY)
     expect(page.get_by_role("heading", level=1)).to_have_text("Finding your photos")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_while_another_kind_of_job_runs(page: Page) -> None:
@@ -645,7 +679,7 @@ def test_while_another_kind_of_job_runs(page: Page) -> None:
     expect(_card(page, "Libraries")).to_contain_text(BUSY)
     expect(_card(page, "More photos?")).to_contain_text(BUSY)
     shoot(page, "home-busy")
-    _round_trip(page)
+    round_trip(page)
     assert world.sent == []
     expect(page.get_by_role("dialog")).to_have_count(0)
     world.job = _job("done", kind="move")
@@ -667,7 +701,7 @@ def _pictures(card: Locator) -> list[Json]:
 
 
 def _all_shown(card: Locator, page: Page) -> None:
-    _until(page, lambda: all(p["shown"] for p in _pictures(card)))
+    until(page, lambda: all(p["shown"] for p in _pictures(card)))
 
 
 def test_photos_on_home(page: Page) -> None:
@@ -684,7 +718,7 @@ def test_photos_on_home(page: Page) -> None:
         name for _, name in SHOTS["burst"]
     ]
     assert [p["alt"] for p in _pictures(_card(page, "Lookalikes"))] == ["Beach.jpg", "Beach 2.jpg"]
-    assert _texts(copies) == ["Copies", "124", "photos you have more than once", SOON]
+    assert _texts(copies) == ["Copies", "124", "photos you have more than once", GO]
     expect(page.locator("main a img")).to_have_count(0)  # not links yet
     expect(page.locator("main img").first).not_to_have_attribute("style", re.compile("."))
     # A small limit, from the endpoints there are.
@@ -705,7 +739,7 @@ def test_where_the_photos_go(page: Page, width: int) -> None:
     card = _card(page, "Copies")
     _all_shown(card, page)
     big = card.locator(".big").bounding_box()
-    line = card.get_by_text(SOON).bounding_box()
+    line = card.get_by_text(GO).bounding_box()
     shots = card.locator("img")
     boxes = [shots.nth(n).bounding_box() for n in range(4)]
     assert big and line and all(boxes)
@@ -760,12 +794,12 @@ def test_a_missing_photo_leaves_no_gap(page: Page, problems: list[str]) -> None:
     )  # fmt: skip
     world.open()
     copies = _card(page, "Copies")
-    _until(page, lambda: len(_pictures(copies)) == 3)
+    until(page, lambda: len(_pictures(copies)) == 3)
     _all_shown(copies, page)
     assert [p["alt"] for p in _pictures(copies)] == ["IMG_0001.JPG", "IMG_0003.JPG", "IMG_0004.JPG"]
     expect(_card(page, "Bursts").locator("img")).to_have_count(0)
     expect(_card(page, "Bursts").locator(".shots")).to_have_count(0)  # no empty row either
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_only_photos_of_what_is_final(page: Page) -> None:
@@ -854,7 +888,7 @@ def test_the_numbers_move_and_the_button_stays(page: Page) -> None:
     assert said() == ["Putting piles together"]
     world.job = _job("done", step="group", result={"group": {}})
     expect(_card(page, "Copies")).to_be_visible()
-    _until(page, lambda: len(said()) == 2)
+    until(page, lambda: len(said()) == 2)
     world.polled(0)
     assert said()[1:] == ["Culler has looked through Wedding copy."]
     expect(page.get_by_role("heading", level=1)).to_be_focused()
@@ -868,7 +902,7 @@ def test_stop(page: Page) -> None:
     stop.press("Enter")
     stopping = page.locator("main").get_by_text(STOPPING)
     expect(stopping).to_be_visible()
-    _until(page, lambda: said() == [STOPPING])  # pressing it is heard
+    until(page, lambda: said() == [STOPPING])  # pressing it is heard
     expect(stop).to_be_disabled()
     expect(stop).to_be_focused()
     world.polled()
@@ -879,7 +913,7 @@ def test_stop(page: Page) -> None:
     world.libraries[0].update(waiting=1960, sorted=False)
     world.job = _job("stopped", result={"group": None})
     expect(_card(page, "Libraries")).to_contain_text("1,960 files still to look at")
-    _until(page, lambda: said() == [STOPPING, "Stopped. 1,960 files still to look at."])
+    until(page, lambda: said() == [STOPPING, "Stopped. 1,960 files still to look at."])
     expect(page.get_by_role("button", name="Look again")).to_have_count(0)
     page.get_by_role("button", name="Go on").press("Enter")
     expect(page.get_by_role("heading", level=1)).to_have_text("Finding your photos")
@@ -895,7 +929,7 @@ def test_the_news_that_it_stops_comes_before_the_answer(page: Page) -> None:
     said = _listen(page)
     stop = page.get_by_role("button", name="Stop")
     stop.press("Enter")
-    _until(page, lambda: len(held) == 1)
+    until(page, lambda: len(held) == 1)
     world.job = _job("stopping", done=40, total=2000)
     expect(page.locator("main").get_by_text("Stopping.")).to_be_visible()
     held.pop().fulfill(json=world.job)
@@ -917,9 +951,9 @@ def test_without_a_library_it_is_always_first_run(page: Page, screen: str) -> No
 
 def test_other_screens_are_coming_soon(page: Page) -> None:
     """Also while an update runs, which Home shows."""
-    World(page, _library(), job=_job(done=1, total=4)).open("copies")
+    World(page, _library(), job=_job(done=1, total=4)).open("soft")
     heading = page.get_by_role("heading", level=1)
-    expect(heading).to_have_text("Copies")
+    expect(heading).to_have_text("Soft")
     expect(page.locator("main")).to_contain_text("Coming soon")
     shoot(page, "soon")
     page.get_by_role("link", name="Home").click()
@@ -1004,7 +1038,7 @@ def test_a_move_that_couldnt_be_finished_while_the_page_is_there(page: Page) -> 
     said = _listen(page)
     world.job = {**running, "state": "failed", "error": jobs.REMOVAL_FAILED}
     expect(_card(page, "Libraries")).to_contain_text(RECOVERY_FAILED)
-    _until(page, lambda: said() == [RECOVERY_FAILED])
+    until(page, lambda: said() == [RECOVERY_FAILED])
 
 
 def test_nothing_is_drawn_twice(page: Page) -> None:
@@ -1014,7 +1048,7 @@ def test_nothing_is_drawn_twice(page: Page) -> None:
     page.evaluate("window.card = document.querySelector('main .card')")
     with page.expect_response("**/copies?limit=4"):
         page.evaluate("async () => (await import('/app/js/router.js')).go('home')")
-    _round_trip(page)
+    round_trip(page)
     assert page.evaluate("window.card === document.querySelector('main .card')")
     world.libraries[0]["copy_sets"] = 3
     page.evaluate("async () => (await import('/app/js/router.js')).go('home')")
@@ -1024,19 +1058,19 @@ def test_nothing_is_drawn_twice(page: Page) -> None:
 def test_an_old_answer_never_replaces_a_newer_one(page: Page) -> None:
     world = World(page, _library())
     world.open()
-    _round_trip(page)
+    round_trip(page)
     slow: list[Route] = []
     page.route("**/api/libraries", lambda route: slow.append(route), times=1)
     go = "async () => (await import('/app/js/router.js')).go('home')"
     page.evaluate(go)
-    _until(page, lambda: len(slow) == 1)
+    until(page, lambda: len(slow) == 1)
     world.libraries[0]["copy_sets"] = 3
     page.evaluate(go)
     expect(_card(page, "Copies").locator(".big")).to_have_text("3")
     old = {k: v for k, v in _library().items() if k not in ("piles", "left", "bytes_back")}
     with page.expect_response("**/copies?limit=4"):
         slow.pop().fulfill(json={"libraries": [old]})
-    _round_trip(page)
+    round_trip(page)
     expect(_card(page, "Copies").locator(".big")).to_have_text("3")
 
 
@@ -1061,7 +1095,7 @@ def test_the_libraries_cant_be_loaded(page: Page, problems: list[str]) -> None:
     broken[0] = False
     retry.press("Enter")
     expect(_card(page, "Copies")).to_contain_text("124")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # --- Names, numbers and looks ------------------------------------------------------------
@@ -1078,7 +1112,7 @@ def test_html_in_a_name_is_text(page: Page) -> None:
     world.job = _job(id=1, done=1, total=4)
     expect(page.get_by_role("heading", level=1)).to_have_text(f"Looking through {HTML}")
     world.job = _job("done")
-    _until(page, lambda: f"Culler has looked through {HTML}." in said())
+    until(page, lambda: f"Culler has looked through {HTML}." in said())
     world.libraries = [_empty(name=HTML)]
     page.reload()
     expect(page.get_by_text(f"Culler found no photos in {HTML}.")).to_be_visible()
@@ -1195,11 +1229,11 @@ def test_tab_reaches_every_button(page: Page) -> None:
     World(page, _library(), _library(2, "2024")).open()
     page.get_by_role("button", name="Dark theme").focus()
     reached = []
-    for _ in range(5):
+    for _ in range(6):
         page.keyboard.press("Tab")
         reached.append(page.evaluate("document.activeElement.id"))
         outline = [_css(page, ":focus", f"outline-{name}") for name in ("width", "offset")]
         assert outline == ["2px", "2px"]
-    assert reached == ["go-bursts", "go-lookalikes", "look-1", "look-2", "add"]
+    assert reached == ["go-copies", "go-bursts", "go-lookalikes", "look-1", "look-2", "add"]
     page.locator("#look-1").focus()
     shoot(page, "home-focus")

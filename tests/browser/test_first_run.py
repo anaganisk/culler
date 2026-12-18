@@ -16,8 +16,9 @@ from playwright.sync_api import Browser, Locator, Page, Route, expect
 from culler.paths import LibraryUnreachable
 from culler.server import folders, guard, jobs
 from tests.browser.conftest import SLOW_CULLER, new_tab, running_culler
+from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import shoot
-from tests.browser.test_api import GONE, _only_failed_requests, _round_trip, _until
+from tests.browser.test_api import GONE
 from tests.browser.test_home import HTML, _all_shown, _card, _listen, _texts
 from tests.browser.test_shell import LONG_NAMES, STICKS_OUT, WIDTHS
 from tests.fixtures import assert_in_temp
@@ -100,7 +101,7 @@ class App:
         return dialog
 
     def _path(self, dialog: Locator, name: str) -> Any:
-        _until(self.page, lambda: dialog.locator(".picker-path").inner_text().endswith(name))
+        until(self.page, lambda: dialog.locator(".picker-path").inner_text().endswith(name))
         return dialog.locator(".picker-path").inner_text()
 
     def use(self, *names: str) -> None:
@@ -332,7 +333,7 @@ def test_an_unplugged_drive(app: App) -> None:
     expect(_card(page, "Copies")).to_be_visible()
     said = _listen(page)
     page.get_by_role("button", name="Look again").click()
-    _until(page, lambda: str(LibraryUnreachable(root)) in said())
+    until(page, lambda: str(LibraryUnreachable(root)) in said())
     expect(libraries).to_contain_text("2 photos")
     expect(libraries).to_contain_text("Can't reach its drive")
     expect(libraries).not_to_contain_text(str(LibraryUnreachable(root)))
@@ -353,7 +354,7 @@ def test_the_screens_when_culler_quits_and_starts_again(
             App(page, tmp_path / "home").open()
             page.get_by_role("button", name="Choose a folder").click()
             expect(page.get_by_role("dialog")).to_be_visible()
-            _round_trip(page)
+            round_trip(page)
         with running_culler(tmp_path, port):
             page.get_by_role("button", name="Use this folder").click()
             expect(page.get_by_role("alert")).to_contain_text(guard.OLD_PAGE.split(". ")[0])
@@ -361,7 +362,7 @@ def test_the_screens_when_culler_quits_and_starts_again(
             expect(page.get_by_role("heading", level=1)).to_have_text(FIRST_RUN)
         page.evaluate("location.hash = '#/copies'")
         expect(page.get_by_role("alert")).to_contain_text(GONE.split(". ")[0])
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def _copies(folder: Path, count: int = 3) -> None:
@@ -393,7 +394,7 @@ def test_stopped_while_copies_are_compared(
             said = _listen(page)
             page.get_by_role("button", name="Stop").click()
             app.home_is_there()
-            _until(page, lambda: said()[-1:] == ["Stopped."])
+            until(page, lambda: said()[-1:] == ["Stopped."])
             copies, libraries = _card(page, "Copies"), _card(page, "Libraries")
             assert _texts(copies)[1] == NOT_KNOWN
             assert _texts(_card(page, "Space you'll get back"))[1] == NOT_KNOWN
@@ -509,7 +510,7 @@ def test_a_refused_folder_keeps_the_picker_open(app: App, problems: list[str]) -
     message = folders.OVERLAPS.format(root=app.home / "Trips")
     refused = dialog.locator(".picker-message")
     expect(refused).to_have_text(message)
-    _round_trip(page)
+    round_trip(page)
     assert said() == [message]
     text, button = refused.bounding_box(), use.bounding_box()
     assert text is not None
@@ -520,7 +521,7 @@ def test_a_refused_folder_keeps_the_picker_open(app: App, problems: list[str]) -
     dialog.get_by_role("button", name="Up").click()
     expect(refused).to_be_hidden()  # it was about the other folder
     assert len(app.get("/api/libraries")["libraries"]) == 1
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX permissions")
@@ -533,7 +534,7 @@ def test_a_folder_culler_may_not_open(app: App, problems: list[str]) -> None:
     try:
         app.open()
         dialog = app.pick()
-        _round_trip(app.page)
+        round_trip(app.page)
         said = _listen(app.page)
         dialog.get_by_role("button", name="Locked").press("Enter")
         expect(dialog.locator(".picker-message")).to_have_text(folders.NO_ACCESS)
@@ -542,7 +543,7 @@ def test_a_folder_culler_may_not_open(app: App, problems: list[str]) -> None:
         expect(dialog.get_by_role("button", name="Locked")).to_be_focused()
     finally:
         locked.chmod(0o700)
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # The rest needs no photos, so the answers are made up.
@@ -637,7 +638,7 @@ def test_finding_the_way(page: Page) -> None:
     dialog.get_by_role("button", name="Drives").press("Enter")  # there is only the one
     expect(path).to_have_text("/")
     assert disk.asked[asked:] == [None, "drives", "/"]
-    _round_trip(page)
+    round_trip(page)
     assert said()[:2] == ["Pictures, 3 folders", "ana, 2 folders"]
     assert said()[-1] == "/, 2 folders"
     page.keyboard.press("Escape")
@@ -673,7 +674,7 @@ def test_drives_by_their_names(page: Page) -> None:
     dialog.get_by_role("button", name="Drives").press("Enter")
     expect(dialog.locator(".picker-path")).to_have_text("Drives")
     assert _rows(dialog) == ["Macintosh HD", "Backup", "Card"]
-    _until(page, lambda: said() == ["Drives, 3 drives"])
+    until(page, lambda: said() == ["Drives, 3 drives"])
     shoot(page, "picker-drives")
     dialog.get_by_role("button", name="Backup", exact=True).press("Enter")
     expect(dialog.locator(".picker-path")).to_have_text("/Volumes/Backup")
@@ -690,13 +691,19 @@ def test_drives_that_cant_be_listed(page: Page, problems: list[str]) -> None:
     said = _listen(page)
     dialog.get_by_role("button", name="Drives").press("Enter")
     expect(dialog.locator(".picker-message")).to_have_text(folders.NO_DRIVES)
-    _until(page, lambda: said() == [folders.NO_DRIVES])
+    until(page, lambda: said() == [folders.NO_DRIVES])
     shoot(page, "picker-no-drives")
     expect(dialog.locator(".picker-path")).to_have_text("/Users/ana")
     assert _rows(dialog) == ["Music", "Pictures"]
+    # Adding starts an update. The fake's library isn't in the real Culler, so that is answered
+    # here, and the test waits until it was: else the browser tells of it after the test.
+    busy = {"error": {"code": "busy", "message": jobs.BUSY}}
+    page.route("**/api/libraries/1/update", lambda route: route.fulfill(status=409, json=busy))
     dialog.get_by_role("button", name="Use this folder").press("Enter")
-    _until(page, lambda: disk.added == [{"path": "/Users/ana"}])
-    _only_failed_requests(problems)
+    expect(page.locator(".toast")).to_have_text(f"Added ana. {jobs.BUSY}")
+    assert disk.added == [{"path": "/Users/ana"}]
+    until(page, lambda: len(problems) == 2)  # the drives and the update
+    only_failed_requests(problems)
 
 
 def test_folders_show_that_they_open(page: Page) -> None:
@@ -728,7 +735,7 @@ def test_odd_characters_in_a_path(page: Page) -> None:
     name = "50% & more? #1 + é"
     disk.folders["/Users/ana"] = [name]
     disk.open().get_by_role("button", name=name).press("Enter")
-    _until(page, lambda: disk.asked[-1] == f"/Users/ana/{name}")
+    until(page, lambda: disk.asked[-1] == f"/Users/ana/{name}")
 
 
 def test_only_the_last_folder_asked_for_is_shown(page: Page) -> None:
@@ -737,11 +744,11 @@ def test_only_the_last_folder_asked_for_is_shown(page: Page) -> None:
     slow: list[Route] = []
     page.route("**/api/folders?path=*Music", lambda route: slow.append(route))
     dialog.get_by_role("button", name="Music").press("Enter")
-    _until(page, lambda: len(slow) == 1)
+    until(page, lambda: len(slow) == 1)
     dialog.get_by_role("button", name="Pictures").press("Enter")
     expect(dialog.locator(".picker-path")).to_have_text("/Users/ana/Pictures")
     slow.pop().fulfill(json=_folders("/Users/ana/Music", "Choir"))
-    _round_trip(page)
+    round_trip(page)
     expect(dialog.locator(".picker-path")).to_have_text("/Users/ana/Pictures")
     assert _rows(dialog) == ["2023", "2024", "Wedding copy"]
 
@@ -759,15 +766,15 @@ def test_the_folder_on_screen_is_the_one_that_is_added(page: Page, problems: lis
     slow: list[Route] = []
     page.route("**/api/folders?path=*Music", lambda route: slow.append(route))
     dialog.get_by_role("button", name="Music").press("Enter")
-    _until(page, lambda: len(slow) == 1)
+    until(page, lambda: len(slow) == 1)
     said = _listen(page)
     dialog.get_by_role("button", name="Use this folder").press("Enter")
     expect(dialog).to_have_count(0)
     assert disk.added == [{"path": "/Users/ana"}]
     expect(page.locator(".toast")).to_have_text(f"Added ana. {jobs.BUSY}")
     slow.pop().fulfill(json=_folders("/Users/ana/Music"))
-    _until(page, lambda: said() == [f"Added ana. {jobs.BUSY}"])
-    _only_failed_requests(problems)
+    until(page, lambda: said() == [f"Added ana. {jobs.BUSY}"])
+    only_failed_requests(problems)
 
 
 def test_the_folder_stays_while_it_is_being_added(page: Page, problems: list[str]) -> None:
@@ -778,16 +785,16 @@ def test_the_folder_stays_while_it_is_being_added(page: Page, problems: list[str
     page.route("**/api/folders?path=*Music", lambda route: slow.append(route))
     page.route("**/api/libraries", lambda route: adding.append(route))
     dialog.get_by_role("button", name="Music").press("Enter")
-    _until(page, lambda: len(slow) == 1)
+    until(page, lambda: len(slow) == 1)
     dialog.get_by_role("button", name="Use this folder").press("Enter")
-    _until(page, lambda: len(adding) == 1)
+    until(page, lambda: len(adding) == 1)
     slow.pop().fulfill(json=_folders("/Users/ana/Music", "Choir"))
-    _round_trip(page)
+    round_trip(page)
     refusal = {"error": {"code": "not_allowed", "message": folders.NOT_ALLOWED}}
     adding.pop().fulfill(status=409, json=refusal)
     expect(dialog.locator(".picker-message")).to_have_text(folders.NOT_ALLOWED)
     expect(dialog.locator(".picker-path")).to_have_text("/Users/ana")  # what was refused
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 def test_the_home_folder_cant_be_opened(page: Page, problems: list[str]) -> None:
@@ -800,7 +807,7 @@ def test_the_home_folder_cant_be_opened(page: Page, problems: list[str]) -> None
     expect(message).to_have_text(folders.NO_ACCESS)
     page.get_by_role("button", name="Use this folder").click()
     expect(message).to_have_text("Open a folder first.")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 @pytest.mark.parametrize("width", WIDTHS)
@@ -847,4 +854,4 @@ def test_screenshots_of_first_run_and_the_picker(page: Page, problems: list[str]
     dialog.get_by_role("button", name="Use this folder").press("Enter")
     expect(dialog.locator(".picker-message")).to_have_text(message)
     shoot(page, "picker-refused")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
