@@ -40,7 +40,7 @@ def _source(catalog: Catalog, photo_id: int) -> _Source:
             (found[0],),
         ).fetchone()
     if found is None or row is None:
-        raise KeyError(f"No photo {photo_id}, or it is in the holding area")
+        raise KeyError(f"No photo {photo_id}, or it is in the Holding area")
     file_id, _, role = found
     root, rel_path = Path(str(row[0])), str(row[1])
     path = safe_path(root, rel_path)

@@ -325,7 +325,7 @@ def test_files_gone_notice(lib: Lib) -> None:
     assert notes(lib) == [Notice("files_gone", result.batch_id, [side], files_gone("IMG_0010.JPG"))]
     out = do_put_back(lib, result.batch_id)
     assert out.not_restored == [
-        Blocked(side, "Couldn't put it back (some of its files are no longer in the holding area).")
+        Blocked(side, "Couldn't put it back (some of its files are no longer in the Holding area).")
     ]
 
 
