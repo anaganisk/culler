@@ -40,17 +40,21 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
     el(
       "div",
       { class: "hero span-7 rows-2 roomy" },
-      countCard("Copies", sum("copy_sets"), known, shots("copies"), [
-        "photo you have more than once",
-        "photos you have more than once",
-      ]),
+      countCard(
+        "Copies",
+        sum("copy_sets"),
+        known,
+        shots("copies"),
+        ["photo you have more than once", "photos you have more than once"],
+        ["go-copies", "#/copies"],
+      ),
       countCard(
         "Bursts",
         sum("bursts"),
         known,
         shots("burst"),
         ["time you took several shots in a row", "times you took several shots in a row"],
-        "go-bursts",
+        ["go-bursts", "#/bursts"],
       ),
       countCard(
         "Lookalikes",
@@ -58,7 +62,7 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
         known,
         shots("lookalikes"),
         ["pile of photos that look nearly the same", "piles of photos that look nearly the same"],
-        "go-lookalikes",
+        ["go-lookalikes", "#/bursts"],
       ),
     ),
     list,
@@ -78,11 +82,12 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
 const shows = (n, known) => known === "final" || (known === "so far" && n > 0);
 const soFar = (known) => (known === "so far" ? ", so far" : "");
 
-/** With a `link` id, the card leads to the Bursts screen when there is something there. */
+/** With a `link` ([id, address]), the card leads to its screen when there is something there. */
 function countCard(title, n, known, photos, [one, many], link) {
   const shown = shows(n, known);
   const pictures = shown ? photos : [];
   const goes = link && shown && n > 0;
+  const [id, href] = link ?? [];
   return el(
     "section",
     { class: pictures.length ? "card count with-shots" : "card count" },
@@ -95,7 +100,7 @@ function countCard(title, n, known, photos, [one, many], link) {
       el(
         "p",
         { class: "note" },
-        goes ? el("a", { href: "#/bursts", id: link }, "Go through them") : SOON,
+        goes ? el("a", { href, id }, "Go through them") : SOON,
       ),
     ),
     pictures.length > 0 && el("ul", { class: "shots" }, ...pictures.map(thumbnail)),

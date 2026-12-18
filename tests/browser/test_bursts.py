@@ -262,7 +262,7 @@ class PileWorld:
             route.fulfill(json=answer)
 
     def _copies(self, route: Route) -> None:
-        route.fulfill(json={"sets": [], "next": None, "total": 0, "bytes_back": 0})
+        route.fulfill(json={"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0})
 
     def _photo(self, route: Route) -> None:
         if self.holding_details:

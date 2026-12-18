@@ -890,6 +890,100 @@ p {
   line-height: var(--lh-caption);
 }
 
+/* Copies: a row each (sketch G). Folder in bold, file and size muted, then the caption. The
+   copy on show has the 3 px bar at its left edge; a copy set aside is dimmed and struck. */
+.copy-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+  max-height: 40vh;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+@media (min-width: 1280px) {
+  .copy-list {
+    flex: 1;
+    max-height: none;
+  }
+}
+
+.copy-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: var(--gap-4) var(--gap-4) var(--gap-4) var(--gap-10);
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.copy-row::before {
+  content: "";
+  position: absolute;
+  top: var(--gap-4);
+  bottom: var(--gap-4);
+  left: 0;
+  width: 3px;
+  border-radius: var(--r-pill);
+}
+
+.copy-row[aria-pressed="true"]::before {
+  background: var(--ink);
+}
+
+.copy-folder {
+  font-weight: 800;
+}
+
+.copy-file {
+  color: var(--muted);
+}
+
+.copy-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-4);
+  font-weight: 700;
+}
+
+.copy-row.pick .copy-caption {
+  color: var(--keep-text);
+}
+
+.copy-row.kept .copy-caption {
+  color: var(--ink);
+}
+
+.copy-row.set-aside {
+  opacity: 0.55;
+}
+
+.copy-row.set-aside :is(.copy-folder, .copy-file) {
+  text-decoration: line-through;
+}
+
+.copy-row.set-aside .copy-caption {
+  color: var(--set-aside);
+}
+
+/* Up next on Copies: one square picture, half as wide as the card's two would be. */
+.next-copy {
+  grid-template-columns: minmax(0, 1fr);
+  width: calc((100% - var(--gap-6)) / 4);
+}
+
 .pile-state {
   align-items: flex-start;
 }

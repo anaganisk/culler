@@ -10,6 +10,7 @@ import "./press.js";
 import { go, onRoute } from "./router.js";
 import { analysing } from "./screens/analysing.js";
 import { openBursts } from "./screens/bursts.js";
+import { openCopies } from "./screens/copies.js";
 import { firstRun } from "./screens/first_run.js";
 import { openFolderPicker } from "./screens/folder_picker.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
@@ -27,16 +28,31 @@ let shown = null; // what is on screen, so that the same isn't drawn again
 let turn = 0; // counts loads: only the last one counts
 let loading = 0; // loads under way
 let later = 0; // timer: another load, while the running job's library isn't known yet
-let bursts = null; // the Bursts screen, while it is open
+let opened = null; // the Bursts or Copies screen, while it is open
 
 const AGAIN = 500; // ms, as often as the job is asked for
-const BURSTS = JSON.stringify(["bursts"]);
-const KEYS = [
-  ["P", "keep"],
-  ["X", "set aside"],
-  ["A", "keep our pick", "our pick"],
-  ["S", "sharp areas", "sharp"],
-];
+/** The screens that draw themselves, with their keys and what is left on their pill. */
+const OWN = {
+  bursts: {
+    open: openBursts,
+    keys: [
+      ["P", "keep"],
+      ["X", "set aside"],
+      ["A", "keep our pick", "our pick"],
+      ["S", "sharp areas", "sharp"],
+    ],
+    left: "left",
+  },
+  copies: {
+    open: openCopies,
+    keys: [
+      ["P", "keep"],
+      ["X", "set aside"],
+      ["A", "keep this copy", "this copy"],
+    ],
+    left: "copies_left",
+  },
+};
 const isRunning = (some) => ["running", "stopping"].includes(some?.state);
 const isUpdating = (some) => isRunning(some) && ["update", "recover"].includes(some.kind);
 const nameOf = (id) => libraries?.find((library) => library.id === id)?.name;
@@ -108,8 +124,8 @@ function draw() {
     );
   } else if (!libraries?.length && !updating) {
     show(["first run"], () => firstRun({ onChoose: choose }));
-  } else if (screen === "bursts") {
-    showBursts();
+  } else if (OWN[screen]) {
+    showOwn(screen);
   } else if (screen !== "home") {
     show(["soon", screen], () => soon(SCREENS.get(screen)));
   } else if (updating) {
@@ -127,27 +143,31 @@ function show(what, cards) {
   const key = JSON.stringify(what);
   if (key === shown) return;
   shown = key;
-  bursts?.close();
-  bursts = null;
+  opened?.close();
+  opened = null;
   setHints();
   setScreen(...cards());
 }
 
-/** The Bursts screen draws itself, as its piles come. What is left is on its pill. */
-function showBursts() {
+/** Bursts and Copies draw themselves, as their piles and sets come. What is left is on their
+ * pill. */
+function showOwn(name) {
+  const own = OWN[name];
   const sorted = (libraries ?? []).filter((library) => library.sorted);
-  const left = sorted.reduce((sum, library) => sum + library.left, 0);
-  setActive("bursts", sorted.length > 0 ? `${number(left)} left` : null);
-  if (shown !== BURSTS) {
-    shown = BURSTS;
+  const left = sorted.reduce((sum, library) => sum + library[own.left], 0);
+  setActive(name, sorted.length > 0 ? `${number(left)} left` : null);
+  const key = JSON.stringify([name]);
+  if (shown !== key) {
+    shown = key;
+    opened?.close();
     setHints();
-    bursts = openBursts({
+    opened = own.open({
       render: (cards) => setScreen(...cards),
-      showKeys: (on) => (on ? setHints(...KEYS) : setHints()),
-      changed: refresh, // So far, the hill and what is left
+      showKeys: (on) => (on ? setHints(...own.keys) : setHints()),
+      changed: refresh, // the counts, and what is left
     });
   }
-  bursts.update({ libraries: libraries ?? [], job });
+  opened.update({ libraries: libraries ?? [], job });
 }
 
 function choose() {

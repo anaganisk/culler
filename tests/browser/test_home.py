@@ -155,7 +155,7 @@ class World:
                 self._answer(self.held.pop(0)[1])
 
     def _answer(self, route: Route) -> None:
-        extra = ("piles", "left", "bytes_back", "shots")
+        extra = ("piles", "left", "bytes_back", "copies_left", "shots")
         rows = [{k: v for k, v in row.items() if k not in extra} for row in self.libraries]
         route.fulfill(json={"libraries": rows})
 
@@ -184,11 +184,24 @@ class World:
             answer = {"piles": piles, "next": None, "total": total, "left": left}
         else:
             sets = [
-                {"id": n + 1, "keeper_photo_id": keeper, "photos": [_photo(keeper, name)]}
+                {
+                    "id": n + 1,
+                    "keeper_photo_id": keeper,
+                    "place": n + 1,
+                    "left": True,
+                    "why": "is our pick. The copies are all the same.",
+                    "photos": [_copy(keeper, name), _copy(keeper + 1000, name)],
+                }
                 for n, (keeper, name) in enumerate(shots)
             ]
             total, back = row["copy_sets"], row["bytes_back"]
-            answer = {"sets": sets, "next": None, "total": total, "bytes_back": back}
+            answer = {
+                "sets": sets,
+                "next": None,
+                "total": total,
+                "left": row.get("copies_left", total),
+                "bytes_back": back,
+            }
         route.fulfill(json=answer)
 
     def _thumb(self, route: Route) -> None:
@@ -222,8 +235,28 @@ class World:
 
 
 def _photo(photo_id: int, name: str) -> Json:
-    """A photo as the piles and copies have it, with what Home uses of it."""
+    """A photo as the piles have it, with what Home uses of it."""
     return {"id": photo_id, "name": name, "has_thumb": True}
+
+
+def _copy(photo_id: int, name: str) -> Json:
+    """A copy as GET /copies has it, every key (test_copies_screen_real.py checks them)."""
+    return {
+        "id": photo_id,
+        "name": name,
+        "folder": "2024",
+        "mark": "none",
+        "taken_at": None,
+        "camera": None,
+        "width": 300,
+        "height": 200,
+        "has_raw": False,
+        "has_thumb": True,
+        "pile_id": None,
+        "copy_set_id": None,
+        "error": None,
+        "bytes": 1_000_000,
+    }
 
 
 @functools.cache
@@ -265,7 +298,7 @@ def test_home_when_nothing_is_decided_yet(page: Page) -> None:
         "Copies",
         "124",
         "photos you have more than once",
-        SOON,
+        GO,
     ]
     assert _texts(_card(page, "Bursts")) == [
         "Bursts",
@@ -279,9 +312,10 @@ def test_home_when_nothing_is_decided_yet(page: Page) -> None:
         "piles of photos that look nearly the same",
         GO,
     ]
-    # Bursts and lookalikes are gone through on the Bursts screen; Copies has none yet.
-    expect(page.locator("main a")).to_have_text([GO, GO])
-    expect(page.locator("main a").first).to_have_attribute("href", "#/bursts")
+    # Copies on their own screen, bursts and lookalikes on the Bursts screen.
+    expect(page.locator("main a")).to_have_text([GO, GO, GO])
+    hrefs = [link.get_attribute("href") for link in page.locator("main a").all()]
+    assert hrefs == ["#/copies", "#/bursts", "#/bursts"]
     assert _texts(_card(page, "Libraries")) == [
         "Libraries",
         "Wedding copy",
@@ -684,7 +718,7 @@ def test_photos_on_home(page: Page) -> None:
         name for _, name in SHOTS["burst"]
     ]
     assert [p["alt"] for p in _pictures(_card(page, "Lookalikes"))] == ["Beach.jpg", "Beach 2.jpg"]
-    assert _texts(copies) == ["Copies", "124", "photos you have more than once", SOON]
+    assert _texts(copies) == ["Copies", "124", "photos you have more than once", GO]
     expect(page.locator("main a img")).to_have_count(0)  # not links yet
     expect(page.locator("main img").first).not_to_have_attribute("style", re.compile("."))
     # A small limit, from the endpoints there are.
@@ -705,7 +739,7 @@ def test_where_the_photos_go(page: Page, width: int) -> None:
     card = _card(page, "Copies")
     _all_shown(card, page)
     big = card.locator(".big").bounding_box()
-    line = card.get_by_text(SOON).bounding_box()
+    line = card.get_by_text(GO).bounding_box()
     shots = card.locator("img")
     boxes = [shots.nth(n).bounding_box() for n in range(4)]
     assert big and line and all(boxes)
@@ -917,9 +951,9 @@ def test_without_a_library_it_is_always_first_run(page: Page, screen: str) -> No
 
 def test_other_screens_are_coming_soon(page: Page) -> None:
     """Also while an update runs, which Home shows."""
-    World(page, _library(), job=_job(done=1, total=4)).open("copies")
+    World(page, _library(), job=_job(done=1, total=4)).open("soft")
     heading = page.get_by_role("heading", level=1)
-    expect(heading).to_have_text("Copies")
+    expect(heading).to_have_text("Soft")
     expect(page.locator("main")).to_contain_text("Coming soon")
     shoot(page, "soon")
     page.get_by_role("link", name="Home").click()
@@ -1195,11 +1229,11 @@ def test_tab_reaches_every_button(page: Page) -> None:
     World(page, _library(), _library(2, "2024")).open()
     page.get_by_role("button", name="Dark theme").focus()
     reached = []
-    for _ in range(5):
+    for _ in range(6):
         page.keyboard.press("Tab")
         reached.append(page.evaluate("document.activeElement.id"))
         outline = [_css(page, ":focus", f"outline-{name}") for name in ("width", "offset")]
         assert outline == ["2px", "2px"]
-    assert reached == ["go-bursts", "go-lookalikes", "look-1", "look-2", "add"]
+    assert reached == ["go-copies", "go-bursts", "go-lookalikes", "look-1", "look-2", "add"]
     page.locator("#look-1").focus()
     shoot(page, "home-focus")

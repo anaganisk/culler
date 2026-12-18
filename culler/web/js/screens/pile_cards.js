@@ -100,7 +100,7 @@ export function pileWords(pile, thisYear) {
   };
 }
 
-function check() {
+export function check() {
   return svg(
     "svg",
     { class: "check", viewBox: "0 0 16 16", "aria-hidden": "true" },
@@ -109,7 +109,7 @@ function check() {
 }
 
 /** A picture that can't be had leaves the mat, never a broken picture. */
-function thumbnail(photo, alt) {
+export function thumbnail(photo, alt) {
   if (!photo.has_thumb) return null;
   return el("img", {
     alt,
@@ -122,9 +122,10 @@ function thumbnail(photo, alt) {
  * The big photo: `picture` is its img, which bursts.js keeps from one drawing to the next, and
  * `overlay` what lies on the picture, such as the sharp areas. `message` takes the place of the
  * reason when the photo can't be shown, and `more` follows it. `tools` go at the right of the
- * reason line.
+ * reason line. `name`, in bold before the reason, is the file name without its extension unless
+ * given.
  */
-export function photoCard({ photo, pick, picture, overlay, message, more, tools = [] }) {
+export function photoCard({ photo, pick, picture, overlay, message, more, tools = [], name }) {
   const mark =
     (photo.mark === "keep" && el("span", { class: "pill pill-mark kept" }, check(), "Kept")) ||
     (photo.mark === "set_aside" && el("span", { class: "pill pill-mark set-aside" }, "Set aside"));
@@ -146,7 +147,7 @@ export function photoCard({ photo, pick, picture, overlay, message, more, tools 
       el(
         "p",
         { class: "reason" },
-        el("b", {}, stem(photo.name)),
+        el("b", {}, name ?? stem(photo.name)),
         " ",
         el("span", {}, [message ?? photo.line, more].filter(Boolean).join(" ")),
       ),
