@@ -142,6 +142,30 @@ p {
   color: var(--ink);
 }
 
+/* Below 1280 px the shorter line, so the top bar stays one row (approved by the user). */
+.hints-short {
+  display: none;
+}
+
+@media (max-width: 1279.98px) {
+  .hints-long {
+    display: none;
+  }
+
+  .hints-short {
+    display: inline;
+  }
+}
+
+/* From 900 to 1279 px closer gaps, so that at 1024 px the bar is one row with the shorter
+   line. With much longer words in it, it wraps as it always did. */
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .top-bar,
+  .top-bar-end {
+    column-gap: var(--gap-6);
+  }
+}
+
 /* Grid */
 
 .grid {
@@ -489,6 +513,397 @@ p {
   fill: var(--sun);
 }
 
+.count a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* Bursts: one pile at a time (docs/DESIGN.md §6, the reference layout) */
+
+@media (min-width: 1280px) {
+  /* The window, and no more: the shots scroll in their own card. */
+  #app:has(.pile-photo) {
+    height: 100vh;
+  }
+
+  .grid:has(> .pile-photo) {
+    min-height: 0;
+    grid-template-rows: auto minmax(150px, 1fr) auto auto;
+  }
+}
+
+.pile-photo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+  min-height: 0;
+}
+
+.photo-frame {
+  position: relative;
+  flex: none;
+  aspect-ratio: 3 / 2;
+  max-height: 75vh;
+  overflow: hidden;
+  background: var(--photo-mat);
+  border-radius: var(--r-photo);
+}
+
+@media (min-width: 1280px) {
+  .photo-frame {
+    flex: 1;
+    min-height: 0;
+    aspect-ratio: auto;
+    max-height: none;
+  }
+}
+
+.photo-frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.photo-frame img[hidden] {
+  display: none;
+}
+
+/* On the photo: "Our pick" top left, the user's own mark top right (sketch C). */
+.pill {
+  position: absolute;
+  top: var(--gap);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-4);
+  padding: var(--pad-nav);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-button-primary);
+  line-height: var(--lh-caption);
+}
+
+.pill-pick {
+  left: var(--gap);
+  background: var(--keep);
+  color: var(--keep-ink);
+}
+
+.pill-mark {
+  right: var(--gap);
+}
+
+.pill-mark.kept {
+  background: var(--keep);
+  color: var(--keep-ink);
+}
+
+/* Dark text on the orange in both themes: white on it is too faint (6a contrast ledger). */
+.pill-mark.set-aside {
+  background: var(--set-aside-fill);
+  color: var(--ink);
+}
+
+[data-theme="dark"] .pill-mark.set-aside {
+  color: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pill-mark.set-aside {
+    color: var(--bg);
+  }
+}
+
+.check {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.reason-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-8);
+}
+
+.reason {
+  min-width: 0;
+  color: var(--ink);
+}
+
+.reason span {
+  color: var(--muted);
+}
+
+.pile-title {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-4);
+}
+
+.pile-title h1 {
+  margin: 0;
+}
+
+.pile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--gap-10);
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+.pile-moves {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--gap-8);
+  margin-top: var(--gap-6);
+}
+
+/* The shots: three a row, four from 900 to 1279 px. They scroll in their card. */
+.shots-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.pile-shots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-content: start;
+  gap: var(--gap-10);
+  max-height: 40vh;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the outlines and focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+@media (min-width: 1280px) {
+  .pile-shots {
+    flex: 1;
+    max-height: none;
+  }
+}
+
+/* The shots card is a third of the width here: two a row (approved by the user, 18 Dec). */
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .pile-shots {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pile-shot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-align: left;
+}
+
+.pile-shot-frame {
+  position: relative;
+  display: block;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  background: var(--photo-mat);
+  border-radius: var(--r-thumb);
+  transition: opacity var(--t-mark) var(--ease);
+}
+
+.pile-shot-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* Our pick: a suggestion, an outline. */
+.pile-shot.pick .pile-shot-frame {
+  outline: 3px solid var(--keep);
+  outline-offset: 2px;
+}
+
+/* On show (sketch B). */
+.pile-shot-bar {
+  display: block;
+  height: 3px;
+  margin: var(--gap-6) 0 var(--gap-4);
+  border-radius: var(--r-pill);
+}
+
+.pile-shot[aria-pressed="true"] .pile-shot-bar {
+  background: var(--ink);
+}
+
+.pile-shot-name {
+  font-weight: 800;
+}
+
+.pile-shot-note {
+  color: var(--muted);
+}
+
+.pile-shot.pick .pile-shot-note {
+  color: var(--keep-text);
+  font-weight: 700;
+}
+
+/* Decided by the user: set aside is dimmed and struck through, kept has a check. */
+.pile-shot.set-aside .pile-shot-frame {
+  opacity: 0.55;
+}
+
+.pile-shot.set-aside .pile-shot-name {
+  text-decoration: line-through;
+}
+
+.pile-shot.set-aside .pile-shot-note {
+  color: var(--set-aside);
+  font-weight: 700;
+}
+
+.shot-badge {
+  position: absolute;
+  top: var(--gap-4);
+  right: var(--gap-4);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  background: var(--keep);
+  color: var(--keep-ink);
+}
+
+/*
+ * Motion, only in answer to an action (§10): a mark animates in, the next pile slides in from
+ * the right. bursts.js sets `--since`, how long ago it began, so that a card drawn again
+ * meanwhile goes on from there. With less motion asked for, none of this runs.
+ */
+.pile-shot.just-marked .shot-badge,
+.pill-mark.just-marked {
+  animation: mark-in var(--t-mark) var(--ease) var(--since, 0ms) backwards;
+}
+
+.pile-shot.set-aside.just-marked .pile-shot-frame {
+  animation: set-aside-in var(--t-mark) var(--ease) var(--since, 0ms) backwards;
+}
+
+.slide-in {
+  animation: slide-in var(--t-next) var(--ease) var(--since, 0ms) backwards;
+}
+
+@keyframes mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes set-aside-in {
+  from {
+    opacity: 1;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--gap-22));
+  }
+}
+
+.decide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+}
+
+.decide-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-10);
+}
+
+.about-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  font-size: var(--fs-meta);
+}
+
+.next-shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-6);
+  margin-bottom: var(--gap-6);
+}
+
+.next-shot {
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--photo-mat);
+  border-radius: var(--r-thumb);
+}
+
+.next-shot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.up-next .note {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.pile-state {
+  align-items: flex-start;
+}
+
+.pile-state h1 {
+  margin: 0;
+}
+
+a.btn {
+  display: inline-block;
+  text-decoration: none;
+}
+
+/* Below 900 px the cards are one column, and Decide stays at the bottom of the window. */
+@media (max-width: 899.98px) {
+  .grid:has(> .decide) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .decide {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+  }
+}
+
 /* Choosing a folder */
 
 .picker-row {
@@ -635,4 +1050,67 @@ p {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/*
+ * Show sharp areas (B9): a 6 × 4 grid over the picture itself, never the mat. sharp.js gives
+ * it the box the picture is drawn in. The three sharpest tiles have a box; a tile's number
+ * shows only while the pointer is on it.
+ */
+.sharp-areas {
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+
+.sharp-areas[hidden] {
+  display: none;
+}
+
+.sharp-cell {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+
+.sharp-cell.sharpest {
+  border: 3px solid var(--keep);
+}
+
+/* A boxed tile next to another one shares that one's edge, so every edge is 3 px. */
+.sharp-cell.joins-left {
+  border-left-width: 0;
+}
+
+.sharp-cell.joins-top {
+  border-top-width: 0;
+}
+
+.sharp-score {
+  visibility: hidden;
+  padding: var(--gap-2) var(--gap-6);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-button);
+  line-height: var(--lh-caption);
+}
+
+.sharp-cell:hover .sharp-score {
+  visibility: visible;
+}
+
+/* On: a check and a blue edge, as well as aria-pressed. */
+.sharp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-4);
+}
+
+.sharp-toggle[aria-pressed="true"] {
+  border-color: var(--keep);
+  color: var(--keep-text);
 }

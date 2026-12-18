@@ -20,6 +20,7 @@ from culler.catalog import browse
 from culler.catalog.browse import PhotoFile
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, NONE, SET_ASIDE, set_flag
+from culler.group.notes import Measures, pile_notes
 from culler.scan.pairing import role_of
 from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
@@ -436,6 +437,109 @@ def test_piles_left_kinds_and_pages(rows: Rows) -> None:
     assert ([p.id for p in bursts.piles], bursts.total, bursts.left) == (piles[1::2], 3, 2)
 
 
+def _piles(rows: Rows, library: int, count: int, kinds: tuple[str, ...] = ("burst",)) -> list[int]:
+    piles = []
+    for i in range(count):
+        photos = [rows.photo(library) for _ in range(2)]
+        piles.append(
+            rows.pile(library, dict.fromkeys(photos, 1.0), photos[0], kinds[i % len(kinds)])
+        )
+    return piles
+
+
+def _decide(rows: Rows, pile: int) -> None:
+    ids = [
+        r[0]
+        for r in rows.conn.execute("SELECT photo_id FROM stack_members WHERE stack_id = ?", (pile,))
+    ]
+    set_flag(rows.catalog, ids, KEEP)
+
+
+def test_left_only_skips_decided_piles(rows: Rows) -> None:
+    library = rows.library()
+    piles = _piles(rows, library, 4)
+    _decide(rows, piles[0])
+    every = browse.piles_page(rows.conn, library, limit=9)
+    left = browse.piles_page(rows.conn, library, limit=9, left_only=True)
+    assert [p.id for p in every.piles] == piles
+    assert [p.id for p in left.piles] == piles[1:]
+    assert (left.total, left.left) == (every.total, every.left) == (4, 3)
+    paged = browse.piles_page(rows.conn, library, limit=1, left_only=True)
+    assert (paged.piles[0].id, paged.next) == (piles[1], piles[1])
+    after = browse.piles_page(rows.conn, library, after=piles[1], limit=9, left_only=True)
+    assert [p.id for p in after.piles] == piles[2:]
+
+
+def test_place_counts_every_shown_pile_decided_or_not(rows: Rows) -> None:
+    library = rows.library()
+    piles = _piles(rows, library, 6, ("burst", "lookalikes", "lookalikes"))
+    _decide(rows, piles[0])
+    _decide(rows, piles[3])
+
+    def places(**kw: object) -> list[tuple[int, int]]:
+        page = browse.piles_page(rows.conn, library, limit=9, **kw)  # type: ignore[arg-type]
+        return [(p.id, p.place) for p in page.piles]
+
+    both = [(pile, i) for i, pile in enumerate(piles, 1)]
+    assert places() == both
+    assert places(left_only=True) == [x for x in both if x[0] not in (piles[0], piles[3])]
+    bursts = [(piles[i], n) for n, i in enumerate((0, 3), 1)]
+    assert places(kind="burst") == bursts
+    assert places(kind="burst", left_only=True) == []
+    looks = [(piles[i], n) for n, i in enumerate((1, 2, 4, 5), 1)]
+    assert places(kind="lookalikes", left_only=True) == looks
+    assert places(kind="lookalikes", after=piles[2]) == looks[2:]
+
+
+def test_pile_members_carry_what_photo_measures(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c, bad = (rows.photo(library) for _ in range(4))
+    bare = rows.photo(library, "NOANALYSIS.JPG")
+    rows.conn.execute(
+        "DELETE FROM analysis WHERE file_id IN (SELECT id FROM files WHERE photo_id = ?)", (bare,)
+    )
+    for photo, sharp, hi, sh in ((a, 90.0, 0.0, 0.0), (b, 60.0, 0.07, 0.0), (c, 10.0, 0.0, 0.1)):
+        rows.conn.execute(
+            "UPDATE analysis SET sharpness = ?, highlights = ?, shadows = ? WHERE file_id IN "
+            "(SELECT id FROM files WHERE photo_id = ?)",
+            (sharp, hi, sh, photo),
+        )
+    rows.conn.execute(
+        "UPDATE analysis SET error = 'Couldn''t analyse the photo: x' WHERE file_id IN "
+        "(SELECT id FROM files WHERE photo_id = ?)",
+        (bad,),
+    )
+    rows.pile(library, {a: 1.0, b: 0.8, c: 0.5, bad: 0.4, bare: 0.3}, pick=a)
+    [pile] = browse.piles_page(rows.conn, library, limit=9).piles
+    for m in pile.photos:
+        d = browse.photo(rows.conn, m.photo.id)
+        assert (m.measures.sharpness, m.measures.highlights, m.measures.shadows) == (
+            d.sharpness,
+            d.highlights,
+            d.shadows,
+        )
+    assert pile.photos[3].measures.error is not None
+    assert pile.photos[4].measures == Measures(None, None, None, None)
+    notes = pile_notes({m.photo.id: m.measures for m in pile.photos}, pile.pick_photo_id)
+    assert {m.photo.id: m.note for m in pile.photos} == notes
+    assert notes[a].note == "Our pick" and notes[bad].note == "Culler couldn't open it"
+
+
+def test_set_aside_bytes_counts_present_files_of_current_photos(rows: Rows) -> None:
+    library, other = rows.library(), rows.library("/photos/Other")
+    both = rows.photo(library, "A.CR3", "A.JPG", flag=SET_ASIDE, size=100)
+    rows.file(library, both, "A.xmp", 5)
+    rows.file(library, both, "A_old.JPG", 1000, missing=True)
+    rows.photo(library, "B.JPG", flag=SET_ASIDE, size=7)
+    rows.photo(library, "K.JPG", flag=KEEP, size=999)
+    rows.photo(library, "M.JPG", flag=SET_ASIDE, size=999, missing=True)
+    rows.hold(library, rows.photo(library, "H.JPG", flag=SET_ASIDE, size=999))
+    rows.photo(other, "O.JPG", flag=SET_ASIDE, size=3)
+    first, second = browse.libraries(rows.conn)
+    assert (first.set_aside_bytes, second.set_aside_bytes) == (212, 3)
+    assert browse.libraries(rows.conn)[0].set_aside == 2
+
+
 # --- Copies --------------------------------------------------------------------------------
 
 
@@ -499,6 +603,7 @@ def test_library_counts(rows: Rows) -> None:
             photos=6,
             keep=3,
             set_aside=2,
+            set_aside_bytes=20,
             held=1,
             bursts=0,
             lookalikes=1,
@@ -510,7 +615,7 @@ def test_library_counts(rows: Rows) -> None:
             closed_folders=3,
             last_scan=7.5,
         ),
-        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, 0, True, 0, 0, 0, None),
+        browse.LibrarySummary(two, "/photos/Empty", 0, 0, 0, 0, 0, 0, 0, 0, 0, True, 0, 0, 0, None),
     ]
     browse.check_library(rows.conn, one)
     with pytest.raises(browse.NotFound):
@@ -779,9 +884,13 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
     http = client(make_ctx(catalog))
     here = f"/api/libraries/{library}"
     middle = browse.photos_page(conn, library, limit=500).next
+    mid_pile = int(conn.execute("SELECT max(id) / 2 FROM stacks").fetchone()[0])
     times = {
         "GET photos": _seconds(lambda: _get(http, f"{here}/photos")),
         "GET piles": _seconds(lambda: _get(http, f"{here}/piles")),
+        "GET piles left_only, from the middle": _seconds(
+            lambda: _get(http, f"{here}/piles?left_only=true&after={mid_pile}&limit=100")
+        ),
         "GET copies": _seconds(lambda: _get(http, f"{here}/copies")),
         "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
         "photos": _seconds(lambda: browse.photos_page(conn, library, limit=200)),
@@ -790,8 +899,26 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         ),
         "piles": _seconds(lambda: browse.piles_page(conn, library, limit=20)),
         "piles, 100": _seconds(lambda: browse.piles_page(conn, library, limit=100)),
+        "piles, left_only": _seconds(
+            lambda: browse.piles_page(conn, library, limit=20, left_only=True)
+        ),
         "copies": _seconds(lambda: browse.copies_page(conn, library, limit=20)),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
     assert max(times.values()) < 0.5
+
+
+def test_a_page_of_piles_reads_files_and_analysis_once(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c = (rows.photo(library) for _ in range(3))
+    rows.pile(library, {a: 0.5, b: 0.9, c: 0.2}, pick=b)
+    seen: list[str] = []
+    rows.conn.set_trace_callback(seen.append)
+    try:
+        page = browse.piles_page(rows.conn, library, limit=9)
+    finally:
+        rows.conn.set_trace_callback(None)
+    assert len(page.piles) == 1
+    assert sum("FROM analysis" in q for q in seen) == 1
+    assert sum("JOIN files f ON f.photo_id" in q for q in seen) == 1

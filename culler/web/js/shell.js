@@ -66,10 +66,17 @@ export function setActive(name, countText) {
   openScreen = name;
 }
 
-/** The keys of the screen that is open, as [key, what it does]. Without any, nothing shows. */
+/**
+ * The keys of the screen that is open, as [key, what it does, and in short]. Without any,
+ * nothing shows. Below 1280 px the short line shows instead: "P keep · X set aside".
+ */
 export function setHints(...keys) {
-  const parts = keys.flatMap(([key, does], i) => [i ? ", " : "", el("b", {}, key), ` ${does}`]);
-  hints.replaceChildren("Shortcuts: ", ...parts);
+  const line = (pick, gap) =>
+    keys.flatMap((key, i) => [i ? gap : "", el("b", {}, key[0]), ` ${pick(key)}`]);
+  hints.replaceChildren(
+    el("span", { class: "hints-long" }, "Shortcuts: ", ...line(([, does]) => does, ", ")),
+    el("span", { class: "hints-short" }, ...line(([, does, short = does]) => short, " · ")),
+  );
   hints.hidden = keys.length === 0;
 }
 

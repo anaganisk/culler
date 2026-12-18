@@ -1,6 +1,7 @@
 // Home: what Culler found, in all libraries together, and how far you are.
 
-import { el, svg } from "../dom.js";
+import { el } from "../dom.js";
+import { progressCard } from "../hill.js";
 import { count, number, size } from "../text.js";
 import { oneAtATime } from "../ui.js";
 
@@ -43,14 +44,22 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
         "photo you have more than once",
         "photos you have more than once",
       ]),
-      countCard("Bursts", sum("bursts"), known, shots("burst"), [
-        "time you took several shots in a row",
-        "times you took several shots in a row",
-      ]),
-      countCard("Lookalikes", sum("lookalikes"), known, shots("lookalikes"), [
-        "pile of photos that look nearly the same",
-        "piles of photos that look nearly the same",
-      ]),
+      countCard(
+        "Bursts",
+        sum("bursts"),
+        known,
+        shots("burst"),
+        ["time you took several shots in a row", "times you took several shots in a row"],
+        "go-bursts",
+      ),
+      countCard(
+        "Lookalikes",
+        sum("lookalikes"),
+        known,
+        shots("lookalikes"),
+        ["pile of photos that look nearly the same", "piles of photos that look nearly the same"],
+        "go-lookalikes",
+      ),
     ),
     list,
     el(
@@ -60,7 +69,7 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
       el("p", {}, busy ? BUSY : "Culler can go through another folder too."),
       el("div", {}, addButton({ label: "Add a folder", look: "btn", busy, onAdd })),
     ),
-    progressCard(sum("piles"), sum("left"), known),
+    progressCard({ piles: sum("piles"), left: sum("left"), known, span: 7 }),
     spaceCard(sum("bytes_back"), known),
   ];
 }
@@ -69,9 +78,11 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
 const shows = (n, known) => known === "final" || (known === "so far" && n > 0);
 const soFar = (known) => (known === "so far" ? ", so far" : "");
 
-function countCard(title, n, known, photos, [one, many]) {
+/** With a `link` id, the card leads to the Bursts screen when there is something there. */
+function countCard(title, n, known, photos, [one, many], link) {
   const shown = shows(n, known);
   const pictures = shown ? photos : [];
+  const goes = link && shown && n > 0;
   return el(
     "section",
     { class: pictures.length ? "card count with-shots" : "card count" },
@@ -81,7 +92,11 @@ function countCard(title, n, known, photos, [one, many]) {
       el("h2", {}, title),
       shown && el("p", { class: "big" }, number(n)),
       el("p", {}, shown ? `${n === 1 ? one : many}${soFar(known)}` : NOT_KNOWN),
-      el("p", { class: "note" }, SOON),
+      el(
+        "p",
+        { class: "note" },
+        goes ? el("a", { href: "#/bursts", id: link }, "Go through them") : SOON,
+      ),
     ),
     pictures.length > 0 && el("ul", { class: "shots" }, ...pictures.map(thumbnail)),
   );
@@ -209,74 +224,6 @@ function unopenedLines({ unopened, closed_folders: closed, heic }) {
         ? "1 iPhone photo (HEIC) needs an add-on Culler doesn't have yet"
         : `${number(heic)} iPhone photos (HEIC) need an add-on Culler doesn't have yet`),
   ].filter(Boolean);
-}
-
-function progressCard(piles, left, known) {
-  const final = known === "final";
-  if (piles === 0) {
-    return el(
-      "section",
-      { class: "card span-7 half" },
-      el("h2", {}, final ? "No piles to go through" : "No piles yet"),
-      el(
-        "p",
-        {},
-        final
-          ? "Culler found no bursts or lookalikes."
-          : "Culler puts them together once it has looked at every file.",
-      ),
-    );
-  }
-  const share = (piles - left) / piles;
-  const heading = share < 0.5 ? "Still climbing" : "Over the hill";
-  return el(
-    "section",
-    { class: "card span-7 half progress" },
-    hill(share, heading),
-    el(
-      "div",
-      {},
-      el("h2", {}, heading),
-      el("p", { class: "note" }, `${percent(share)}% done. ${whatIsLeft(share, left)}`),
-    ),
-  );
-}
-
-function whatIsLeft(share, left) {
-  if (left === 0) return "Every pile is decided.";
-  return share < 0.5 ? `${count(left, "pile")} to go.` : "Mostly quick calls from here.";
-}
-
-/** Never 0 or 100 unless that is exactly so. */
-function percent(share) {
-  if (share === 0 || share === 1) return share * 100;
-  return Math.min(Math.max(Math.round(share * 100), 1), 99);
-}
-
-// The hill: two curves that meet at the top. The same points draw it and place the dot on it.
-const CLIMB = [[4, 62], [40, 62], [52, 10], [80, 10]];
-const DESCENT = [[80, 10], [108, 10], [120, 62], [156, 62]];
-
-function hill(share, heading) {
-  const [cx, cy] = share < 0.5 ? along(CLIMB, share * 2) : along(DESCENT, share * 2 - 1);
-  const curve = ([from, ...rest]) => `M${from} C${rest.join(" ")}`;
-  return svg(
-    "svg",
-    { class: "hill", viewBox: "0 0 160 70", role: "img", "aria-label": `Progress: ${heading}` },
-    svg("path", { class: "hill-line", d: `${curve(CLIMB)} ${curve(DESCENT)}` }),
-    svg("line", { class: "hill-middle", x1: 80, y1: 6, x2: 80, y2: 68 }),
-    svg("circle", { class: "hill-dot", cx, cy, r: 7 }),
-  );
-}
-
-/** The point at `t`, from 0 to 1, of a cubic Bézier curve. */
-function along(points, t) {
-  const s = 1 - t;
-  const weights = [s ** 3, 3 * s ** 2 * t, 3 * s * t ** 2, t ** 3];
-  return [0, 1].map((axis) => {
-    const at = points.reduce((sum, point, i) => sum + point[axis] * weights[i], 0);
-    return Math.round(at * 10) / 10;
-  });
 }
 
 function spaceCard(bytes, known) {

@@ -194,11 +194,17 @@ def router(ctx: ServerContext) -> APIRouter:
 
     @api.get("/libraries/{library_id}/piles")
     def piles(
-        library_id: Id, kind: PileKind | None = None, after: After = None, limit: PileLimit = 20
+        library_id: Id,
+        kind: PileKind | None = None,
+        after: After = None,
+        limit: PileLimit = 20,
+        left_only: bool = False,
     ) -> Json:
         with _found():
             browse.check_library(catalog.conn, library_id)
-        page = browse.piles_page(catalog.conn, library_id, kind=kind, after=after, limit=limit)
+        page = browse.piles_page(
+            catalog.conn, library_id, kind=kind, after=after, limit=limit, left_only=left_only
+        )
         return {
             "piles": [
                 {
@@ -206,7 +212,19 @@ def router(ctx: ServerContext) -> APIRouter:
                     "kind": pile.kind,
                     "pick_photo_id": pile.pick_photo_id,
                     "left": pile.left,
-                    "photos": [{**photo_json(m.photo), "score": m.score} for m in pile.photos],
+                    "place": pile.place,
+                    "photos": [
+                        {
+                            **photo_json(m.photo),
+                            "score": m.score,
+                            "sharpness": m.measures.sharpness,
+                            "highlights": m.measures.highlights,
+                            "shadows": m.measures.shadows,
+                            "note": m.note.note,
+                            "line": m.note.line,
+                        }
+                        for m in pile.photos
+                    ],
                 }
                 for pile in page.piles
             ],
