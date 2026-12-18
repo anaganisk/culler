@@ -42,10 +42,12 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let state = null; // "pile", "not known", "none", "done" or "problem"; null until loaded
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads: only the last one counts
+  let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
   let moving = false; // Back or Next pile is under way
   let deciding = null; // the id of the decide button whose action runs, by button or by key
   let slid = null; // performance.now() when the pile on screen began to slide in
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
+  let durations = null; // the motion tokens in ms, read once per drawing
   let closed = false;
   let big = null; // {id, img}: the big picture, kept while the same photo is on show
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
@@ -162,12 +164,14 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (mine !== turn || closed) return;
+      loaded = mine;
       state = "problem";
       failure = error;
       draw();
       return;
     }
     if (mine !== turn || closed) return;
+    loaded = mine;
     const before = pile;
     if (!found) {
       pile = null;
@@ -275,6 +279,12 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     if (button) button.ariaDisabled = value;
   }
 
+  /**
+   * True if the pile on screen may be older than the mark just made: another one came while it
+   * was made, or one is still on its way, asked for before. A new scan does that (update()).
+   */
+  const overtaken = (at) => pile !== at || loaded !== turn;
+
   async function markShown(mark) {
     const at = pile;
     const id = shown;
@@ -291,7 +301,15 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     if (closed) return;
     changed();
     toast(`${mark === "keep" ? "Kept" : "Set aside"} ${cards.stem(photo.name)}`);
-    if (pile !== at) return; // another pile came meanwhile
+    if (overtaken(at)) {
+      // Asked for again now, it has the mark: whatever was asked for before is left behind.
+      await load(place, { again: true });
+      if (closed || state !== "pile" || shown !== id) return;
+      shown = nextWithoutMark(pile.pile.photos, id);
+      draw();
+      lookCloser(shown);
+      return;
+    }
     const photos = at.pile.photos.map((one) => (one.id === id ? { ...one, mark } : one));
     pile = { ...at, pile: { ...at.pile, photos } };
     marked = { id, at: performance.now() };
@@ -310,6 +328,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   async function keepPick() {
     const at = pile;
     const current = at.pile;
+    const from = { library: place.library, after: current.id - 1, id: current.id };
+    const target = next ? { library: next.library, after: next.after } : place;
     let result;
     try {
       result = await post(`/api/piles/${current.id}/keep-pick`, {
@@ -328,9 +348,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     changed();
     const words = keptWords(current, result);
     if (words) toast(words);
-    if (pile !== at) return;
-    const from = { library: place.library, after: current.id - 1, id: current.id };
-    const target = next ? { library: next.library, after: next.after } : place;
+    // On to the pile that was next when the user decided, even if this one was loaded again
+    // meanwhile: this load comes last, so it is the one shown.
     moving = true;
     try {
       await load(target, { from, slide: true });
@@ -440,6 +459,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   function draw() {
     if (closed) return;
+    durations = null; // read again: less motion may have been asked for since
     showKeys(state === "pile"); // with no pile on screen the keys have nothing to do
     if (state === "problem") {
       render(problem({ message: failure.message, onRetry: () => load(place) }));
@@ -514,10 +534,12 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
    */
   function inMotion(node, look, since, token) {
     const took = since === null ? Infinity : performance.now() - since;
-    const lasts = Number.parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue(token),
-    );
-    const on = took < lasts;
+    if (!durations) {
+      const style = getComputedStyle(document.documentElement);
+      const ms = (name) => Number.parseFloat(style.getPropertyValue(name));
+      durations = { "--t-mark": ms("--t-mark"), "--t-next": ms("--t-next") };
+    }
+    const on = took < durations[token];
     node.classList.toggle(look, on);
     if (on) node.style.setProperty("--since", `${-Math.round(took)}ms`);
     else node.style.removeProperty("--since");

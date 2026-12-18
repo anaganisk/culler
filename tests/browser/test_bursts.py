@@ -3,6 +3,7 @@ test. A real library is in test_bursts_real.py."""
 
 from __future__ import annotations
 
+import copy
 import functools
 import re
 from collections.abc import Callable
@@ -197,6 +198,10 @@ class PileWorld:
         self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, before any is made
         page.route("**/api/photos/mark", self._mark)
         page.route(re.compile(r"/api/piles/\d+/keep-pick$"), self._keep_pick)
+        self.holding_marks = False  # marks wait, unmade, until `release_marks`
+        self.held_marks: list[Route] = []
+        self.holding_piles = False  # piles answered as they are now, but at `release_piles`
+        self.held_piles: list[tuple[Route, Json]] = []
 
     def open(self, screen: str = "bursts") -> None:
         self.page.goto(f"/#/{screen}")
@@ -235,20 +240,25 @@ class PileWorld:
         chosen = [r for r in rows if r["id"] > after and (r["left"] or not left_only)]
         limit = int(asked["limit"])
         page = chosen[:limit]
-        route.fulfill(
-            json={
-                "piles": page,
-                "next": page[-1]["id"] if len(chosen) > limit else None,
-                "total": len(rows),
-                "left": sum(r["left"] for r in rows),
-            }
-        )
+        answer = {
+            "piles": copy.deepcopy(page),  # as they are now, even if answered later
+            "next": page[-1]["id"] if len(chosen) > limit else None,
+            "total": len(rows),
+            "left": sum(r["left"] for r in rows),
+        }
+        if self.holding_piles and kind is None:  # the screen's, not Home's
+            self.held_piles.append((route, answer))
+        else:
+            route.fulfill(json=answer)
 
     def _copies(self, route: Route) -> None:
         route.fulfill(json={"sets": [], "next": None, "total": 0, "bytes_back": 0})
 
     def _photo(self, route: Route) -> None:
-        photo = self.photo(int(route.request.url.rsplit("/", 1)[1]))
+        photo = self._find(int(route.request.url.rsplit("/", 1)[1]))
+        if photo is None:
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
         stem = photo["name"].rsplit(".", 1)[0]
         files = self.files.get(photo["id"]) or [
             {"rel_path": f"{stem}.JPG", "role": "jpeg", "size": 7_600_000},
@@ -301,10 +311,24 @@ class PileWorld:
         route.fulfill(status=status, json=answer)
         return True
 
+    def _find(self, photo_id: int) -> Json | None:
+        found = (p for piles in self.piles.values() for pile in piles for p in pile["photos"])
+        return next((photo for photo in found if photo["id"] == photo_id), None)
+
     def _mark(self, route: Route) -> None:
         body: Json = route.request.post_data_json or {}
         self.sent.append(("mark", body))
+        if self.holding_marks:
+            self.held_marks.append(route)
+        else:
+            self._make_mark(route, body)
+
+    def _make_mark(self, route: Route, body: Json) -> None:
+        """As the server: all of them or, if one isn't there, none (catalog/marks.py)."""
         if self._refused(route):
+            return
+        if any(self._find(photo_id) is None for photo_id in body["photo_ids"]):
+            route.fulfill(status=404, json=NOT_FOUND)
             return
         for photo_id in body["photo_ids"]:
             self._set(photo_id, body["mark"])
@@ -314,9 +338,29 @@ class PileWorld:
         body: Json = route.request.post_data_json or {}
         pile_id = int(route.request.url.split("/")[-2])
         self.sent.append((f"keep-pick {pile_id}", body))
+        if self.holding_marks:
+            self.held_marks.append(route)
+        else:
+            self._make_keep_pick(route, pile_id, body)
+
+    def _make_keep_pick(self, route: Route, pile_id: int, body: Json) -> None:
+        """As the server: refused, with nothing marked, if the pile isn't the one the page
+        showed, or if our pick was set aside (catalog/marks.py keep_pick)."""
         if self._refused(route):
             return
-        pile = next(p for piles in self.piles.values() for p in piles if p["id"] == pile_id)
+        pile = next((p for piles in self.piles.values() for p in piles if p["id"] == pile_id), None)
+        ids = sorted(p["id"] for p in pile["photos"]) if pile else []
+        if (
+            pile is None
+            or body["pick_photo_id"] != pile["pick_photo_id"]
+            or sorted(body["photo_ids"]) != ids
+        ):
+            route.fulfill(status=409, json=PILE_CHANGED)
+            return
+        marks = {p["id"]: p["mark"] for p in pile["photos"]}
+        if marks[pile["pick_photo_id"]] == "set_aside":
+            route.fulfill(status=409, json=PICK_SET_ASIDE)
+            return
         unmarked = [p["id"] for p in pile["photos"] if p["mark"] == "none"]
         kept = [i for i in unmarked if i == pile["pick_photo_id"]]
         aside = [i for i in unmarked if i != pile["pick_photo_id"]]
@@ -325,6 +369,24 @@ class PileWorld:
         for photo_id in aside:
             self._set(photo_id, "set_aside")
         route.fulfill(json={"kept": kept, "set_aside": aside})
+
+    def release_marks(self) -> None:
+        """The marks held so far are made and answered, in turn."""
+        self.holding_marks = False
+        while self.held_marks:
+            route = self.held_marks.pop(0)
+            body: Json = route.request.post_data_json or {}
+            if route.request.url.endswith("/photos/mark"):
+                self._make_mark(route, body)
+            else:
+                self._make_keep_pick(route, int(route.request.url.split("/")[-2]), body)
+
+    def release_piles(self) -> None:
+        """The piles held so far are answered, as they were when they were asked for."""
+        self.holding_piles = False
+        while self.held_piles:
+            route, answer = self.held_piles.pop(0)
+            route.fulfill(json=answer)
 
     def photos_of(self, pile_id: int) -> list[Json]:
         """The photos of a pile, as they are now."""
@@ -638,8 +700,9 @@ def test_the_mark_pill(page: Page) -> None:
     kept = page.locator("main .pile-photo .pill-mark")
     expect(kept).to_have_text("Kept")
     expect(kept.locator("svg")).to_have_count(1)
-    assert _css_of(kept, "background-color") == _token(page, "keep")
-    assert _css_of(kept, "color") == _token(page, "keep-ink")
+    # Waited for: the card may be drawn again when About this shot comes in.
+    expect(kept).to_have_css("background-color", _token(page, "keep"))
+    expect(kept).to_have_css("color", _token(page, "keep-ink"))
     _shot(page, "2043").click()
     aside = page.locator("main .pile-photo .pill-mark")
     expect(aside).to_have_text("Set aside")
@@ -1137,6 +1200,7 @@ PICK_SET_ASIDE: Final = {
         "message": "You set our pick aside. Choose one to keep first.",
     }
 }
+NOT_FOUND: Final = {"error": {"code": "not_found", "message": "Culler can't find that."}}
 
 
 def _sent(world: PileWorld, n: int) -> Callable[[], bool]:
@@ -1366,3 +1430,99 @@ def test_decide_card_hit_targets(page: Page) -> None:
     expect(decide.locator(".reassure")).to_have_text("Nothing is deleted until you say so.")
     lowest = max(b.bounding_box()["y"] for b in buttons.all())  # type: ignore[index]
     assert decide.locator(".reassure").bounding_box()["y"] > lowest  # type: ignore[index]
+
+
+def _a_new_scan(page: Page, world: PileWorld) -> None:
+    """Another tab looked again, and this one hears of it: the pile on screen loads again."""
+    world.libraries[1] = {**world.libraries[1], "last_scan": world.libraries[1]["last_scan"] + 1}
+    world.job = _job("done", library_id=2, step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_the_made_up_server_refuses_as_the_real_one_does(page: Page, problems: list[str]) -> None:
+    """Without `refusals`: a pile that isn't the one shown, our pick set aside, and a photo that
+    isn't there are refused, and nothing is marked (culler/server/routes_decide.py)."""
+    world = _world(page)
+    world.open()
+    send = """async ([path, body]) => {
+      const answer = await fetch(path, {method: "POST", body: JSON.stringify(body),
+                                        headers: {"Content-Type": "application/json"}});
+      return [answer.status, await answer.json()];
+    }"""
+    for path, body in (
+        ("/api/piles/155/keep-pick", {"pick_photo_id": 2042, "photo_ids": [2042, 2041]}),
+        ("/api/piles/155/keep-pick", {"pick_photo_id": 2041, "photo_ids": [2042, 2041, 2043]}),
+        ("/api/piles/9999/keep-pick", {"pick_photo_id": 2042, "photo_ids": [2042]}),
+    ):
+        assert page.evaluate(send, [path, body]) == [409, PILE_CHANGED]
+    assert page.evaluate(send, ["/api/photos/mark", {"photo_ids": [2042, 99], "mark": "keep"}]) == [
+        404,
+        NOT_FOUND,
+    ]
+    assert all(photo["mark"] == "none" for photo in world.photos_of(155))
+
+    # Set aside by the user, our pick can't be kept with the rest set aside.
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside DSCF2042")
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("You set our pick aside. Choose one to keep first.")
+    assert [photo["mark"] for photo in world.photos_of(155)] == ["set_aside", "none", "none"]
+    _only_failed_requests(problems)
+
+
+def test_a_new_scan_while_a_mark_is_made(page: Page) -> None:
+    """The pile came again, from before the mark was made: the screen shows the mark."""
+    world = _world(page)
+    world.open()
+    world.holding_marks = True
+    page.keyboard.press("p")
+    _until(page, _sent(world, 1))
+    before = len(_mine(world))
+    _a_new_scan(page, world)
+    _until(page, lambda: len(_mine(world)) > before)  # asked for before the mark is in
+    page.wait_for_timeout(300)
+    world.release_marks()
+    expect(_toast(page)).to_have_text("Kept DSCF2042")
+    expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
+    expect(_shot(page, "2041")).to_have_attribute("aria-pressed", "true")  # the next one
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_count(0)
+
+
+def test_a_new_scan_whose_answer_comes_after_the_mark(page: Page) -> None:
+    """The pile was asked for before the mark was made, and its answer comes after: that answer
+    is old, and the pile is asked for again."""
+    world = _world(page)
+    world.open()
+    world.holding_marks = True
+    page.keyboard.press("p")
+    _until(page, _sent(world, 1))
+    world.holding_piles = True
+    _a_new_scan(page, world)
+    _until(page, lambda: len(world.held_piles) == 1)
+    world.release_marks()
+    expect(_toast(page)).to_have_text("Kept DSCF2042")
+    _round_trip(page)
+    assert len(world.held_piles) == 2  # the old answer, and the pile asked for again
+    world.release_piles()
+    page.wait_for_timeout(300)
+    expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
+
+
+def test_a_new_scan_while_our_pick_is_kept(page: Page) -> None:
+    """Keep our pick still moves on to the next pile, and Back leads to this one."""
+    world = _world(page)
+    world.open()
+    world.holding_marks = True
+    page.keyboard.press("a")
+    _until(page, _sent(world, 1))
+    before = len(_mine(world))
+    _a_new_scan(page, world)
+    _until(page, lambda: len(_mine(world)) > before)
+    page.wait_for_timeout(300)
+    world.release_marks()
+    expect(_toast(page)).to_have_text("Kept DSCF2042, set aside 2 photos")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 156 of 212")
+    expect(page.get_by_role("button", name="Back")).not_to_have_attribute("aria-disabled", "true")
+    _press(page, "Back")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 155 of 212")
+    expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))

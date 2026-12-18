@@ -137,6 +137,10 @@ def test_a_pile_regrouped_by_look_again(
         path.unlink()
     with new_tab(chromium, address, problems) as other:
         last = app.get("/api/job")["job"]["id"]
+        # This tab knows of no running job, so it doesn't ask for one (U5): it learns of the
+        # regrouping only when A is refused, not before.
+        polls: list[str] = []
+        page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/api/job") else None)
         other.goto("/#/home")
         other.get_by_role("button", name="Look again").click()
 
@@ -146,6 +150,8 @@ def test_a_pile_regrouped_by_look_again(
 
         _until(other, done)
 
+    assert polls == []
+    expect(page.locator(f"#shot-{gone['id']}")).to_have_count(1)  # the pile as it was
     page.keyboard.press("a")
     expect(page.locator(".toast")).to_have_text("This pile changed. Look at it again.")
     expect(shots).to_have_count(len(pile["photos"]) - 1)
