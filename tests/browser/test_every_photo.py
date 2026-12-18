@@ -17,7 +17,7 @@ from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import shoot
 from tests.browser.test_bursts import _bar_is_one_row, _library
 from tests.browser.test_copies_screen import INVALID, NOT_FOUND, CopyWorld
-from tests.browser.test_home import _card, _css_of, _listen, _texts
+from tests.browser.test_home import _card, _css_of, _job, _listen, _texts
 from tests.browser.test_shell import STICKS_OUT
 
 pytestmark = pytest.mark.browser
@@ -87,6 +87,9 @@ class PhotoWorld(CopyWorld):
         self.filters_asked: list[int] = []
         # A photo's files, by id (GET /api/photos/{id}); one JPEG of 24 MB if not here
         self.files: dict[int, list[Json]] = {}
+        # Answers made when asked for, and given only on release(): "details", "filters"
+        self.holding: set[str] = set()
+        self.held: list[tuple[Route, Json]] = []
         page.route(re.compile(r"/api/libraries/\d+/photos(\?|$)"), self._page)
         page.route(re.compile(r"/api/libraries/\d+/photo-filters$"), self._filters)
         page.route(re.compile(r"/api/photos/\d+$"), self._photo)
@@ -96,6 +99,19 @@ class PhotoWorld(CopyWorld):
         expect(self.page.locator("main h1:not(.visually-hidden)")).to_have_count(1)
         if screen == "photos":
             expect(self.page.locator("main .page-count, main .nothing")).to_have_count(1)
+
+    def _answer(self, kind: str, route: Route, answer: Json) -> None:
+        if kind in self.holding:
+            self.held.append((route, answer))
+        else:
+            route.fulfill(json=answer)
+
+    def release(self) -> None:
+        """The answers held so far are given, as they were when asked for."""
+        self.holding = set()
+        while self.held:
+            route, answer = self.held.pop(0)
+            route.fulfill(json=answer)
 
     def _counted(self, row: Json) -> Json:
         photos = self.photos.get(row["id"], [])
@@ -185,8 +201,10 @@ class PhotoWorld(CopyWorld):
                 cameras[photo["camera"]] = cameras.get(photo["camera"], 0) + 1
             else:
                 no_camera += 1
-        route.fulfill(
-            json={
+        self._answer(
+            "filters",
+            route,
+            {
                 "months": [{"month": m, "count": n} for m, n in sorted(months.items())],
                 "no_time": no_time,
                 "cameras": [
@@ -194,7 +212,7 @@ class PhotoWorld(CopyWorld):
                     for c, n in sorted(cameras.items(), key=lambda item: (-item[1], item[0]))
                 ],
                 "no_camera": no_camera,
-            }
+            },
         )
 
     def _photo(self, route: Route) -> None:
@@ -206,17 +224,16 @@ class PhotoWorld(CopyWorld):
             return
         rel = f"{photo['folder']}/{photo['name']}" if photo["folder"] else photo["name"]
         files = self.files.get(photo_id, [{"rel_path": rel, "role": "jpeg", "size": 24_000_000}])
-        route.fulfill(
-            json={
-                **photo,
-                "files": files,
-                "sharpness": 0.5,
-                "highlights": 0.0,
-                "shadows": 0.0,
-                "noise": 0.1,
-                "sharp_tiles": [0.5] * 24,
-            }
-        )
+        answer = {
+            **copy.deepcopy(photo),
+            "files": copy.deepcopy(files),
+            "sharpness": 0.5,
+            "highlights": 0.0,
+            "shadows": 0.0,
+            "noise": 0.1,
+            "sharp_tiles": [0.5] * 24,
+        }
+        self._answer("details", route, answer)
 
 
 def _wedding(n: int = 300) -> tuple[Json, list[Json]]:
@@ -468,6 +485,86 @@ def test_a_library_looked_through_again(page: Page) -> None:
     assert _queries(world)[-1].get("after") == "120"
     expect(_tile(page, 130)).to_have_attribute("aria-pressed", "true")
     assert world.filters_asked == [2, 2]
+
+
+def _new_scan(page: Page, world: PhotoWorld) -> None:
+    """Another tab's Look again has ended: the libraries are loaded again."""
+    world.job = _job("done", library_id=world.libraries[0]["id"], step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_files_asked_for_before_a_new_scan(page: Page) -> None:
+    """B7's files asked for before a new scan and answered after it are left behind: the files
+    are asked for again, as they are now."""
+    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(5)))
+    world.holding = {"details"}
+    world.open()
+    until(page, lambda: len(world.held) == 1)  # photo 1's files, as they were
+    world.files[1] = [
+        {"rel_path": "2024/Wedding/DSCF0001.RAF", "role": "raw", "size": 30_000_000},
+        {"rel_path": "2024/Wedding/DSCF0001.JPG", "role": "jpeg", "size": 18_000_000},
+    ]
+    world.libraries[0]["last_scan"] = 2.5
+    _new_scan(page, world)
+    until(page, lambda: len(world.listed) == 2 and world.filters_asked == [2, 2])
+    round_trip(page)
+    world.release()
+    expect(_selected(page).locator(".about-lines p").last).to_have_text("RAW + JPEG, 48 MB")
+    page.wait_for_timeout(300)
+    round_trip(page)
+    expect(_selected(page).locator(".about-lines p").last).to_have_text("RAW + JPEG, 48 MB")
+    assert world.details == [1, 1]
+
+
+def test_the_library_shown_has_gone(page: Page) -> None:
+    """Removed in another tab: the first library is shown, and its filters offer none of the
+    other's months or cameras while its own are on their way."""
+    world = _filter_world(page)
+    world.open()
+    when, camera = (page.get_by_label(name, exact=True) for name in ("When", "Camera"))
+    expect(when.locator("option")).to_have_text(["Any time", "June 2024 (10)"])
+    world.holding = {"filters"}
+    world.libraries = world.libraries[1:]
+    _new_scan(page, world)
+    expect(page.locator("main .grid-library")).to_have_text("Wedding copy")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 340")
+    until(page, lambda: len(world.held) == 1)
+    assert _options(when) == ["Any time"]
+    assert _options(camera) == ["Any camera"]
+    world.release()
+    expect(when.locator("option")).to_have_count(4)
+    assert _options(when) == ["Any time", "June 2024 (312)", "July 2024 (24)", "No date (4)"]
+
+
+WATCH_CARDS: Final = """() => {
+  window.taken = [];
+  new MutationObserver((changes) => {
+    for (const change of changes) window.taken.push(...change.removedNodes);
+  }).observe(document.querySelector("main"), { childList: true });
+  window.filters = document.querySelector("main .filters");
+}"""
+
+
+def test_the_filters_stay_put(page: Page) -> None:
+    """A mark, B7's files and a preview draw the screen again, but the filters card is never
+    taken off the page: a list the user has open stays open."""
+    world = _filter_world(page)
+    world.open()
+    expect(page.get_by_label("When", exact=True).locator("option")).to_have_count(2)
+    page.evaluate(WATCH_CARDS)
+    page.keyboard.press("p")
+    expect(_tile(page, 5001)).to_have_attribute("aria-label", "DSCF5001, kept")
+    _tile(page, 5003).click()
+    expect(_selected(page).locator(".about-lines p").last).to_have_text("JPEG, 24 MB")
+    round_trip(page)
+    assert page.evaluate("window.taken.length") > 0  # the screen was drawn again
+    assert page.evaluate("window.taken.includes(window.filters)") is False
+    assert page.evaluate("document.querySelector('main .filters') === window.filters")
+    # A changed filter is a new card, with what is chosen.
+    page.get_by_label("Show", exact=True).select_option(label="Kept")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}1 of 1")
+    assert page.evaluate("document.querySelector('main .filters') !== window.filters")
+    expect(page.get_by_label("Show", exact=True).locator("option:checked")).to_have_text("Kept")
 
 
 # --- The selected photo ------------------------------------------------------------------

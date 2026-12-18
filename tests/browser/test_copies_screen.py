@@ -146,6 +146,10 @@ class CopyWorld:
         self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, instead
         self.holding_marks = False
         self.held_marks: list[Route] = []
+        # The screen's own pages of copies (with `left_only`; Home's few go on), made when asked
+        # for and given only on release_lists()
+        self.holding_lists = False
+        self.held_lists: list[tuple[Route, Json]] = []
         page.clock.set_fixed_time(datetime(2024, 12, 1, 10, 0))  # 2024 is this year
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/piles\?"), self._piles)
@@ -222,15 +226,24 @@ class CopyWorld:
         chosen = [r for r in rows if r["id"] > after and (r["left"] or not left_only)]
         limit = int(asked.get("limit", "20"))
         page = chosen[:limit]
-        route.fulfill(
-            json={
-                "sets": copy.deepcopy(page),
-                "next": page[-1]["id"] if len(chosen) > limit else None,
-                "total": len(rows),
-                "left": sum(r["left"] for r in rows),
-                "bytes_back": sum(p["bytes"] for r in rows for p in r["photos"][1:]),
-            }
-        )
+        answer = {
+            "sets": copy.deepcopy(page),
+            "next": page[-1]["id"] if len(chosen) > limit else None,
+            "total": len(rows),
+            "left": sum(r["left"] for r in rows),
+            "bytes_back": sum(p["bytes"] for r in rows for p in r["photos"][1:]),
+        }
+        if self.holding_lists and "left_only" in asked:
+            self.held_lists.append((route, answer))
+        else:
+            route.fulfill(json=answer)
+
+    def release_lists(self) -> None:
+        """The pages of copies held so far are given, as they were when asked for."""
+        self.holding_lists = False
+        while self.held_lists:
+            route, answer = self.held_lists.pop(0)
+            route.fulfill(json=answer)
 
     def _thumb(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
@@ -1246,6 +1259,31 @@ def test_a_new_scan_while_a_copy_is_marked(page: Page) -> None:
     expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited")
     expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")
     expect(_rows(page).nth(1)).to_have_attribute("aria-pressed", "true")  # the next one
+
+
+def test_a_copy_marked_while_its_set_is_on_its_way_again(page: Page) -> None:
+    """The mark is made while the set, asked for again before it was made, is still on its
+    way: that answer is left behind, and the screen shows the mark (deciding.js, overtaken)."""
+    world = _world(page)
+    world.open()
+    world.holding_marks = True
+    page.keyboard.press("p")
+    until(page, _sent(world, 1))
+    world.holding_lists = True
+    world.libraries[1] = {**world.libraries[1], "last_scan": world.libraries[1]["last_scan"] + 1}
+    world.job = _job("done", library_id=2, step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    until(page, lambda: len(world.held_lists) > 0)  # the set, as it was before the mark
+    world.holding_lists = False
+    world.release_marks()
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited")
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")
+    world.release_lists()
+    page.wait_for_timeout(300)
+    round_trip(page)
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")
+    expect(_rows(page).nth(1)).to_have_attribute("aria-pressed", "true")  # the next one
+    assert [what for what, _ in world.sent] == ["mark"]
 
 
 def test_decide_card_hit_targets(page: Page) -> None:

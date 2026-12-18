@@ -247,7 +247,8 @@ def test_shortcut_hints(page: Page) -> None:
 
 
 def test_every_photo_in_the_nav(page: Page) -> None:
-    """Sketch L: the last pill. Until its screen is built, it is coming soon."""
+    """Sketch L: the last pill, a link to #/photos. With the shell alone every screen is a
+    stand-in ("Coming soon"); the screen itself is tested in test_every_photo.py."""
     _open(page)
     pills = page.get_by_role("navigation").get_by_role("link")
     expect(pills.last).to_have_text("Every photo")

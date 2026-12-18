@@ -88,12 +88,19 @@ export function setHints(...keys) {
 
 /**
  * Shows these cards instead of the ones before. The control with the focus keeps it, if it is
- * still there afterwards: the same element, or a new one with the same id.
+ * still there afterwards: the same element, or a new one with the same id. A card that is on
+ * screen already, in its place, stays there untouched: a list open in it stays open.
  */
 export function setScreen(...cards) {
   const focused = document.activeElement;
   const wasInside = grid.contains(focused);
-  grid.replaceChildren(...cards);
+  const staying = new Set(cards);
+  for (const node of [...grid.childNodes]) if (!staying.has(node)) node.remove();
+  let place = grid.firstChild;
+  for (const card of cards) {
+    if (card === place) place = place.nextSibling;
+    else grid.insertBefore(card, place);
+  }
   markBusy();
   if (wasInside) focusAgain(focused);
 }

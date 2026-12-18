@@ -86,7 +86,9 @@ export function openEveryPhoto({
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
   const details = new Map(); // photo id -> GET /api/photos/{id}, for B7's files
-  const asking = new Set();
+  const asking = new Set(); // photo ids whose details are on their way
+  let scans = 0; // counts new scans and libraries: details asked for before one are left behind
+  let filtersKept = null; // {key, card}: the filters card, kept while its choices are the same
   const moves = openMotion(); // a mark animates in
   const previews = openPreviews({ onMessage: (id) => selected === id && draw() });
   // One mark at a time, for the selected photo, by button or key (U10).
@@ -113,6 +115,7 @@ export function openEveryPhoto({
     all = libraries ?? [];
     if (!all.some((one) => one.id === library)) {
       library = all[0]?.id ?? null;
+      found = null; // the months and cameras of the library that has gone
       filters = { ...filters, month: null, camera: null };
       cursors = [null];
     }
@@ -129,6 +132,7 @@ export function openEveryPhoto({
     }
     const again = seen !== null && JSON.parse(seen)[0] === shown.id;
     seen = now;
+    scans += 1;
     details.clear(); // a new scan may have changed them
     previews.clear(); // a file that couldn't be read may have been put right
     loadFilters();
@@ -255,6 +259,7 @@ export function openEveryPhoto({
     library = id;
     seen = JSON.stringify([chosen.id, chosen.last_scan]);
     found = null;
+    scans += 1;
     details.clear();
     showCount(count(chosen.photos, "photo"));
     loadFilters();
@@ -275,19 +280,28 @@ export function openEveryPhoto({
   }
 
   /** B7's files come with the photo on its own. Until then, or if it can't be had, the lines
-   * are those the page has. */
+   * are those the page has. An answer asked for before a new scan is left behind, and the
+   * files are asked for again if the photo is still selected (as bursts.js does). */
   async function loadDetails(id) {
     if (asking.has(id) || details.has(id)) return;
     asking.add(id);
+    const scan = scans;
+    let answer;
     try {
-      details.set(id, await get(`/api/photos/${id}`, LIMIT));
+      answer = await get(`/api/photos/${id}`, LIMIT);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       return;
     } finally {
       asking.delete(id);
     }
-    if (!closed && selected === id) draw();
+    if (closed) return;
+    if (scan !== scans) {
+      if (selected === id) loadDetails(id);
+      return;
+    }
+    details.set(id, answer);
+    if (selected === id) draw();
   }
 
   // --- Marking: marks only, nothing moves on disk ------------------------------------------
@@ -443,21 +457,33 @@ export function openEveryPhoto({
     );
   }
 
-  /** Sketch J: a labelled select each. Library only with more than one. */
+  /** Sketch J: a labelled select each. Library only with more than one. The card is made
+   * again only when its choices change, so a list the user has open stays open while the
+   * screen is drawn again for a mark, a preview or B7's files. */
   function filtersCard() {
     const fields = [
-      all.length > 1 &&
-        field("library", "Library", all.map(({ id, name }) => [id, name]), library, chooseLibrary),
-      field("when", "When", whenChoices(), filters.month, (month) => filter({ month })),
-      field("camera", "Camera", cameraChoices(), filters.camera, (camera) => filter({ camera })),
-      field("show", "Show", SHOWS, filters.show, (show) => filter({ show })),
-    ];
-    return el(
-      "section",
-      { class: "card span-12 filters" },
-      el("h2", { class: "visually-hidden" }, "Filters"),
-      el("div", { class: "filter-row" }, ...fields.filter(Boolean)),
-    );
+      all.length > 1 && [
+        "library",
+        "Library",
+        all.map(({ id, name }) => [id, name]),
+        library,
+        chooseLibrary,
+      ],
+      ["when", "When", whenChoices(), filters.month, (month) => filter({ month })],
+      ["camera", "Camera", cameraChoices(), filters.camera, (camera) => filter({ camera })],
+      ["show", "Show", SHOWS, filters.show, (show) => filter({ show })],
+    ].filter(Boolean);
+    const key = JSON.stringify(fields.map(([name, , list, value]) => [name, list, value]));
+    if (filtersKept?.key !== key) {
+      const card = el(
+        "section",
+        { class: "card span-12 filters" },
+        el("h2", { class: "visually-hidden" }, "Filters"),
+        el("div", { class: "filter-row" }, ...fields.map((one) => field(...one))),
+      );
+      filtersKept = { key, card };
+    }
+    return filtersKept.card;
   }
 
   /** [value, words] each; one chosen that the library no longer has stays, with 0 photos. */
