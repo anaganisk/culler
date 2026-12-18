@@ -144,6 +144,7 @@ function showBursts() {
     bursts = openBursts({
       render: (cards) => setScreen(...cards),
       showKeys: (on) => (on ? setHints(...KEYS) : setHints()),
+      changed: refresh, // So far, the hill and what is left
     });
   }
   bursts.update({ libraries: libraries ?? [], job });

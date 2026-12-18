@@ -769,6 +769,44 @@ p {
   color: var(--keep-ink);
 }
 
+/*
+ * Motion, only in answer to an action (§10): a mark animates in, the next pile slides in from
+ * the right. bursts.js sets `--since`, how long ago it began, so that a card drawn again
+ * meanwhile goes on from there. With less motion asked for, none of this runs.
+ */
+.pile-shot.just-marked .shot-badge,
+.pill-mark.just-marked {
+  animation: mark-in var(--t-mark) var(--ease) var(--since, 0ms) backwards;
+}
+
+.pile-shot.set-aside.just-marked .pile-shot-frame {
+  animation: set-aside-in var(--t-mark) var(--ease) var(--since, 0ms) backwards;
+}
+
+.slide-in {
+  animation: slide-in var(--t-next) var(--ease) var(--since, 0ms) backwards;
+}
+
+@keyframes mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes set-aside-in {
+  from {
+    opacity: 1;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--gap-22));
+  }
+}
+
 .decide {
   display: flex;
   flex-direction: column;

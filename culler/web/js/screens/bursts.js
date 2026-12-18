@@ -2,17 +2,19 @@
 // one list, the libraries in the order they were added, their piles in id order (B3). Each
 // request asks for the pile on screen and the one after it, no more.
 
-import { ApiError, get, LIMIT } from "../api.js";
+import { ApiError, get, LIMIT, post } from "../api.js";
 import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
 import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
-import { number } from "../text.js";
+import { count, number } from "../text.js";
+import { toast, toastError } from "../ui.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
 const AGAIN = 1000; // ms, before a preview that was refused as busy is asked for again (B6)
 const TRIES = 10; // times a preview is asked for, at most
+const PHOTO_GONE = "This photo isn't here any more.";
 
 const thumbUrl = (id) => `/api/photos/${id}/thumb`;
 const previewUrl = (id) => `/api/photos/${id}/preview`;
@@ -21,9 +23,11 @@ const previewUrl = (id) => `/api/photos/${id}/preview`;
  * Opens the screen. `render(cards)` puts cards on it. `update({libraries, job})` gives it the
  * libraries as libraries.js has them, each time they are loaded: the pile on screen is loaded
  * again only when a library was added, sorted or looked through since. `close()` stops its keys
- * and timers; nothing is drawn after it.
+ * and timers; nothing is drawn after it. `showKeys(on)` says whether the shortcut keys have
+ * something to do: only with a pile on screen. `changed()` is called after each mark, so that
+ * the libraries are loaded again with their new counts.
  */
-export function openBursts({ render, showKeys = () => {} }) {
+export function openBursts({ render, showKeys = () => {}, changed = () => {} }) {
   let all = []; // every library
   let libs = []; // the sorted ones: only their piles are final (U12)
   let seen = null; // what of the libraries decides which piles there are
@@ -39,6 +43,9 @@ export function openBursts({ render, showKeys = () => {} }) {
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads: only the last one counts
   let moving = false; // Back or Next pile is under way
+  let deciding = null; // the id of the decide button whose action runs, by button or by key
+  let slid = null; // performance.now() when the pile on screen began to slide in
+  let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
   let big = null; // {id, img}: the big picture, kept while the same photo is on show
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
@@ -46,7 +53,7 @@ export function openBursts({ render, showKeys = () => {} }) {
   // photo id -> {state: "loading" | "shown" | "failed", tries, message, there}
   const previews = new Map();
   const timers = new Set();
-  const stopKeys = onKeys({});
+  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick }); // S: sharp areas
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Bursts")]);
@@ -83,8 +90,9 @@ export function openBursts({ render, showKeys = () => {} }) {
 
   const sum = (name, of = libs) => of.reduce((total, library) => total + library[name], 0);
 
+  /** From the start of the library when `after` is 0: the server takes only ids there. */
   function ask(library, after, leftOnly) {
-    const query = `left_only=${leftOnly}&after=${after}&limit=2`;
+    const query = `left_only=${leftOnly}${after > 0 ? `&after=${after}` : ""}&limit=2`;
     return get(`/api/libraries/${library.id}/piles?${query}`, LIMIT);
   }
 
@@ -141,8 +149,11 @@ export function openBursts({ render, showKeys = () => {} }) {
     };
   }
 
-  /** Shows the pile at `target`. `again`: the same place, after the libraries changed. */
-  async function load(target, { exact = false, again = false, from = null } = {}) {
+  /**
+   * Shows the pile at `target`. `again`: the same place, after the libraries changed. `from`:
+   * the pile to go Back to once another one is on screen. `slide`: it slides in.
+   */
+  async function load(target, { exact = false, again = false, from = null, slide = false } = {}) {
     turn += 1;
     const mine = turn;
     let found;
@@ -166,9 +177,11 @@ export function openBursts({ render, showKeys = () => {} }) {
       return;
     }
     ({ place, pile, next } = found);
-    if (from) history.push(from); // only once the pile it leads from is really left
+    // Only once the pile it leads from is really left.
+    if (from && from.id !== pile.pile.id) history.push(from);
     state = "pile";
     const same = before?.pile.id === pile.pile.id;
+    if (slide && !same) slid = performance.now();
     const ids = pile.pile.photos.map((photo) => photo.id);
     if (!(again && same && ids.includes(shown))) shown = pile.pile.pick_photo_id;
     draw();
@@ -199,13 +212,13 @@ export function openBursts({ render, showKeys = () => {} }) {
   }
 
   function nextPile() {
-    if (moving || !next) return;
+    if (moving || deciding || !next) return;
     const from = { library: place.library, after: pile.pile.id - 1, id: pile.pile.id };
     move({ library: next.library, after: next.after }, { from });
   }
 
   function back() {
-    if (moving || !history.length) return;
+    if (moving || deciding || !history.length) return;
     move(history.pop(), { exact: true });
   }
 
@@ -219,6 +232,122 @@ export function openBursts({ render, showKeys = () => {} }) {
     shown = id;
     draw();
     lookCloser(id);
+  }
+
+  // --- Deciding: marks only, nothing moves on disk -----------------------------------------
+
+  /** B5: the shot on show is kept, and the next one without a mark is shown. P does this. */
+  function keepShown() {
+    return decide("keep-one", () => markShown("keep"));
+  }
+
+  /** The shot on show is set aside, and the next one without a mark is shown. X does this. */
+  function setShownAside() {
+    return decide("set-aside-one", () => markShown("set_aside"));
+  }
+
+  /** Our pick is kept and the rest set aside, then the next pile slides in. A does this. */
+  function keepOurPick() {
+    return decide("keep-pick", keepPick);
+  }
+
+  /**
+   * One decision at a time, whether by button or by key (U10), and only for the pile on screen:
+   * not while another pile is on its way (B11). What is refused shows as a toast.
+   */
+  async function decide(id, action) {
+    if (deciding || moving || closed || state !== "pile") return;
+    deciding = id;
+    setBusy(id, "true");
+    try {
+      await action();
+    } catch (error) {
+      if (!closed) toastError(error);
+      else if (!(error instanceof ApiError)) throw error;
+    } finally {
+      deciding = null;
+      setBusy(id, null);
+    }
+  }
+
+  function setBusy(id, value) {
+    const button = document.getElementById(id);
+    if (button) button.ariaDisabled = value;
+  }
+
+  async function markShown(mark) {
+    const at = pile;
+    const id = shown;
+    const photo = at.pile.photos.find((one) => one.id === id);
+    try {
+      await post("/api/photos/mark", { photo_ids: [id], mark });
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404) || closed) throw error;
+      toast(PHOTO_GONE);
+      changed();
+      await load(place, { again: true });
+      return;
+    }
+    if (closed) return;
+    changed();
+    toast(`${mark === "keep" ? "Kept" : "Set aside"} ${cards.stem(photo.name)}`);
+    if (pile !== at) return; // another pile came meanwhile
+    const photos = at.pile.photos.map((one) => (one.id === id ? { ...one, mark } : one));
+    pile = { ...at, pile: { ...at.pile, photos } };
+    marked = { id, at: performance.now() };
+    if (shown === id) shown = nextWithoutMark(photos, id);
+    draw();
+    lookCloser(shown);
+  }
+
+  /** The first shot after `id` without a mark, round again from the first; else `id`. */
+  function nextWithoutMark(photos, id) {
+    const from = photos.findIndex((one) => one.id === id);
+    const order = [...photos.slice(from + 1), ...photos.slice(0, from)];
+    return order.find((one) => one.mark === "none")?.id ?? id;
+  }
+
+  async function keepPick() {
+    const at = pile;
+    const current = at.pile;
+    let result;
+    try {
+      result = await post(`/api/piles/${current.id}/keep-pick`, {
+        pick_photo_id: current.pick_photo_id,
+        photo_ids: current.photos.map((one) => one.id),
+      });
+    } catch (error) {
+      // Regrouped since it was loaded (Review Focus 1): nothing was marked. Look again.
+      if (!(error instanceof ApiError && error.code === "pile_changed") || closed) throw error;
+      toast(error.message);
+      changed();
+      await load(place, { again: true });
+      return;
+    }
+    if (closed) return;
+    changed();
+    const words = keptWords(current, result);
+    if (words) toast(words);
+    if (pile !== at) return;
+    const from = { library: place.library, after: current.id - 1, id: current.id };
+    const target = next ? { library: next.library, after: next.after } : place;
+    moving = true;
+    try {
+      await load(target, { from, slide: true });
+    } finally {
+      moving = false;
+    }
+  }
+
+  /** B10: "Kept DSCF2042, set aside 2 photos", "Set aside 2 photos", or nothing. */
+  function keptWords(current, { kept, set_aside: aside }) {
+    const pick = current.photos.find((one) => one.id === current.pick_photo_id);
+    const photos = count(aside.length, "photo");
+    if (kept.length) {
+      const name = cards.stem(pick.name);
+      return aside.length ? `Kept ${name}, set aside ${photos}` : `Kept ${name}`;
+    }
+    return aside.length ? `Set aside ${photos}` : null;
   }
 
   // --- The photo on show -----------------------------------------------------------------
@@ -328,13 +457,16 @@ export function openBursts({ render, showKeys = () => {} }) {
   function pileCards() {
     const { pile: current, place: at, total } = pile;
     const photo = current.photos.find((one) => one.id === shown);
-    return [
-      cards.photoCard({
-        photo,
-        pick: current.pick_photo_id,
-        picture: bigPicture(photo),
-        message: previews.get(shown)?.message,
-      }),
+    const photoCard = cards.photoCard({
+      photo,
+      pick: current.pick_photo_id,
+      picture: bigPicture(photo),
+      message: previews.get(shown)?.message,
+    });
+    const pill = photoCard.querySelector(".pill-mark");
+    if (pill) inMotion(pill, "just-marked", marked?.id === shown ? marked.at : null, "--t-mark");
+    const pileOnly = [
+      photoCard,
       cards.titleCard({
         place: at,
         total,
@@ -343,7 +475,21 @@ export function openBursts({ render, showKeys = () => {} }) {
         onNext: next && nextPile,
       }),
       shotsCard(current),
-      cards.decideCard(),
+      cards.aboutCard(details.get(shown) ?? photo),
+      cards.upNextCard(next?.pile),
+    ];
+    for (const card of pileOnly) inMotion(card, "slide-in", slid, "--t-next");
+    const [, title, shots, about, upNext] = pileOnly;
+    return [
+      photoCard,
+      title,
+      shots,
+      cards.decideCard({
+        keepPick: keepOurPick,
+        keep: keepShown,
+        setAside: setShownAside,
+        busy: deciding,
+      }),
       progressCard({
         piles: sum("piles"),
         left: sum("left"),
@@ -355,9 +501,26 @@ export function openBursts({ render, showKeys = () => {} }) {
         setAside: sum("set_aside"),
         bytes: sum("set_aside_bytes"),
       }),
-      cards.aboutCard(details.get(shown) ?? photo),
-      cards.upNextCard(next?.pile),
+      about,
+      upNext,
     ];
+  }
+
+  /**
+   * Motion that began at `since` (performance.now(), or null) and lasts the duration token
+   * `token`, as `look` on `node`. It goes on from where it was however often the screen is
+   * drawn meanwhile, because an element put back on the page starts its animation again. With
+   * less motion asked for, the token is 0 and nothing moves.
+   */
+  function inMotion(node, look, since, token) {
+    const took = since === null ? Infinity : performance.now() - since;
+    const lasts = Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue(token),
+    );
+    const on = took < lasts;
+    node.classList.toggle(look, on);
+    if (on) node.style.setProperty("--since", `${-Math.round(took)}ms`);
+    else node.style.removeProperty("--since");
   }
 
   /**
@@ -372,6 +535,10 @@ export function openBursts({ render, showKeys = () => {} }) {
     }
     for (const button of shotsKept.card.querySelectorAll(".pile-shot")) {
       button.setAttribute("aria-pressed", String(button.id === `shot-${shown}`));
+      const fresh = marked && button.id === `shot-${marked.id}`;
+      if (fresh || button.classList.contains("just-marked")) {
+        inMotion(button, "just-marked", fresh ? marked.at : null, "--t-mark");
+      }
     }
     return shotsKept.card;
   }

@@ -209,10 +209,15 @@ export function shotsCard({ pile, shown, onChoose }) {
   );
 }
 
-/** The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick. */
+/**
+ * The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick, and
+ * `busy`, the id of the button whose action runs.
+ */
 export function decideCard(actions = {}) {
-  const button = (id, look, label, onclick) =>
-    el("button", { class: look, id, type: "button", onclick }, label);
+  const button = (id, look, label, onclick) => {
+    const busy = actions.busy === id ? "true" : null;
+    return el("button", { class: look, id, type: "button", onclick, ariaDisabled: busy }, label);
+  };
   return el(
     "section",
     { class: "card span-5 decide" },

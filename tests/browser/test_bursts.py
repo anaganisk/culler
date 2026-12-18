@@ -1,10 +1,11 @@
-"""The Bursts screen, looking only: one pile at a time, with answers made up by the test.
-Deciding is in the tests of keep and set aside; a real library is in test_bursts_real.py."""
+"""The Bursts screen: one pile at a time, looking and deciding, with answers made up by the
+test. A real library is in test_bursts_real.py."""
 
 from __future__ import annotations
 
 import functools
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Final
 from urllib.parse import parse_qs, urlparse
@@ -192,6 +193,10 @@ class PileWorld:
         page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
         self.job: Json | None = None
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
+        self.sent: list[tuple[str, Json]] = []  # marks: ("mark" or "keep-pick {id}", body)
+        self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, before any is made
+        page.route("**/api/photos/mark", self._mark)
+        page.route(re.compile(r"/api/piles/\d+/keep-pick$"), self._keep_pick)
 
     def open(self, screen: str = "bursts") -> None:
         self.page.goto(f"/#/{screen}")
@@ -215,6 +220,10 @@ class PileWorld:
         library_id = int(url.path.split("/")[3])
         self.asked.append(f"{library_id}?{url.query}")
         asked = {name: values[0] for name, values in parse_qs(url.query).items()}
+        if asked.get("after") == "0":  # as the server: an id is 1 or more
+            invalid = {"error": {"code": "invalid", "message": "Culler didn't understand that."}}
+            route.fulfill(status=422, json=invalid)
+            return
         kind = asked.get("kind")
         after = int(asked.get("after", "0"))
         left_only = asked.get("left_only") == "true"
@@ -273,6 +282,56 @@ class PileWorld:
         else:
             route.fulfill(body=_picture(photo, 600, 400), content_type="image/jpeg")
 
+    def _set(self, photo_id: int, mark: str) -> None:
+        """Marks a photo, and counts it in its library as GET /api/libraries does."""
+        for library in self.libraries:
+            for pile in self.piles[library["id"]]:
+                for photo in pile["photos"]:
+                    if photo["id"] != photo_id:
+                        continue
+                    for was, sign in ((photo["mark"], -1), (mark, 1)):
+                        if was != "none":
+                            library[was] = library[was] + sign
+                    photo["mark"] = mark
+
+    def _refused(self, route: Route) -> bool:
+        if not self.refusals:
+            return False
+        status, answer = self.refusals.pop(0)
+        route.fulfill(status=status, json=answer)
+        return True
+
+    def _mark(self, route: Route) -> None:
+        body: Json = route.request.post_data_json or {}
+        self.sent.append(("mark", body))
+        if self._refused(route):
+            return
+        for photo_id in body["photo_ids"]:
+            self._set(photo_id, body["mark"])
+        route.fulfill(json={"changed": len(body["photo_ids"])})
+
+    def _keep_pick(self, route: Route) -> None:
+        body: Json = route.request.post_data_json or {}
+        pile_id = int(route.request.url.split("/")[-2])
+        self.sent.append((f"keep-pick {pile_id}", body))
+        if self._refused(route):
+            return
+        pile = next(p for piles in self.piles.values() for p in piles if p["id"] == pile_id)
+        unmarked = [p["id"] for p in pile["photos"] if p["mark"] == "none"]
+        kept = [i for i in unmarked if i == pile["pick_photo_id"]]
+        aside = [i for i in unmarked if i != pile["pick_photo_id"]]
+        for photo_id in kept:
+            self._set(photo_id, "keep")
+        for photo_id in aside:
+            self._set(photo_id, "set_aside")
+        route.fulfill(json={"kept": kept, "set_aside": aside})
+
+    def photos_of(self, pile_id: int) -> list[Json]:
+        """The photos of a pile, as they are now."""
+        pile = next(p for piles in self.piles.values() for p in piles if p["id"] == pile_id)
+        photos: list[Json] = pile["photos"]
+        return photos
+
     def release(self) -> None:
         self.holding = False
         while self.held:
@@ -313,6 +372,30 @@ def _token(page: Page, name: str) -> str:
 def _press(page: Page, name: str) -> None:
     """By keyboard: two clicks on one spot within half a second are one press (U10)."""
     page.get_by_role("button", name=name, exact=True).press("Enter")
+
+
+def _toast(page: Page) -> Locator:
+    return page.locator(".toast")
+
+
+def _watch_motion(page: Page) -> None:
+    """Every animation that starts from now on, in `window.moved`: [name, element, duration]."""
+    page.evaluate("""() => {
+      window.moved = [];
+      document.addEventListener("animationstart", ({ animationName, target }) => {
+        const where = target.className.baseVal ?? target.className;
+        window.moved.push([animationName, where, getComputedStyle(target).animationDuration]);
+      });
+    }""")
+
+
+def _moved(page: Page) -> list[list[str]]:
+    return list(page.evaluate("window.moved"))
+
+
+def _motion(page: Page, name: str, look: str) -> set[str]:
+    """How long the animations `name` of elements with the class `look` took."""
+    return {took for was, where, took in _moved(page) if was == name and look in where.split()}
 
 
 def _shown(page: Page, locator: Locator) -> None:
@@ -434,7 +517,7 @@ def test_the_first_pile_left_and_its_words(page: Page) -> None:
     expect(page.get_by_text("Nothing is deleted until you say so.")).to_be_visible()
     # The first library has nothing left: it is asked, then the second.
     mine = [asked for asked in world.asked if "kind=" not in asked]
-    assert mine[:2] == ["1?left_only=true&after=0&limit=2", "2?left_only=true&after=0&limit=2"]
+    assert mine[:2] == ["1?left_only=true&limit=2", "2?left_only=true&limit=2"]
     shoot(page, "bursts")
 
 
@@ -1040,3 +1123,246 @@ def test_a_pile_that_cant_be_loaded(page: Page, problems: list[str]) -> None:
     page.get_by_role("button", name="Try again").click()
     expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
     _only_failed_requests(problems)
+
+
+# --- Deciding ----------------------------------------------------------------------------
+
+KEEP_PICK: Final = "Keep our pick, set the rest aside"
+PILE_CHANGED: Final = {
+    "error": {"code": "pile_changed", "message": "This pile changed. Look at it again."}
+}
+PICK_SET_ASIDE: Final = {
+    "error": {
+        "code": "pick_set_aside",
+        "message": "You set our pick aside. Choose one to keep first.",
+    }
+}
+
+
+def _sent(world: PileWorld, n: int) -> Callable[[], bool]:
+    return lambda: len(world.sent) >= n
+
+
+def _mine(world: PileWorld) -> list[str]:
+    return [asked for asked in world.asked if "kind=" not in asked]
+
+
+def _dot(page: Page) -> str:
+    return str(page.locator("main .hill-dot").get_attribute("cx"))
+
+
+def test_keep_our_pick(page: Page) -> None:
+    """B5, B10: one request with the pile as shown, a toast, and the next pile slides in."""
+    world = _world(page)
+    world.open()
+    said = _listen(page)
+    _watch_motion(page)
+    dot = _dot(page)
+    page.get_by_role("button", name=KEEP_PICK).click()
+    expect(_toast(page)).to_have_text("Kept DSCF2042, set aside 2 photos")
+    assert world.sent == [
+        ("keep-pick 155", {"pick_photo_id": 2042, "photo_ids": [2042, 2041, 2043]})
+    ]
+    expect(_title(page)).to_have_text("Burst of 4 at 7:45am")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 156 of 212")
+    _until(page, lambda: "Pile 156 of 212. Burst of 4 at 7:45am." in said())
+    assert "Kept DSCF2042, set aside 2 photos" in said()
+    # So far and the hill move.
+    expect(_card(page, "So far").locator("dd")).to_have_text(["1,095", "605", "21.4 GB"])
+    expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 57 left")
+    assert _dot(page) != dot
+    shoot(page, "bursts-kept-pick")
+    _until(page, lambda: _motion(page, "slide-in", "up-next") != set())
+    slid = {look for name, where, _ in _moved(page) if name == "slide-in" for look in where.split()}
+    assert {"pile-photo", "pile-title", "shots-card", "up-next"} <= slid
+    assert "decide" not in slid
+    assert {took for name, _, took in _moved(page) if name == "slide-in"} == {"0.24s"}
+
+    # A does the same.
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("Kept DSCF2050, set aside 3 photos")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 157 of 212")
+    assert world.sent[-1][0] == "keep-pick 156"
+    assert page.get_by_role("button", name="Back").get_attribute("aria-disabled") is None
+
+    # With less motion, the next pile is simply there.
+    page.emulate_media(reduced_motion="reduce")
+    _watch_motion(page)
+    page.keyboard.press("a")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 158 of 212")
+    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    assert [name for name, _, _ in _moved(page)] == []
+
+
+def test_keep_our_pick_when_the_pick_is_kept_already(page: Page) -> None:
+    world = _world(page)
+    world.open()
+    page.keyboard.press("p")
+    expect(_toast(page)).to_have_text("Kept DSCF2042")
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("Set aside 2 photos")
+    expect(_title(page)).to_have_text("Burst of 4 at 7:45am")
+
+
+def test_keep_our_pick_when_nothing_changes(page: Page) -> None:
+    """Every shot has a mark: nothing to say, and the next pile comes."""
+    world = PileWorld(page, (_library(1, "2023"), [_reference(1), _burst_of_four(2)]))
+    world.open()
+    for key, said in (
+        ("p", "Kept DSCF2042"),
+        ("x", "Set aside DSCF2041"),
+        ("x", "Set aside DSCF2043"),
+    ):
+        page.keyboard.press(key)
+        expect(_toast(page)).to_have_text(said)
+    page.evaluate("document.querySelector('.toast').remove()")
+    page.keyboard.press("a")
+    expect(_title(page)).to_have_text("Burst of 4 at 7:45am")
+    expect(_toast(page)).to_have_count(0)
+
+
+def test_keep_and_set_aside_this_one(page: Page) -> None:
+    """B5: only the shot on show is marked, then the next shot without a mark; the pile stays."""
+    world = _world(page)
+    world.open()
+    _watch_motion(page)
+    meta = page.locator("main .pile-meta span").first
+    page.get_by_role("button", name="Keep this one").click()
+    expect(_toast(page)).to_have_text("Kept DSCF2042")
+    assert world.sent == [("mark", {"photo_ids": [2042], "mark": "keep"})]
+    expect(_shot(page, "2041")).to_have_attribute("aria-pressed", "true")
+    expect(_shot(page, "2042")).to_have_class(re.compile(r"\bkept\b"))
+    expect(_shot(page, "2042").locator(".shot-badge")).to_have_count(1)
+    expect(meta).to_have_text("Pile 155 of 212")
+    expect(_card(page, "So far").locator("dd").first).to_have_text("1,095")
+    _until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
+
+    page.get_by_role("button", name="Set this one aside").click()
+    expect(_toast(page)).to_have_text("Set aside DSCF2041")
+    assert world.sent[-1] == ("mark", {"photo_ids": [2041], "mark": "set_aside"})
+    expect(_shot(page, "2043")).to_have_attribute("aria-pressed", "true")
+    expect(_shot(page, "2041").locator(".pile-shot-frame")).to_have_css("opacity", "0.55")
+    _until(page, lambda: _motion(page, "set-aside-in", "pile-shot-frame") == {"0.15s"})
+
+    # P and X do the same. The last shot without a mark stays on show.
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside DSCF2043")
+    assert world.sent[-1] == ("mark", {"photo_ids": [2043], "mark": "set_aside"})
+    expect(_shot(page, "2043")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Set aside")
+    shoot(page, "bursts-marked")
+    page.keyboard.press("p")
+    expect(_toast(page)).to_have_text("Kept DSCF2043")
+    assert world.sent[-1] == ("mark", {"photo_ids": [2043], "mark": "keep"})
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Kept")
+    _until(page, lambda: _motion(page, "mark-in", "pill-mark") == {"0.15s"})
+    expect(meta).to_have_text("Pile 155 of 212")
+    expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 57 left")
+    assert len(world.sent) == 4
+
+    # With less motion, a mark is simply there.
+    page.emulate_media(reduced_motion="reduce")
+    _watch_motion(page)
+    _shot(page, "2042").click()
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Set aside DSCF2042")
+    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    assert _moved(page) == []
+
+
+def test_one_press_one_mark(page: Page) -> None:
+    """U10, Review Focus 2: a double click, a triple click and a held key are one press each; a
+    key with Ctrl, Cmd or Alt is no press at all."""
+    world = _world(page)
+    world.open()
+    page.get_by_role("button", name="Keep this one").dblclick()
+    expect(_toast(page)).to_have_text("Kept DSCF2042")
+    page.wait_for_timeout(600)
+    page.get_by_role("button", name="Set this one aside").click(click_count=3)
+    expect(_toast(page)).to_have_text("Set aside DSCF2041")
+    _round_trip(page)
+    assert len(world.sent) == 2
+    for n, key in enumerate(("p", "x"), start=3):
+        for _ in range(4):
+            page.keyboard.down(key)  # held: the later ones are repeats
+        page.keyboard.up(key)
+        _until(page, _sent(world, n))
+        page.wait_for_timeout(300)
+        _round_trip(page)
+        assert len(world.sent) == n
+    for key in ("Meta+a", "Control+a", "Alt+a", "Control+x", "Meta+p", "Shift+Control+p"):
+        page.keyboard.press(key)
+    _round_trip(page)
+    assert len(world.sent) == 4
+    for _ in range(4):
+        page.keyboard.down("a")
+    page.keyboard.up("a")
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 156 of 212")
+    page.wait_for_timeout(300)
+    _round_trip(page)
+    assert [what for what, _ in world.sent].count("keep-pick 155") == 1
+    assert len(world.sent) == 5
+    page.get_by_role("button", name=KEEP_PICK).dblclick()
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 157 of 212")
+    page.wait_for_timeout(300)
+    _round_trip(page)
+    assert len(world.sent) == 6
+
+
+def test_refusals(page: Page, problems: list[str]) -> None:
+    """B11, Review Focus 1: the server's words; a changed pile is asked for again, at the same
+    place; no other mark is sent."""
+    world = _world(page)
+    world.open()
+    meta = page.locator("main .pile-meta span").first
+    before = len(_mine(world))
+    world.refusals = [(409, PILE_CHANGED)]
+    page.get_by_role("button", name=KEEP_PICK).click()
+    expect(_toast(page)).to_have_text("This pile changed. Look at it again.")
+    _until(page, lambda: len(_mine(world)) > before)
+    assert _mine(world)[before] == "2?left_only=true&limit=2"  # the same place
+    expect(meta).to_have_text("Pile 155 of 212")
+    _round_trip(page)
+    assert len(world.sent) == 1
+
+    world.refusals = [(409, PICK_SET_ASIDE)]
+    before = len(_mine(world))
+    page.keyboard.press("a")
+    expect(_toast(page)).to_have_text("You set our pick aside. Choose one to keep first.")
+    _round_trip(page)
+    assert len(_mine(world)) == before  # nothing moves
+    expect(meta).to_have_text("Pile 155 of 212")
+    expect(_shot(page, "2042")).to_have_attribute("aria-pressed", "true")
+
+    missing = {"error": {"code": "not_found", "message": "Culler can't find that."}}
+    world.refusals = [(404, missing)]
+    page.get_by_role("button", name="Keep this one").click()
+    expect(_toast(page)).to_have_text("This photo isn't here any more.")
+    _until(page, lambda: len(_mine(world)) > before)
+    assert _mine(world)[before] == "2?left_only=true&limit=2"  # the pile loads again
+    expect(_shot(page, "2042")).not_to_have_class(re.compile("kept"))
+
+    busy = {"error": {"code": "busy", "message": "Culler is moving files. Try again in a moment."}}
+    world.refusals = [(409, busy)]
+    before = len(_mine(world))
+    page.keyboard.press("x")
+    expect(_toast(page)).to_have_text("Culler is moving files. Try again in a moment.")
+    _round_trip(page)
+    assert len(_mine(world)) == before
+    assert len(world.sent) == 4
+    assert all(photo["mark"] == "none" for photo in world.photos_of(155))
+    _only_failed_requests(problems)
+
+
+def test_decide_card_hit_targets(page: Page) -> None:
+    _world(page).open()
+    decide = _card(page, "Decide")
+    buttons = decide.get_by_role("button")
+    expect(buttons).to_have_text([KEEP_PICK, "Keep this one", "Set this one aside"])
+    for button in buttons.all():
+        box = button.bounding_box()
+        assert box is not None
+        assert box["height"] >= 40
+    expect(decide.locator(".reassure")).to_have_text("Nothing is deleted until you say so.")
+    lowest = max(b.bounding_box()["y"] for b in buttons.all())  # type: ignore[index]
+    assert decide.locator(".reassure").bounding_box()["y"] > lowest  # type: ignore[index]
