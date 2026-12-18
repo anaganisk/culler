@@ -74,6 +74,18 @@ def _first_soft(app: App) -> tuple[int, list[Any], int]:
     return library["id"], answer["soft"], answer["total"]
 
 
+def _every_soft(app: App, library_id: int) -> list[Any]:
+    """Every soft photo of the library, a page of 100 at a time."""
+    every: list[Any] = []
+    after = ""
+    while True:
+        answer = app.get(f"/api/libraries/{library_id}/soft?limit=100{after}")
+        every += answer["soft"]
+        if answer["next"] is None:
+            return every
+        after = f"&after={answer['next']}"
+
+
 def test_soft_photos_in_a_real_library(culler: tuple[App, str]) -> None:
     """The first soft photo on screen is the API's first without a mark; Keep anyway makes it
     Keep and the next one comes; nothing on disk changes."""
@@ -107,7 +119,7 @@ def test_decided_on_bursts_meanwhile(
     app, address = culler
     page = app.page
     library_id, [first, second], total = _first_soft(app)
-    every = app.get(f"/api/libraries/{library_id}/soft?limit=100")["soft"]
+    every = _every_soft(app, library_id)
     later = [one for one in every if one["id"] > second["id"]] + every
     after = next(one for one in later if one["id"] != second["id"])  # round again, if need be
     app.open("soft")
@@ -130,7 +142,7 @@ def test_decided_on_bursts_meanwhile(
     page.get_by_role("button", name="Next photo").click()
     expect(_big(page)).to_have_attribute("alt", f"{after['name']}, soft")
     expect(_meta(page)).to_have_text(f"{after['place']} of {total}")
-    marked = app.get(f"/api/libraries/{library_id}/soft?limit=100")["soft"]
+    marked = _every_soft(app, library_id)
     assert [one["id"] for one in marked if one["mark"] != "none"] == [second["id"]]
 
 

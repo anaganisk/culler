@@ -193,6 +193,12 @@ class SoftWorld:
     def _copies(self, route: Route) -> None:
         route.fulfill(json={"sets": [], "next": None, "total": 0, "left": 0, "bytes_back": 0})
 
+    def mark_of(self, photo_id: int) -> str:
+        """The mark the world has for a soft photo it still lists."""
+        one = self._find(photo_id)
+        assert one is not None, f"photo {photo_id} isn't listed"
+        return str(one["mark"])
+
     def _find(self, photo_id: int) -> Json | None:
         found = (one for soft in self.soft.values() for one in soft)
         return next((one for one in found if one["id"] == photo_id), None)
@@ -642,11 +648,12 @@ def test_one_left_again_after_the_finished_state(page: Page) -> None:
 
 def test_why_words_follow_why(page: Page) -> None:
     """The words follow `why`, whatever `sharpest` says; a sharpest without a thumbnail has no
-    picture there, only its words."""
+    picture there, only its words; a pile's photo without a sharpest has the alone words."""
     odd = _soft(1, "DSCF0001.JPG", kind=None, sharpest=_photo(9, "DSCF0009.JPG"))
     blank = _photo(8, "DSCF0008.JPG", has_thumb=False)
     no_thumb = _soft(2, "DSCF0002.JPG", sharpest=blank)
-    SoftWorld(page, (a_library(1, "2023"), [odd, no_thumb])).open()
+    no_sharpest = {**_soft(3, "DSCF0003.JPG"), "sharpest": None}
+    SoftWorld(page, (a_library(1, "2023"), [odd, no_thumb, no_sharpest])).open()
     why = card_titled(page, "Why it looks soft")
     expect(why.locator("p")).to_have_text([WHY_ALONE, BOXES_SAY])
     expect(why.locator("img")).to_have_count(0)
@@ -657,6 +664,10 @@ def test_why_words_follow_why(page: Page) -> None:
         "This one is probably a miss."
     )
     expect(why.locator(".why-shot")).to_have_count(0)
+    _press(page, "Next photo")
+    expect(_meta(page).first).to_have_text("3 of 3")
+    expect(why.locator("p")).to_have_text([WHY_ALONE, BOXES_SAY])
+    expect(why.locator("img")).to_have_count(0)
 
 
 def test_names_with_html_in_them(page: Page) -> None:
@@ -731,6 +742,18 @@ def _slid(page: Page) -> set[str]:
     return {look for name, where, _ in _moved(page) if name == "slide-in" for look in where.split()}
 
 
+def _frames(page: Page, n: int = 3) -> None:
+    """`n` frames have been drawn: whatever a press or a mark started has started by then, and
+    anything it sent has been seen by the test."""
+    page.evaluate(
+        """async (n) => {
+          for (let i = 0; i < n; i += 1) await new Promise((done) => requestAnimationFrame(done));
+        }""",
+        n,
+    )
+    round_trip(page)
+
+
 def _mark(photo_id: int, mark: str) -> tuple[str, Json]:
     return ("/api/photos/mark", {"photo_ids": [photo_id], "mark": mark})
 
@@ -792,7 +815,7 @@ def test_keep_anyway_and_set_aside(page: Page) -> None:
     page.get_by_role("button", name="Set aside").click()
     expect(_toast(page)).to_have_text("Set aside IMG_5000")
     expect(_meta(page).first).to_have_text("16 of 310")
-    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    _frames(page)  # animations are heard of at the next frames
     assert _slid(page) == set()
     assert len(world.sent) == 4
 
@@ -824,22 +847,19 @@ def test_one_press_one_mark(page: Page) -> None:
     page.get_by_role("button", name="Keep anyway").dblclick()
     expect(_toast(page)).to_have_text("Kept DSCF2041")
     expect(_meta(page).first).to_have_text("13 of 310")
-    page.wait_for_timeout(600)
-    round_trip(page)
+    _frames(page)
     assert len(world.sent) == 1
     page.get_by_role("button", name="Set aside").click(click_count=3)
     expect(_toast(page)).to_have_text("Set aside DSCF3002")
     expect(_meta(page).first).to_have_text("14 of 310")
-    page.wait_for_timeout(600)
-    round_trip(page)
+    _frames(page)
     assert len(world.sent) == 2
     for n, key in enumerate(("p", "x"), start=3):
         for _ in range(4):
             page.keyboard.down(key)  # held: the later ones are repeats
         page.keyboard.up(key)
         until(page, _sent(world, n))
-        page.wait_for_timeout(300)
-        round_trip(page)
+        _frames(page)
         assert len(world.sent) == n
     for key in ("Meta+p", "Control+p", "Alt+p", "Control+x", "Meta+x", "Shift+Control+p"):
         page.keyboard.press(key)
@@ -864,7 +884,7 @@ def test_refusals(page: Page, problems: list[str]) -> None:
     expect(_big(page)).to_have_attribute("alt", "DSCF3002.JPG, soft")
     round_trip(page)
     assert world.sent == [_mark(2041, "keep")]
-    assert world._find(3002)["mark"] == "none"  # type: ignore[index]
+    assert world.mark_of(3002) == "none"
 
     world.refusals = [(409, BUSY)]
     before = len(_mine(world))
@@ -875,7 +895,7 @@ def test_refusals(page: Page, problems: list[str]) -> None:
     expect(_meta(page).first).to_have_text("12 of 309")
     assert world.sent[-1] == _mark(3002, "set_aside")
     assert len(world.sent) == 2
-    assert world._find(3002)["mark"] == "none"  # type: ignore[index]
+    assert world.mark_of(3002) == "none"
 
     world.refusals = [(404, NOT_FOUND)]
     before = len(_mine(world))

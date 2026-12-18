@@ -54,13 +54,15 @@ export function titleCard({ photo, place, total, thisYear, onBack, onNext }) {
  * photo, and the card says what they show.
  */
 export function whyCard(photo, { boxes }) {
-  // S2: a photo soft in a pile always has the pile's sharpest; only one alone has none.
+  // S2: a photo soft in a pile has the pile's sharpest; should one come without it, the card
+  // says what it says of a photo alone rather than fail.
   const { sharpest } = photo;
+  const inPile = photo.why === "pile" && Boolean(sharpest);
   const kind = photo.pile_kind === "burst" ? "burst" : "lookalikes";
-  const name = photo.why === "pile" && stem(sharpest.name);
-  const shot = photo.why === "pile" && thumbnail(sharpest, `${name}, the sharpest`);
+  const name = inPile && stem(sharpest.name);
+  const shot = inPile && thumbnail(sharpest, `${name}, the sharpest`);
   const words =
-    photo.why === "pile"
+    inPile
       ? el(
           "div",
           { class: "why-pile" },
