@@ -10,11 +10,11 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from culler.safety.checks import Reasons
+from culler.server import jobs, routes_remove
 from tests.browser.conftest import shell_only
-from tests.browser.helpers import only_failed_requests, round_trip, until
+from tests.browser.helpers import a_library, only_failed_requests, round_trip, until
 from tests.browser.hold_world import EXPIRED, HoldWorld, a_job, a_plan, blocked
 from tests.browser.shots import shoot
-from tests.browser.test_bursts import _library
 
 pytestmark = pytest.mark.browser
 
@@ -56,7 +56,7 @@ def _three_blocked() -> list[Json]:
 
 
 def _world(page: Page, plan: Json, name: str = "Wedding copy") -> HoldWorld:
-    world = HoldWorld(page, (_library(WEDDING, name, set_aside=plan["photo_count"]), []))
+    world = HoldWorld(page, (a_library(WEDDING, name, set_aside=plan["photo_count"]), []))
     world.planned[WEDDING] = plan
     page.route(
         "**/app/js/try_move.js",
@@ -195,7 +195,7 @@ def test_nothing_to_move_and_nothing_blocked(page: Page) -> None:
     world = _world(page, a_plan(0))
     dialog = _open(page)
     expect(dialog.locator("h2")).to_have_text("Culler can't move these photos")
-    expect(dialog.locator(".dialog-body")).to_have_text("There's nothing to move.")
+    expect(dialog.locator(".dialog-body")).to_have_text(routes_remove.NOTHING_TO_MOVE)
     assert _buttons(dialog) == ["Close"]
     assert world.posted("confirm") == []
 
@@ -254,7 +254,7 @@ def test_a_plan_that_is_gone(page: Page, problems: list[str]) -> None:
     _field(dialog).fill("312")
     _move(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text("This plan is out of date. Make a new one.")
+    expect(_toast(page)).to_have_text(routes_remove.PLAN_GONE)
     assert _done(page) == [None]  # the screen loads again what it shows
     assert world.batches[WEDDING] == []
     only_failed_requests(problems)  # the 404
@@ -268,9 +268,7 @@ def test_a_refusal_closes_the_dialog(page: Page, problems: list[str]) -> None:
     _field(dialog).fill("312")
     _move(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(
-        "Culler is busy with something else. Wait for it to finish, then try again."
-    )
+    expect(_toast(page)).to_have_text(jobs.BUSY)
     only_failed_requests(problems)  # the 409
 
 
@@ -448,7 +446,29 @@ def test_nothing_moved_at_all(page: Page) -> None:
     _field(dialog).fill("2")
     _move(dialog).click()
     after = page.locator("dialog[open]")
-    expect(after.locator("h2")).to_have_text("Moved 0 photos")
+    expect(after.locator("h2")).to_have_text("Culler didn't move any photos")
     expect(after).to_contain_text("2 photos stayed where they were:")
     page.wait_for_timeout(300)
     expect(_toast(page)).to_have_count(0)
+
+
+def test_a_failure_without_words(page: Page) -> None:
+    """A move that failed and said nothing still says something."""
+    world = _world(page, a_plan(312))
+    world.ending = {"state": "failed", "error": None}
+    dialog = _open(page)
+    _field(dialog).fill("312")
+    _move(dialog).click()
+    expect(dialog.locator(".dialog-message")).to_have_text("Culler couldn't move them.")
+    expect(dialog).to_be_visible()
+
+
+def test_a_new_plan_has_a_new_id(page: Page) -> None:
+    """After the plans are gone, the next one is not one of theirs."""
+    world = _world(page, a_plan(312))
+    dialog = _open(page)
+    first = list(world.plans)
+    world.plans.clear()
+    dialog.get_by_role("button", name="Cancel").click()
+    _open(page)
+    assert list(world.plans) != first

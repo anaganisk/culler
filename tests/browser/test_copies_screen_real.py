@@ -12,8 +12,7 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from tests.browser.conftest import new_tab, running_culler
-from tests.browser.helpers import only_failed_requests, until
-from tests.browser.test_bursts import _library
+from tests.browser.helpers import a_library, only_failed_requests, until
 from tests.browser.test_bursts_real import _files, _rel
 from tests.browser.test_copies_screen import CopyWorld, _reference
 from tests.browser.test_first_run import App
@@ -81,7 +80,7 @@ def test_the_fake_answers_like_the_server(
         real = app.get(f"{here}?{query}")
         assert real["sets"], "the synthetic library has copies"
         with new_tab(chromium, address, problems) as page:
-            CopyWorld(page, (_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
+            CopyWorld(page, (a_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
             page.goto("/#/home")
             fake = page.evaluate("async (path) => (await fetch(path)).json()", f"{here}?{query}")
             assert _shape(fake) == _shape(real)
@@ -104,7 +103,7 @@ def test_the_fake_answers_like_the_server(
     assert real["kept"] and real["set_aside"]
     only_failed_requests(problems)  # the 409 and the 404
     with new_tab(chromium, address, problems) as page:
-        world = CopyWorld(page, (_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
+        world = CopyWorld(page, (a_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
         page.goto("/#/home")
         expect(page.locator("main h1")).to_have_count(1)
         seen = {"photo_id": 2042, "photo_ids": [2042, 2043]}  # one copy short

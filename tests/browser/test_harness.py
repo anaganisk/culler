@@ -60,13 +60,30 @@ CONTEXT: Final = "new_" + "context("
 PAGE: Final = "new_" + "page("
 DIRECT: Final = re.compile(r"\.request\.(post|fetch)" + r"\(")
 # Python's own HTTP clients reach the server without a tab, so past the guard too.
-CLIENT: Final = re.compile(r"\b(htt" + r"px|urllib\." + r"request)\b")
+CLIENT: Final = re.compile(
+    r"\b(htt" + r"px|urllib\." + r"request|from urllib import [\w, ]*\b" + r"request"
+    r"|http\." + r"client|from http import [\w, ]*\b" + r"client)\b"
+)
 # Empty, as a word or a path; not Playwright's to_be_empty, which test_shell.py uses beside its
 # own urllib request (a PUT of the theme).
 MENTIONS_EMPTY: Final = re.compile(r"\bempty", re.IGNORECASE)
 # The one tab made elsewhere than new_tab: the time-format tests, in another time zone. It
 # never sends anything but GETs to the shared Culler.
 MADE_ELSEWHERE: Final = {"test_web_units.py": 1}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import htt" + "px",
+        "import urllib." + "request",
+        "from urllib import " + "request",
+        "import http." + "client",
+        "from http import " + "client",
+    ],
+)
+def test_the_scan_knows_the_clients(line: str) -> None:
+    assert CLIENT.search(line), line
 
 
 def test_no_test_bypasses_the_empty_guard() -> None:

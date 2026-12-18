@@ -14,9 +14,9 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from culler.server import errors, jobs, routes_decide
-from tests.browser.helpers import only_failed_requests, round_trip, until
+from tests.browser.helpers import a_library, only_failed_requests, picture, round_trip, until
 from tests.browser.shots import SCHEMES, shoot
-from tests.browser.test_bursts import _bar_is_one_row, _library, _picture, _shown, _tab_to
+from tests.browser.test_bursts import _bar_is_one_row, _shown, _tab_to
 from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
 
@@ -110,8 +110,8 @@ def _reference(set_id: int = 1002, **marks: str) -> Json:
 def _reference_world() -> list[tuple[Json, list[Json]]]:
     """1,240 sets in two libraries. All 10 of the first and the first of the second are decided,
     so the first set left is the 12th: "12 of 1,240", with 58 left (C4)."""
-    first = _library(1, "2023", copy_sets=10, set_aside_bytes=1_000_000_000)
-    second = _library(2, "Wedding copy", copy_sets=1230, set_aside_bytes=2_100_000_000)
+    first = a_library(1, "2023", copy_sets=10, set_aside_bytes=1_000_000_000)
+    second = a_library(2, "Wedding copy", copy_sets=1230, set_aside_bytes=2_100_000_000)
     left = {1003, *range(1100, 1156)}
     wedding = [
         _plain(1001, decided=True),
@@ -250,7 +250,7 @@ class CopyWorld:
         if photo in self.no_thumb:
             route.fulfill(status=404, json=NO_PICTURE)
         else:
-            route.fulfill(body=_picture(self._seed(photo)), content_type="image/jpeg")
+            route.fulfill(body=picture(self._seed(photo)), content_type="image/jpeg")
 
     def _preview(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
@@ -260,8 +260,8 @@ class CopyWorld:
             status, answer = plan.pop(0)
             route.fulfill(status=status, json=answer)
         else:
-            picture = _picture(self._seed(photo), 600, 400)
-            route.fulfill(body=picture, content_type="image/jpeg")
+            jpeg = picture(self._seed(photo), 600, 400)
+            route.fulfill(body=jpeg, content_type="image/jpeg")
 
     # --- Marks, as culler/server/routes_decide.py makes them ---------------------------------
 
@@ -485,7 +485,7 @@ def test_the_copies_layout(page: Page) -> None:
 
 def test_many_copies_scroll_in_their_card(page: Page) -> None:
     many = _set(1, *[_copy(500 + n, f"Folder {n}") for n in range(12)])
-    CopyWorld(page, (_library(1, "2023", copy_sets=1), [many])).open()
+    CopyWorld(page, (a_library(1, "2023", copy_sets=1), [many])).open()
     assert page.evaluate("document.documentElement.scrollHeight > innerHeight") is False
     listed = page.locator("main .copy-list")
     assert listed.evaluate("(list) => list.scrollHeight > list.clientHeight")
@@ -520,7 +520,7 @@ def test_the_first_set_left_and_its_words(page: Page) -> None:
 
 def test_two_copies_and_a_set_without_a_time(page: Page) -> None:
     two = _set(1, _copy(1, "A", taken_at=None), _copy(2, "B", taken_at=None))
-    CopyWorld(page, (_library(1, "2023", copy_sets=1), [two])).open()
+    CopyWorld(page, (a_library(1, "2023", copy_sets=1), [two])).open()
     expect(_meta(page)).to_have_text(["1 of 1"])
     expect(_title(page)).to_have_text("Two copies of DSCF2042")
     expect(page.locator("main .pile-title p:not(.pile-meta)")).to_have_text(
@@ -543,7 +543,7 @@ def test_the_copies_list(page: Page) -> None:
     top of the library by its name (Review Focus 1)."""
     world = CopyWorld(
         page,
-        (_library(2, "Wedding copy", copy_sets=1), [_reference(1, _2043="set_aside")]),
+        (a_library(2, "Wedding copy", copy_sets=1), [_reference(1, _2043="set_aside")]),
     )
     world.open()
     expect(_rows(page)).to_have_count(3)
@@ -592,7 +592,7 @@ def test_the_copies_list(page: Page) -> None:
 
 
 def test_choosing_a_copy(page: Page) -> None:
-    world = CopyWorld(page, (_library(2, "Wedding copy", copy_sets=1), [_reference(1)]))
+    world = CopyWorld(page, (a_library(2, "Wedding copy", copy_sets=1), [_reference(1)]))
     world.open()
     expect(_big(page)).to_have_attribute("src", "/api/photos/2042/preview")
     _rows(page).nth(1).click()
@@ -626,7 +626,7 @@ def test_text_is_easy_to_read(page: Page, scheme: Any) -> None:
         _copy(2043, "2024/Wedding", size=25_000_000, mark="set_aside"),
         _copy(2044, "", mark="keep"),
     )
-    CopyWorld(page, (_library(2, "Wedding copy", copy_sets=1), [one])).open()
+    CopyWorld(page, (a_library(2, "Wedding copy", copy_sets=1), [one])).open()
     for n in range(3):
         _rows(page).nth(n).click()
         expect(_rows(page).nth(n)).to_have_attribute("aria-pressed", "true")
@@ -651,14 +651,14 @@ def test_why_our_pick(page: Page, why: str) -> None:
     """Each row of C3, as the server says it."""
     one = _reference(1)
     one["why"] = why
-    CopyWorld(page, (_library(2, "Wedding copy", copy_sets=1), [one])).open()
+    CopyWorld(page, (a_library(2, "Wedding copy", copy_sets=1), [one])).open()
     expect(_reason(page)).to_have_text(f"DSCF2042.JPG {why}")
 
 
 def test_a_pick_at_the_top_of_the_library(page: Page) -> None:
     """Another copy names the library for the folder of our pick."""
     one = _set(1, _copy(1, ""), _copy(2, "Backup"))
-    CopyWorld(page, (_library(2, "Wedding copy", copy_sets=1), [one])).open()
+    CopyWorld(page, (a_library(2, "Wedding copy", copy_sets=1), [one])).open()
     _rows(page).nth(1).click()
     expect(_reason(page)).to_have_text(
         "DSCF2042.JPG is the same photo as DSCF2042.JPG in Wedding copy."
@@ -695,7 +695,7 @@ def test_space_and_up_next(page: Page) -> None:
     assert box is not None and _near(box["width"], box["height"])
 
     world.sets = {1: [], 2: [_reference(1), _plain(2, decided=True)]}
-    world.libraries = [_library(2, "Wedding copy", copy_sets=2)]
+    world.libraries = [a_library(2, "Wedding copy", copy_sets=2)]
     page.reload()
     expect(_title(page)).to_have_text("Three copies of DSCF2042")
     assert _texts(_card(page, "Up next")) == ["Up next", "Nothing after this one."]
@@ -704,7 +704,7 @@ def test_space_and_up_next(page: Page) -> None:
 
 def test_up_next_at_the_top_of_the_library(page: Page) -> None:
     two = [_reference(1), _set(2, _copy(7, ""), _copy(8, "B"))]
-    CopyWorld(page, (_library(2, "Wedding copy", copy_sets=2), two)).open()
+    CopyWorld(page, (a_library(2, "Wedding copy", copy_sets=2), two)).open()
     assert _texts(_card(page, "Up next")) == ["Up next", "2 copies, in Wedding copy"]
 
 
@@ -715,8 +715,8 @@ def _small_world(page: Page) -> CopyWorld:
     """Four sets in two libraries: 1, 3 and 4 are left."""
     return CopyWorld(
         page,
-        (_library(1, "2023", copy_sets=2), [_plain(1), _plain(2, decided=True)]),
-        (_library(2, "Wedding copy", copy_sets=2), [_plain(1001), _reference(1002)]),
+        (a_library(1, "2023", copy_sets=2), [_plain(1), _plain(2, decided=True)]),
+        (a_library(2, "Wedding copy", copy_sets=2), [_plain(1001), _reference(1002)]),
     )
 
 
@@ -741,7 +741,7 @@ def test_back_next_and_wrap(page: Page) -> None:
 
 def test_the_last_set_left(page: Page) -> None:
     world = CopyWorld(
-        page, (_library(1, "2023", copy_sets=2), [_plain(1, decided=True), _plain(2)])
+        page, (a_library(1, "2023", copy_sets=2), [_plain(1, decided=True), _plain(2)])
     )
     world.open()
     assert _texts(_card(page, "Up next")) == ["Up next", "Nothing after this one."]
@@ -758,7 +758,7 @@ def _state(page: Page) -> list[str]:
 
 def test_the_copies_states(page: Page) -> None:
     """Sketch K."""
-    world = CopyWorld(page, (_library(1, "2023", sorted=False), [_plain(1)]))
+    world = CopyWorld(page, (a_library(1, "2023", sorted=False), [_plain(1)]))
     world.open()
     assert _state(page) == [
         "Not known yet",
@@ -771,7 +771,7 @@ def test_the_copies_states(page: Page) -> None:
     expect(page.locator("nav [aria-current=page]")).to_have_text("Copies")
     shoot(page, "copies-not-known")
 
-    world.libraries = [_library(1, "2023")]
+    world.libraries = [a_library(1, "2023")]
     world.sets = {1: []}
     page.reload()
     expect(_title(page)).to_have_text("No copies")
@@ -784,7 +784,7 @@ def test_the_copies_states(page: Page) -> None:
     expect(page.locator("nav [aria-current=page]")).to_have_text("Copies 0 left")
     shoot(page, "copies-none")
 
-    world.libraries = [_library(1, "2023", keep=1094, set_aside=603, copy_sets=2)]
+    world.libraries = [a_library(1, "2023", keep=1094, set_aside=603, copy_sets=2)]
     world.sets = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2043="set_aside",
                                                          _2044="set_aside")]}  # fmt: skip
     page.reload()
@@ -814,8 +814,8 @@ def test_some_libraries_not_sorted_yet(page: Page) -> None:
     """Only sorted libraries' sets are there (U12); with none in them, it isn't known yet."""
     world = CopyWorld(
         page,
-        (_library(1, "2023", copy_sets=0), []),
-        (_library(2, "Wedding copy", sorted=False), [_plain(1)]),
+        (a_library(1, "2023", copy_sets=0), []),
+        (a_library(2, "Wedding copy", sorted=False), [_plain(1)]),
     )
     world.open()
     expect(_title(page)).to_have_text("Not known yet")
@@ -834,7 +834,7 @@ def test_home_links_to_copies(page: Page) -> None:
 
 
 def test_home_without_copies_has_no_link(page: Page) -> None:
-    CopyWorld(page, (_library(1, "2023", copy_sets=0), [])).open("home")
+    CopyWorld(page, (a_library(1, "2023", copy_sets=0), [])).open("home")
     expect(_card(page, "Copies").get_by_role("link")).to_have_count(0)
     expect(_card(page, "Copies")).to_contain_text("photos you have more than once")
 
@@ -847,7 +847,7 @@ def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> No
     missing thumbnail leaves the mat."""
     world = CopyWorld(
         page,
-        (_library(2, "Wedding copy", copy_sets=2), [_reference(1), _set(2, _copy(7, "A"),
+        (a_library(2, "Wedding copy", copy_sets=2), [_reference(1), _set(2, _copy(7, "A"),
                                                                        _copy(8, "B"))]),
     )  # fmt: skip
     busy = {"error": {"code": "busy_pictures", "message": "Culler is busy with pictures."}}
@@ -890,7 +890,7 @@ def test_names_and_folders_with_html_in_them(page: Page, problems: list[str]) ->
     library = "<i>Ana</i> & co"
     one = _set(1, _copy(1, HTML, f"{HTML}.JPG"), _copy(2, "", f"{HTML}.JPG"))
     nxt = _set(2, _copy(3, HTML, "a.jpg"), _copy(4, "B", "a.jpg"))
-    world = CopyWorld(page, (_library(1, library, copy_sets=2), [one, nxt]))
+    world = CopyWorld(page, (a_library(1, library, copy_sets=2), [one, nxt]))
     world.open()
     expect(_title(page)).to_have_text(f"Two copies of {HTML}")
     assert [_texts(row)[0] for row in _rows(page).all()] == [HTML, library]
@@ -1056,7 +1056,7 @@ def test_keep_this_copy_when_it_is_kept_already(page: Page) -> None:
 def test_keep_this_copy_when_nothing_changes(page: Page) -> None:
     """Every copy has a mark, and the one on show is kept: nothing to say; the next set comes.
     Kept, a copy set aside is kept now (C2), and so it is said."""
-    world = CopyWorld(page, (_library(2, "Wedding copy", copy_sets=2), [_reference(1), _plain(2)]))
+    world = CopyWorld(page, (a_library(2, "Wedding copy", copy_sets=2), [_reference(1), _plain(2)]))
     world.open()
     for key, words in (
         ("p", "Kept the copy in 2024/Wedding/Edited"),
@@ -1084,7 +1084,7 @@ def test_the_last_set_kept(page: Page) -> None:
     world = CopyWorld(
         page,
         (
-            _library(1, "2023", keep=5, set_aside=7, copy_sets=2),
+            a_library(1, "2023", keep=5, set_aside=7, copy_sets=2),
             [_plain(1, decided=True), _plain(2)],
         ),
     )
@@ -1427,7 +1427,7 @@ def test_screenshots_of_copies(page: Page, problems: list[str]) -> None:
         _copy(600, folders[0], size=48_000_000, has_raw=True),
         *[_copy(600 + n, folder) for n, folder in enumerate(folders[1:], start=1)],
     )
-    world.libraries = [_library(1, "2023", copy_sets=2)]
+    world.libraries = [a_library(1, "2023", copy_sets=2)]
     world.sets = {1: [many, _plain(2)]}
     page.reload()
     expect(_title(page)).to_have_text("Eight copies of DSCF2042")
@@ -1450,21 +1450,21 @@ def test_screenshots_of_copies(page: Page, problems: list[str]) -> None:
     world.preview_plan = {}
     world.no_thumb = set()
 
-    world.libraries = [_library(1, "2023", sorted=False)]
+    world.libraries = [a_library(1, "2023", sorted=False)]
     world.sets = {1: [_plain(1)]}
     page.reload()
     expect(_title(page)).to_have_text("Not known yet")
     _tab_to(page, page.get_by_role("link", name="Go to Home"))
     shoot(page, "copies-not-known")
 
-    world.libraries = [_library(1, "2023")]
+    world.libraries = [a_library(1, "2023")]
     world.sets = {1: []}
     page.reload()
     expect(_title(page)).to_have_text("No copies")
     _tab_to(page, page.get_by_role("link", name="Go to Home"))
     shoot(page, "copies-none")
 
-    world.libraries = [_library(1, "2023", keep=1094, set_aside=603, copy_sets=2)]
+    world.libraries = [a_library(1, "2023", keep=1094, set_aside=603, copy_sets=2)]
     world.sets = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2043="set_aside",
                                                          _2044="set_aside")]}  # fmt: skip
     page.reload()

@@ -17,7 +17,7 @@ from playwright.sync_api import Page, Route
 from culler.catalog.browse import contents_of
 from culler.paths import LibraryUnreachable
 from culler.server import errors, jobs, routes_remove
-from tests.browser.test_bursts import _picture
+from tests.browser.helpers import picture
 
 Json = dict[str, Any]
 
@@ -141,9 +141,9 @@ class HoldWorld:
     body goes into `sent` as (path, body), before any check.
 
     A job that starts ends at once, unless `hold_jobs`: then it runs until `finish()`. A move
-    fails as the server's does for a plan in `expired` or a wrong count; the photos in `skip`
-    (id -> reason) stay where they are. Moving makes a batch; Put them back and Empty take the
-    photos out of it, but those in `stay` (id -> reason)."""
+    fails as the server's does for a plan in `expired` or a wrong count, or ends as `ending`
+    says; the photos in `skip` (id -> reason) stay where they are. Moving makes a batch; Put
+    them back and Empty take the photos out of it, but those in `stay` (id -> reason)."""
 
     def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
         self.page = page
@@ -157,9 +157,11 @@ class HoldWorld:
         self.stay: dict[int, str] = {}
         self.job: Json | None = None
         self.hold_jobs = False
+        self.ending: Json | None = None  # what the next move ends with, if not its own end
         self.sent: list[tuple[str, Any]] = []  # the body as sent, JSON or not
         self._ending: Json | None = None  # what the running job ends with
         self._ids = 0  # jobs
+        self._plan_ids = 0  # plans: never one used before, even after `plans` is cleared
         self._now = datetime(2024, 12, 18, 15, 42).timestamp()
         page.clock.set_fixed_time(datetime(2024, 12, 18, 16, 0))  # 2024 is this year
         page.route("**/api/libraries", self._libraries)
@@ -277,7 +279,8 @@ class HoldWorld:
             route.fulfill(status=409, json=BUSY)
             return
         made = copy.deepcopy(self.planned.get(library_id, a_plan(0)))
-        plan_id = f"{len(self.plans) + 1:032x}"
+        self._plan_ids += 1
+        plan_id = f"{self._plan_ids:032x}"
         answer = {"id": plan_id, **made, "expires_at": self._now + PLAN_TTL_S}
         answer = {key: answer[key] for key in PLAN_KEYS}
         self.plans[plan_id] = {**copy.deepcopy(answer), "library_id": library_id, "used": False}
@@ -307,8 +310,10 @@ class HoldWorld:
         if self._running():
             route.fulfill(status=409, json=BUSY)
             return
-        if plan_id in self.expired:
-            ending: Json = {"state": "failed", "error": EXPIRED}
+        if self.ending is not None:
+            ending, self.ending = self.ending, None
+        elif plan_id in self.expired:
+            ending = {"state": "failed", "error": EXPIRED}
         elif body["typed_count"] != plan["photo_count"]:
             ending = {"state": "failed", "error": WRONG_COUNT.format(n=plan["photo_count"])}
         else:
@@ -449,7 +454,7 @@ class HoldWorld:
 
     def _thumb(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
-        route.fulfill(body=_picture(photo), content_type="image/jpeg")
+        route.fulfill(body=picture(photo), content_type="image/jpeg")
 
 
 # The keys of a plan, in the server's order.

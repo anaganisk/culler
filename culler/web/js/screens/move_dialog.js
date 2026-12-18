@@ -10,6 +10,7 @@ import { count, number, size } from "../text.js";
 import { closeDialog, openDialog, toast } from "../ui.js";
 
 const NOTHING_TO_MOVE = "There's nothing to move."; // as the server says it
+const COULDNT_MOVE = "Culler couldn't move them."; // a failure that came without words
 
 /**
  * Opens the dialog for `plan`, as POST /api/libraries/{id}/plan answered it, of `library`.
@@ -104,7 +105,7 @@ export function openMoveDialog({ library, plan, onDone }) {
       return;
     }
     if (job.state === "failed") {
-      say(job.error);
+      say(job.error ?? COULDNT_MOVE);
       onDone(job);
       return;
     }
@@ -130,7 +131,9 @@ function afterMove({ moved, skipped }) {
     skipped.length === 1
       ? "1 photo stayed where it was:"
       : `${count(skipped.length, "photo")} stayed where they were:`;
-  const title = `Moved ${count(moved.length, "photo")}`;
+  const title = moved.length
+    ? `Moved ${count(moved.length, "photo")}`
+    : "Culler didn't move any photos";
   openWhatDidntHappen({ title, line: stayed, items: skipped });
 }
 
