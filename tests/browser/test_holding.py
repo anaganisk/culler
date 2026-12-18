@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
@@ -37,7 +37,7 @@ from tests.browser.helpers import (
     wedding_copy,
 )
 from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan
-from tests.browser.shots import shoot
+from tests.browser.shots import SCHEMES, shoot
 from tests.browser.test_home import _card, _css_of, _listen, _texts
 from tests.browser.test_shell import STICKS_OUT
 
@@ -782,6 +782,116 @@ def test_no_notices_no_card(page: Page) -> None:
     open_holding(page)
     expect(_card(page, "Needs a look")).to_have_count(0)
     _boxes(page)
+
+
+# --- By keyboard (Task 7) -----------------------------------------------------------------
+
+RINGS: Final = {"light": "rgb(45, 105, 255)", "dark": "rgb(143, 176, 255)"}  # --focus
+FOCUSED: Final = """() => {
+  const el = document.activeElement;
+  const css = getComputedStyle(el);
+  const outline = [css.outlineStyle, css.outlineWidth, css.outlineOffset, css.outlineColor];
+  return [el === document.body, el.textContent, outline];
+}"""
+
+
+class Keyboard:
+    """Tab and Enter, with the ring (2 px of --focus, 2 px away) checked at every stop."""
+
+    def __init__(self, page: Page, scheme: str) -> None:
+        self.page = page
+        self.ring = ["solid", "2px", "2px", RINGS[scheme]]
+
+    def ring_on(self, target: Locator) -> None:
+        """`target` has the focus, and the ring shows on it."""
+        expect(target).to_be_focused()
+        _, text, outline = self.page.evaluate(FOCUSED)
+        assert outline == self.ring, text
+
+    def tab_to(self, target: Locator, most: int = 160) -> None:
+        """Tab, and only Tab, until `target` has the focus."""
+        for _ in range(most):
+            self.page.keyboard.press("Tab")
+            if target.evaluate("(el) => el === document.activeElement"):
+                self.ring_on(target)
+                return
+            on_body, text, outline = self.page.evaluate(FOCUSED)
+            if not on_body:  # past the last stop, Tab leaves the page for a moment
+                assert outline == self.ring, text
+        raise AssertionError("Tab never reached it")
+
+
+def _said(page: Page) -> Locator:
+    """The shell's live region (a dialog has its own)."""
+    return page.locator(".live").first
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_the_whole_flow_by_keyboard(page: Page, scheme: Literal["light", "dark"]) -> None:
+    """Tab and Enter only: Move, type the number, confirm; the new batch is shown; Put this one
+    back; Send to Trash, type "empty", confirm. The ring shows at each step, the focus comes
+    back to what opened each dialog, and each result is said in the live region."""
+    page.emulate_media(color_scheme=scheme)
+    keys = Keyboard(page, scheme)
+    world = open_holding(page)
+    world.planned[WEDDING] = a_plan(48, first=2001)
+
+    # Move: the button, then the dialog's field, then its Move button.
+    move = page.locator("#move-to-holding")
+    keys.tab_to(move)
+    page.keyboard.press("Enter")
+    dialog = page.locator("dialog[open]")
+    expect(dialog.locator("h2")).to_have_text("Move 48 photos to the Holding area?")
+    field = dialog.locator("input")
+    keys.ring_on(field)
+    page.keyboard.type("48")
+    confirm = dialog.get_by_role("button", name="Move 48 photos")
+    keys.tab_to(confirm, most=4)
+    page.keyboard.press("Enter")
+    expect(dialog).to_have_count(0)
+    expect(toast_of(page)).to_have_text("Moved 48 photos to the Holding area")
+    expect(_said(page)).to_have_text("Moved 48 photos to the Holding area")
+    assert world.posted("confirm") == [{"typed_count": 48}]
+    expect(grid_title(page)).to_have_text("Batch of Wed 18 Dec, 3:43pm")
+    expect(_row_button(page, 0)).to_have_attribute("aria-pressed", "true")
+    keys.ring_on(page.locator("#move-to-holding"))  # back on the opener, drawn again
+
+    # Put this one back: a tile, chosen with Enter, then the button under the pager.
+    tile = page.locator("#tile-2001")
+    keys.tab_to(tile)
+    page.keyboard.press("Enter")
+    expect(tile).to_have_attribute("aria-pressed", "true")
+    put_one = _put_this_back(page)
+    keys.tab_to(put_one)
+    page.keyboard.press("Enter")
+    expect(toast_of(page)).to_have_text("Put back DSCF2001")
+    expect(_said(page)).to_have_text("Put back DSCF2001")
+    assert world.posted("put-back") == [{"photo_ids": [2001]}]
+    expect(_chosen_line(page)).to_have_count(0)
+    expect(batch_rows(page).nth(0)).to_contain_text("47 photos")
+    # The button went with the photo: the focus is on the grid's heading, not lost.
+    keys.ring_on(grid_title(page))
+
+    # Send to Trash: the shown batch's button, the word, then the dialog's button.
+    trash = batch_rows(page).nth(0).get_by_role("button", name="Send to Trash")
+    keys.tab_to(trash)
+    page.keyboard.press("Enter")
+    dialog = page.locator("dialog[open]")
+    expect(dialog.locator("h2")).to_have_text("Send 47 photos to the Trash?")
+    field = dialog.locator("input[type=text]")
+    keys.tab_to(field, most=4)
+    page.keyboard.type("empty")
+    confirm = dialog.get_by_role("button", name="Send to Trash")
+    keys.tab_to(confirm, most=4)
+    page.keyboard.press("Enter")
+    expect(dialog).to_have_count(0)
+    expect(toast_of(page)).to_have_text("Sent 47 photos to the Trash")
+    expect(_said(page)).to_have_text("Sent 47 photos to the Trash")
+    assert len(world.posted("empty")) == 1
+    expect(batch_rows(page)).to_have_count(3)
+    # Its batch is gone, and so is the opener: the focus is on the grid's heading.
+    expect(grid_title(page)).to_have_text(f"Batch of {TITLES[0]}")
+    keys.ring_on(grid_title(page))
 
 
 # --- Screenshots -------------------------------------------------------------------------
