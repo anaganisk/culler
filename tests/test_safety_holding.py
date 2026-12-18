@@ -72,7 +72,7 @@ small = held_library.small
 
 REAL_TRASH = send2trash.send2trash  # taken before conftest.py blocks it; never called here
 
-UNSAFE = "It isn't safely inside the holding area, so Culler won't remove it."
+UNSAFE = "It isn't safely inside the Holding area, so Culler won't remove it."
 UNSETTLED = "Culler couldn't finish an earlier move for it. Nothing of it was changed."
 PARTLY_BACK = "Part of it is back where it was, so Culler won't remove the rest."
 
@@ -285,7 +285,7 @@ def test_put_back_only_the_photos_asked_for(lib: Lib) -> None:
     out = do_put_back(lib, result.batch_id, [ids[0], other])
 
     assert out.restored == [ids[0]]
-    assert out.not_restored == [Blocked(other, "It isn't in this batch of the holding area.")]
+    assert out.not_restored == [Blocked(other, "It isn't in this batch of the Holding area.")]
     assert held_in(lib, ids[1]) == held_in(lib, ids[2]) == result.batch_id
     assert batch_state(lib, result.batch_id) == "held"
     assert [b.photo_count for b in batches(lib.cat, lib.lib)] == [2]
@@ -953,7 +953,7 @@ def test_put_back_reports_a_photo_with_files_gone_from_holding(lib: Lib, tmp_pat
 
     assert out.restored == []
     assert out.not_restored == [
-        Blocked(side, "Couldn't put it back (some of its files are no longer in the holding area).")
+        Blocked(side, "Couldn't put it back (some of its files are no longer in the Holding area).")
     ]
     assert all(not lib.path(r).exists() for r in rels)
     assert batch_state(lib, result.batch_id) == "held"
@@ -1033,7 +1033,7 @@ def test_empty_checks_the_file_is_really_gone(lib: Lib) -> None:
     out = do_empty(lib, result.batch_id, calls.append)  # a trash that does nothing
 
     assert out.emptied == []
-    assert out.refused == [Blocked(side, "Couldn't remove it (it's still in the holding area).")]
+    assert out.refused == [Blocked(side, "Couldn't remove it (it's still in the Holding area).")]
     assert len(calls) == 1
     assert all(in_holding(lib, result.folder, r).is_file() for r in rels)
     assert set(file_states(lib, rels).values()) == {"present"}

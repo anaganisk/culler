@@ -46,12 +46,12 @@ from culler.safety.plan import PlanError
 from culler.safety.returned import pair, release
 
 UNSETTLED = "Culler couldn't finish an earlier move for it. Nothing of it was changed."
-NOT_IN_BATCH = "It isn't in this batch of the holding area."
-UNSAFE = "It isn't safely inside the holding area, so Culler won't remove it."
+NOT_IN_BATCH = "It isn't in this batch of the Holding area."
+UNSAFE = "It isn't safely inside the Holding area, so Culler won't remove it."
 _PLACE_UNSAFE = "its old folder is now a link or outside the library"
-_HELD_UNSAFE = "a file in the holding area is missing or isn't a plain file"
-_HELD_GONE = "some of its files are no longer in the holding area"
-_STILL_THERE = "Couldn't remove it (it's still in the holding area)."
+_HELD_UNSAFE = "a file in the Holding area is missing or isn't a plain file"
+_HELD_GONE = "some of its files are no longer in the Holding area"
+_STILL_THERE = "Couldn't remove it (it's still in the Holding area)."
 PARTLY_BACK = "Part of it is back where it was, so Culler won't remove the rest."
 
 
@@ -126,7 +126,7 @@ def _batch(catalog: Catalog, batch_id: int) -> _Batch:
         (batch_id,),
     ).fetchone()
     if row is None:
-        raise PlanError("No such batch in the holding area.")
+        raise PlanError("No such batch in the Holding area.")
     if row[2] is None:
         raise PlanError("That library isn't in Culler any more.")
     return _Batch(int(row[0]), Path(str(row[2])), str(row[1]))
@@ -324,10 +324,10 @@ def _put_back_photo(info: _Batch, rows: list[_Row]) -> str | None:
             for rel, src, dst in reversed(done):
                 if held_path(root, folder, rel) is None or safe_path(root, rel) is None:
                     # A folder turned into a link meanwhile: don't follow it.
-                    raise NeedsRecovery(f"Couldn't return {dst} to the holding area safely.")
+                    raise NeedsRecovery(f"Couldn't return {dst} to the Holding area safely.")
                 move_no_clobber(dst, src)
         except OSError as exc:
-            raise NeedsRecovery(f"Couldn't return a file to the holding area: {exc}") from exc
+            raise NeedsRecovery(f"Couldn't return a file to the Holding area: {exc}") from exc
     return reason
 
 

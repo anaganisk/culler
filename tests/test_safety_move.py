@@ -610,7 +610,7 @@ def test_holding_folder_symlink_refused(
     with pytest.raises(PlanError) as e:
         confirm(lib, plan_id)
 
-    assert str(e.value) == "Culler couldn't set up the holding area safely. Nothing was moved."
+    assert str(e.value) == "Culler couldn't set up the Holding area safely. Nothing was moved."
     assert file_snapshot(lib.root, set()) == library_before
     assert file_snapshot(outside, set()) == outside_before
     assert sorted(p.name for p in outside.iterdir()) == listing

@@ -25,7 +25,7 @@ class Reasons:
     MISSING: Final = "A file is missing."
     LINK: Final = "A file is a link or sits outside the library."
     LAST_IN_STACK: Final = "It's the last photo left in its burst or lookalikes."
-    HELD: Final = "It's already in the holding area."
+    HELD: Final = "It's already in the Holding area."
     NOT_IN_LIBRARY: Final = "It isn't in this library."
     COPY_MISMATCH: Final = "Its copy no longer matches it byte for byte."
     NO_COPY_STAYS: Final = "None of its copies would stay."

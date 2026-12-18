@@ -44,7 +44,7 @@ from culler.safety.returned import in_place, pair, release
 # batch another thread is still moving. Put them back and empty take it too (re-entrant).
 MOVE_LOCK = threading.RLock()
 
-_SETUP_FAILED = "Culler couldn't set up the holding area safely. Nothing was moved."
+_SETUP_FAILED = "Culler couldn't set up the Holding area safely. Nothing was moved."
 
 
 @dataclass(frozen=True)

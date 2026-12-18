@@ -343,7 +343,7 @@ def test_held_photo_is_blocked(lib: Lib) -> None:
     lib.hold(pid)
     plan = make_plan(lib.cat, lib.lib, [pid])
     assert plan.blocked == [Blocked(pid, Reasons.HELD)]
-    assert Reasons.HELD == "It's already in the holding area."
+    assert Reasons.HELD == "It's already in the Holding area."
 
 
 def test_photo_from_another_library_is_blocked(lib: Lib, tmp_path: Path) -> None:
