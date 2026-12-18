@@ -12,8 +12,7 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from tests.browser.conftest import new_tab, running_culler
-from tests.browser.helpers import only_failed_requests, until
-from tests.browser.test_bursts import _library
+from tests.browser.helpers import a_library, only_failed_requests, shape_of, until
 from tests.browser.test_bursts_real import _files, _rel
 from tests.browser.test_copies_screen import CopyWorld, _reference
 from tests.browser.test_first_run import App
@@ -58,16 +57,6 @@ def culler(
     assert problems == []
 
 
-def _shape(value: Any) -> Any:
-    """The keys at every level: a dict's keys with theirs, a list's items' together."""
-    if isinstance(value, dict):
-        return {key: _shape(item) for key, item in value.items()}
-    if isinstance(value, list):
-        shapes = [_shape(item) for item in value]
-        return [shapes[0]] if shapes and all(one == shapes[0] for one in shapes) else shapes
-    return None
-
-
 def test_the_fake_answers_like_the_server(
     culler: tuple[App, str], chromium: Browser, problems: list[str]
 ) -> None:
@@ -81,15 +70,15 @@ def test_the_fake_answers_like_the_server(
         real = app.get(f"{here}?{query}")
         assert real["sets"], "the synthetic library has copies"
         with new_tab(chromium, address, problems) as page:
-            CopyWorld(page, (_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
+            CopyWorld(page, (a_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
             page.goto("/#/home")
             fake = page.evaluate("async (path) => (await fetch(path)).json()", f"{here}?{query}")
-            assert _shape(fake) == _shape(real)
+            assert shape_of(fake) == shape_of(real)
         with new_tab(chromium, address, problems) as page:
             World(page, _home_library(library["id"]))
             page.goto("/#/home")
             fake = page.evaluate("async (path) => (await fetch(path)).json()", f"{here}?{query}")
-            assert _shape(fake) == _shape(real)
+            assert shape_of(fake) == shape_of(real)
 
     # Keep this copy (C2) and a mark, after the copies: they change what the copies are.
     first = app.get(f"/api/libraries/{library['id']}/copies?limit=1")["sets"][0]
@@ -104,7 +93,7 @@ def test_the_fake_answers_like_the_server(
     assert real["kept"] and real["set_aside"]
     only_failed_requests(problems)  # the 409 and the 404
     with new_tab(chromium, address, problems) as page:
-        world = CopyWorld(page, (_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
+        world = CopyWorld(page, (a_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
         page.goto("/#/home")
         expect(page.locator("main h1")).to_have_count(1)
         seen = {"photo_id": 2042, "photo_ids": [2042, 2043]}  # one copy short
@@ -122,8 +111,8 @@ def test_the_fake_answers_like_the_server(
     assert real_changed["status"] == 409 and real_changed["code"] == "copies_changed"
     assert fake_missing == real_missing
     assert real_missing["status"] == 404 and real_missing["code"] == "not_found"
-    assert _shape(fake) == _shape(real)
-    assert _shape(fake_mark) == _shape(real_mark)
+    assert shape_of(fake) == shape_of(real)
+    assert shape_of(fake_mark) == shape_of(real_mark)
 
 
 def test_the_first_set_of_a_real_library(

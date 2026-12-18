@@ -4,7 +4,6 @@ test. A real library is in test_bursts_real.py."""
 from __future__ import annotations
 
 import copy
-import functools
 import os
 import re
 from collections.abc import Callable
@@ -16,11 +15,16 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
-from tests.browser.helpers import only_failed_requests, round_trip, until
+from tests.browser.helpers import (
+    a_library,
+    only_failed_requests,
+    picture,
+    round_trip,
+    until,
+)
 from tests.browser.shots import SCHEMES, SIZES, shoot
 from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
-from tests.fixtures.images import encode_jpeg, scene
 
 pytestmark = pytest.mark.browser
 
@@ -129,36 +133,11 @@ def _evening(pile_id: int = 157) -> Json:
     )
 
 
-def _library(library_id: int, name: str, **changes: object) -> Json:
-    """A row of GET /api/libraries."""
-    return {
-        "id": library_id,
-        "root": f"/Users/ana/Pictures/{name}",
-        "name": name,
-        "reachable": True,
-        "photos": 1240,
-        "keep": 0,
-        "set_aside": 0,
-        "set_aside_bytes": 0,
-        "held": 0,
-        "bursts": 0,
-        "lookalikes": 0,
-        "copy_sets": 0,
-        "waiting": 0,
-        "sorted": True,
-        "unopened": 0,
-        "heic": 0,
-        "closed_folders": 0,
-        "last_scan": 1.5,
-        **changes,
-    }
-
-
 def _reference_world() -> list[tuple[Json, list[Json]]]:
     """Two libraries, 212 piles. All of the first and 54 of the second are decided, so the first
     pile left is the 55th of the second: pile 155 of 212, with 58 left (B3)."""
-    first = _library(1, "2023", keep=600, set_aside=300, set_aside_bytes=10_400_000_000)
-    second = _library(2, "Wedding copy", keep=494, set_aside=303, set_aside_bytes=11_000_000_000)
+    first = a_library(1, "2023", keep=600, set_aside=300, set_aside_bytes=10_400_000_000)
+    second = a_library(2, "Wedding copy", keep=494, set_aside=303, set_aside_bytes=11_000_000_000)
     old = [_plain(n, decided=True) for n in range(1, 101)]
     wedding = [
         *[_plain(n, decided=True) for n in range(101, 155)],
@@ -168,11 +147,6 @@ def _reference_world() -> list[tuple[Json, list[Json]]]:
         *[_plain(n) for n in range(158, 213)],
     ]
     return [(first, old), (second, wedding)]
-
-
-@functools.cache
-def _picture(seed: int, width: int = 300, height: int = 200) -> bytes:
-    return encode_jpeg(scene(seed, width, height))
 
 
 class PileWorld:
@@ -309,7 +283,7 @@ class PileWorld:
             nothing = {"error": {"code": "no_picture", "message": "There is no picture."}}
             route.fulfill(status=404, json=nothing)
         else:
-            route.fulfill(body=_picture(photo, *self._size(photo, 300)), content_type="image/jpeg")
+            route.fulfill(body=picture(photo, *self._size(photo, 300)), content_type="image/jpeg")
 
     def _preview(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
@@ -324,7 +298,7 @@ class PileWorld:
         elif self.holding:
             self.held.append(route)
         else:
-            route.fulfill(body=_picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
+            route.fulfill(body=picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
 
     def _set(self, photo_id: int, mark: str) -> None:
         """Marks a photo, and counts it in its library as GET /api/libraries does."""
@@ -433,7 +407,7 @@ class PileWorld:
         while self.held:
             route = self.held.pop(0)
             photo = int(route.request.url.split("/")[-2])
-            route.fulfill(body=_picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
+            route.fulfill(body=picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
 
 
 def _world(page: Page) -> PileWorld:
@@ -852,7 +826,7 @@ def test_lookalikes_piles(page: Page) -> None:
         _photo(503, "Hill 3.jpg", None),
     )
     no_time = _pile(3, "burst", *[_photo(700 + n, f"IMG_{700 + n}.JPG") for n in range(3)])
-    world = PileWorld(page, (_library(1, "Trips"), [days, _evening(2), no_time]))
+    world = PileWorld(page, (a_library(1, "Trips"), [days, _evening(2), no_time]))
     world.open()
     expect(_title(page)).to_have_text("4 lookalikes")
     line = _card(page, "4 lookalikes").locator("p:not(.pile-meta)")
@@ -881,7 +855,7 @@ def test_back_and_next_pile(page: Page) -> None:
     back along the visit."""
     first = [_plain(1, hour=9), _plain(2, hour=10, decided=True), _plain(3, hour=11)]
     world = PileWorld(
-        page, (_library(1, "2023"), first), (_library(2, "2024"), [_plain(4, hour=12)])
+        page, (a_library(1, "2023"), first), (a_library(2, "2024"), [_plain(4, hour=12)])
     )
     world.open()
     said = _listen(page)
@@ -912,7 +886,7 @@ def test_back_and_next_pile(page: Page) -> None:
 
 
 def test_the_last_pile_left(page: Page) -> None:
-    world = PileWorld(page, (_library(1, "2023"), [_plain(1, decided=True), _plain(2)]))
+    world = PileWorld(page, (a_library(1, "2023"), [_plain(1, decided=True), _plain(2)]))
     world.open()
     assert _texts(_card(page, "Up next")) == ["Up next", "Nothing after this one."]
     expect(_card(page, "Up next").locator("img")).to_have_count(0)
@@ -928,9 +902,26 @@ def _state(page: Page) -> list[str]:
     return _texts(page.locator("main .card"))
 
 
+def test_decided_states_link_here(page: Page) -> None:
+    """Sketch S: with photos set aside in a sorted library, a way to the Holding area."""
+    world = PileWorld(page, (a_library(1, "2023", keep=1, set_aside=1), [_plain(1, decided=True)]))
+    world.open()
+    expect(_title(page)).to_have_text("Every pile is decided")
+    link = page.locator("main").get_by_role("link", name="Go to the Holding area")
+    expect(link).to_have_attribute("href", "#/holding")
+    assert _state(page)[-2:] == ["Go through them again", "Go to the Holding area"]
+    _tab_to(page, link)
+    shoot(page, "bursts-decided-holding-link")
+    world.libraries = [a_library(1, "2023", keep=2, set_aside=0)]
+    page.reload()
+    expect(_title(page)).to_have_text("Every pile is decided")
+    expect(page.get_by_role("button", name="Go through them again")).to_be_visible()
+    expect(link).to_have_count(0)
+
+
 def test_the_states(page: Page) -> None:
     """Sketch D."""
-    world = PileWorld(page, (_library(1, "2023", sorted=False), [_plain(1)]))
+    world = PileWorld(page, (a_library(1, "2023", sorted=False), [_plain(1)]))
     world.open()
     assert _state(page) == [
         "Not known yet",
@@ -942,7 +933,7 @@ def test_the_states(page: Page) -> None:
     expect(page.locator(".hints")).to_be_hidden()  # no pile, nothing for the keys to do
     shoot(page, "bursts-not-known")
 
-    world.libraries = [_library(1, "2023")]
+    world.libraries = [a_library(1, "2023")]
     world.piles = {1: []}
     page.reload()
     expect(_title(page)).to_have_text("No bursts or lookalikes")
@@ -954,7 +945,7 @@ def test_the_states(page: Page) -> None:
     expect(page.locator(".hints")).to_be_hidden()
     shoot(page, "bursts-none")
 
-    world.libraries = [_library(1, "2023", keep=1094, set_aside=603)]
+    world.libraries = [a_library(1, "2023", keep=1094, set_aside=603)]
     world.piles = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2041="keep",
                                                             _2043="set_aside")]}  # fmt: skip
     page.reload()
@@ -963,6 +954,7 @@ def test_the_states(page: Page) -> None:
         "Every pile is decided",
         "Kept 1,094, set aside 603. Nothing is deleted until you say so.",
         "Go through them again",
+        "Go to the Holding area",
     ]
     expect(page.locator(".hints")).to_be_hidden()
     shoot(page, "bursts-done")
@@ -1036,7 +1028,7 @@ def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> No
 
 def test_a_pile_without_any_pictures(page: Page, problems: list[str]) -> None:
     pile = _pile(1, "burst", *[_photo(800 + n, f"IMG_{n}.JPG", has_thumb=False) for n in range(2)])
-    world = PileWorld(page, (_library(1, "2023"), [pile]))
+    world = PileWorld(page, (a_library(1, "2023"), [pile]))
     world.preview_plan = {
         800 + n: [(404, {"error": {"code": "no_picture", "message": "No."}})] * 5 for n in range(2)
     }
@@ -1102,7 +1094,7 @@ def _forty(page: Page) -> PileWorld:
         "burst",
         *[_photo(900 + n, f"DSCF{900 + n}.JPG", f"{DAY} 07:00:{n:02}") for n in range(40)],
     )
-    world = PileWorld(page, (_library(1, "2023"), [many]))
+    world = PileWorld(page, (a_library(1, "2023"), [many]))
     world.open()
     return world
 
@@ -1147,7 +1139,7 @@ def test_a_pile_of_40_shots(page: Page, width: int) -> None:
         "burst",
         *[_photo(900 + n, f"DSCF{900 + n}.JPG", f"{DAY} 07:00:{n:02}") for n in range(40)],
     )
-    PileWorld(page, (_library(1, "2023"), [many])).open()
+    PileWorld(page, (a_library(1, "2023"), [many])).open()
     expect(_shots(page)).to_have_count(40)
     assert _per_row(page) == (2 if width == 1024 else 3)
     shots = page.locator("main .pile-shots")
@@ -1171,7 +1163,7 @@ def test_names_with_html_in_them(page: Page) -> None:
         _photo(1, f"{HTML}.JPG", f"{DAY} 07:00:00", note="Our pick", line="is our best guess."),
         _photo(2, f"{HTML}2.JPG", f"{DAY} 07:00:01"),
     )
-    world = PileWorld(page, (_library(1, HTML), [pile, _plain(2)]))
+    world = PileWorld(page, (a_library(1, HTML), [pile, _plain(2)]))
     world.open()
     expect(_reason(page)).to_have_text(f"{HTML} is our best guess.")
     expect(_shots(page).locator(".pile-shot-name")).to_have_text([HTML, f"{HTML}2"])
@@ -1189,7 +1181,7 @@ def test_short_names(page: Page) -> None:
     mixed = _pile(
         1, "burst", _photo(1, "DSCF0001.JPG"), _photo(2, "IMG_0002.JPG"), _photo(3, "DSCF.JPG")
     )
-    PileWorld(page, (_library(1, "2023"), [mixed])).open()
+    PileWorld(page, (a_library(1, "2023"), [mixed])).open()
     expect(_shots(page).locator(".pile-shot-name")).to_have_text(["DSCF0001", "IMG_0002", "DSCF"])
 
 
@@ -1213,7 +1205,7 @@ def test_home_links_to_bursts(page: Page) -> None:
 
 
 def test_home_without_bursts_has_no_link(page: Page) -> None:
-    PileWorld(page, (_library(1, "2023", bursts=0, lookalikes=3), [])).open("home")
+    PileWorld(page, (a_library(1, "2023", bursts=0, lookalikes=3), [])).open("home")
     expect(_card(page, "Bursts").get_by_role("link")).to_have_count(0)
     expect(_card(page, "Lookalikes").get_by_role("link", name="Go through them")).to_have_count(1)
 
@@ -1369,7 +1361,7 @@ def test_keep_our_pick_when_the_pick_is_kept_already(page: Page) -> None:
 
 def test_keep_our_pick_when_nothing_changes(page: Page) -> None:
     """Every shot has a mark: nothing to say, and the next pile comes."""
-    world = PileWorld(page, (_library(1, "2023"), [_reference(1), _burst_of_four(2)]))
+    world = PileWorld(page, (a_library(1, "2023"), [_reference(1), _burst_of_four(2)]))
     world.open()
     for key, said in (
         ("p", "Kept DSCF2042"),
@@ -2058,7 +2050,7 @@ def test_screenshots_of_bursts(page: Page, problems: list[str]) -> None:
                line="has the best mix of sharpness, light and detail."),
         *[_photo(900 + n, f"Beach {900 + n}.jpg", f"{DAY} 18:{n:02}:00") for n in range(1, 40)],
     )  # fmt: skip
-    world.libraries = [_library(1, "Trips")]
+    world.libraries = [a_library(1, "Trips")]
     world.piles = {1: [many, _plain(2)]}
     page.reload()
     expect(_title(page)).to_have_text("40 lookalikes")
@@ -2078,21 +2070,21 @@ def test_screenshots_of_bursts(page: Page, problems: list[str]) -> None:
     world.preview_plan = {}
     world.no_thumb = set()
 
-    world.libraries = [_library(1, "2023", sorted=False)]
+    world.libraries = [a_library(1, "2023", sorted=False)]
     world.piles = {1: [_plain(1)]}
     page.reload()
     expect(_title(page)).to_have_text("Not known yet")
     _tab_to(page, page.get_by_role("link", name="Go to Home"))
     shoot(page, "bursts-not-known")
 
-    world.libraries = [_library(1, "2023")]
+    world.libraries = [a_library(1, "2023")]
     world.piles = {1: []}
     page.reload()
     expect(_title(page)).to_have_text("No bursts or lookalikes")
     _tab_to(page, page.get_by_role("link", name="Go to Home"))
     shoot(page, "bursts-none")
 
-    world.libraries = [_library(1, "2023", keep=1094, set_aside=603)]
+    world.libraries = [a_library(1, "2023", keep=1094, set_aside=603)]
     world.piles = {1: [_plain(1, decided=True), _reference(2, _2042="keep", _2041="keep",
                                                             _2043="set_aside")]}  # fmt: skip
     page.reload()

@@ -13,9 +13,9 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
-from tests.browser.helpers import only_failed_requests, round_trip, until
+from tests.browser.helpers import a_library, only_failed_requests, round_trip, until
 from tests.browser.shots import shoot
-from tests.browser.test_bursts import _bar_is_one_row, _library
+from tests.browser.test_bursts import _bar_is_one_row
 from tests.browser.test_copies_screen import INVALID, NOT_FOUND, CopyWorld
 from tests.browser.test_home import _card, _css_of, _job, _listen, _texts
 from tests.browser.test_shell import STICKS_OUT
@@ -246,7 +246,7 @@ def _wedding(n: int = 300) -> tuple[Json, list[Json]]:
         )
         for photo_id in range(1, n + 1)
     ]
-    return _library(2, "Wedding copy"), photos
+    return a_library(2, "Wedding copy"), photos
 
 
 def _tiles(page: Page) -> Locator:
@@ -406,7 +406,7 @@ def test_a_page_of_photos(page: Page) -> None:
 
 
 def test_a_photo_without_a_thumbnail_leaves_the_mat(page: Page) -> None:
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), [_photo(1, has_thumb=False)]))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), [_photo(1, has_thumb=False)]))
     world.open()
     expect(_tile(page, 1).locator(".pile-shot-frame")).to_be_visible()
     expect(_tile(page, 1).locator("img")).to_have_count(0)
@@ -415,7 +415,7 @@ def test_a_photo_without_a_thumbnail_leaves_the_mat(page: Page) -> None:
 def test_paging_a_big_library(page: Page, problems: list[str]) -> None:
     """Review Focus 3: 52,310 photos. Next and Previous move by exactly one page, never more
     than 120 tiles, and a cursor that has left the library goes back to page 1."""
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(52_310)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(52_310)))
     world.open()
     expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 52,310")
     expect(page.locator("nav [aria-current=page]")).to_have_text("Every photo 52,310 photos")
@@ -458,7 +458,7 @@ def test_paging_a_big_library(page: Page, problems: list[str]) -> None:
 
 
 def test_the_last_page(page: Page) -> None:
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(130)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(130)))
     world.open()
     page.get_by_role("button", name="Next page").click()
     expect(_count_line(page)).to_have_text("Photos 121\N{EN DASH}130 of 130")
@@ -471,7 +471,7 @@ def test_the_last_page(page: Page) -> None:
 
 def test_a_library_looked_through_again(page: Page) -> None:
     """C8: the page is loaded again from its cursor, and the selection stays if it is there."""
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(300)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(300)))
     world.open()
     page.get_by_role("button", name="Next page").click()
     expect(_count_line(page)).to_have_text("Photos 121\N{EN DASH}240 of 300")
@@ -496,7 +496,7 @@ def _new_scan(page: Page, world: PhotoWorld) -> None:
 def test_files_asked_for_before_a_new_scan(page: Page) -> None:
     """B7's files asked for before a new scan and answered after it are left behind: the files
     are asked for again, as they are now."""
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(5)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(5)))
     world.holding = {"details"}
     world.open()
     until(page, lambda: len(world.held) == 1)  # photo 1's files, as they were
@@ -579,7 +579,7 @@ def test_choosing_a_photo(page: Page) -> None:
     world = PhotoWorld(
         page,
         (
-            _library(2, "Wedding copy"),
+            a_library(2, "Wedding copy"),
             [
                 _photo(1, taken_at="2024-11-02 07:42:13.250", has_raw=True),
                 _photo(2, folder="", camera=None, taken_at=None, width=None, height=None),
@@ -632,7 +632,7 @@ def test_choosing_a_photo(page: Page) -> None:
 
 
 def test_nothing_to_choose(page: Page) -> None:
-    PhotoWorld(page, (_library(2, "Wedding copy", photos=0), [])).open()
+    PhotoWorld(page, (a_library(2, "Wedding copy", photos=0), [])).open()
     assert _texts(_selected(page)) == ["Selected photo", CHOOSE]
     expect(page.locator("main .nothing")).to_have_text("No photos found.")
     expect(_tiles(page)).to_have_count(0)
@@ -651,7 +651,7 @@ def _sent(world: PhotoWorld, n: int) -> Any:
 def test_marking_from_every_photo(page: Page) -> None:
     """Keep, Set aside, P and X mark the selected photo, one request each; the tile changes
     in place and the selection stays."""
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(300)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(300)))
     world.open()
     selected = _selected(page)
     selected.get_by_role("button", name="Keep", exact=True).click()
@@ -699,7 +699,7 @@ def test_marking_from_every_photo(page: Page) -> None:
 def test_marking_under_no_mark_yet(page: Page) -> None:
     """Review Focus 5: the marked tile stays where it is with its new mark, the page doesn't
     jump or lose the selection, and the count is right when the next page loads."""
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(300)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(300)))
     world.open()
     page.get_by_label("Show", exact=True).select_option(label="No mark yet")
     expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 300")
@@ -723,7 +723,7 @@ def test_marking_under_no_mark_yet(page: Page) -> None:
 
 def test_a_photo_that_has_gone(page: Page, problems: list[str]) -> None:
     """404 on a mark: the toast says so, and the page loads again from its cursor."""
-    world = PhotoWorld(page, (_library(2, "Wedding copy"), _many(5)))
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(5)))
     world.open()
     world.photos[2] = world.photos[2][1:]
     page.keyboard.press("p")
@@ -751,8 +751,8 @@ def _filter_world(page: Page) -> PhotoWorld:
     undated = [_photo(n, taken_at=None) for n in range(337, 341)]
     return PhotoWorld(
         page,
-        (_library(1, "2023"), _many(10, first=5001)),
-        (_library(2, "Wedding copy"), june + july + undated),
+        (a_library(1, "2023"), _many(10, first=5001)),
+        (a_library(2, "Wedding copy"), june + july + undated),
     )
 
 
@@ -837,7 +837,7 @@ def test_filters(page: Page, problems: list[str]) -> None:
 
 
 def test_one_library_has_no_library_filter(page: Page) -> None:
-    PhotoWorld(page, (_library(2, "Wedding copy"), _many(3))).open()
+    PhotoWorld(page, (a_library(2, "Wedding copy"), _many(3))).open()
     expect(page.get_by_label("When", exact=True)).to_be_visible()
     expect(page.get_by_label("Library", exact=True)).to_have_count(0)
 
@@ -845,7 +845,7 @@ def test_one_library_has_no_library_filter(page: Page) -> None:
 def test_camera_names_with_html_in_them(page: Page, problems: list[str]) -> None:
     """Review Focus 4: a camera's name is text, in the option, the request and the page."""
     photos = [_photo(1, camera=HTML), _photo(2, camera="Ünïcode 相机 «X»"), _photo(3)]
-    world = PhotoWorld(page, (_library(2, HTML), photos))
+    world = PhotoWorld(page, (a_library(2, HTML), photos))
     world.open()
     camera = page.get_by_label("Camera", exact=True)
     assert _options(camera) == [
@@ -870,7 +870,7 @@ def test_camera_names_with_html_in_them(page: Page, problems: list[str]) -> None
 def test_the_fake_refuses_like_the_server(page: Page, problems: list[str]) -> None:
     """after=0, a limit out of range and a bad month: 422, as the server (compared with it in
     test_every_photo_real.py)."""
-    PhotoWorld(page, (_library(2, "Wedding copy"), _many(3))).open()
+    PhotoWorld(page, (a_library(2, "Wedding copy"), _many(3))).open()
     here = "/api/libraries/2/photos"
     for query in ("after=0", "limit=0", "limit=501", "month=2024-13", "month=June", "show=x"):
         answer = page.evaluate(
@@ -971,7 +971,7 @@ def test_screenshots_of_every_photo(page: Page, problems: list[str]) -> None:
     shoot(page, "photos-two-libraries")
 
     big = _marked(_many(52_310))
-    world.libraries = [_library(2, "Wedding copy")]
+    world.libraries = [a_library(2, "Wedding copy")]
     world.photos = {2: big}
     page.reload()
     for shown in ("1\N{EN DASH}120", "121\N{EN DASH}240"):

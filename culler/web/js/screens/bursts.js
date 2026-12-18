@@ -450,11 +450,17 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       { class: "btn", id: "again", type: "button", onclick: () => goThroughAgain() },
       "Go through them again",
     );
+    // Sketch S: photos set aside wait to be moved there.
+    const held = libs.some((library) => library.set_aside > 0) && holdingLink();
     return cards.stateCard({
       title: "Every pile is decided",
       text: `${decided} ${cards.REASSURE}`,
-      action: again,
+      action: held ? el("div", { class: "state-actions" }, again, held) : again,
     });
   }
+  function holdingLink() {
+    return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
+  }
+
   return { update, close };
 }

@@ -785,6 +785,11 @@ p {
   opacity: 0.55;
 }
 
+/* In the Holding area every photo is set aside: the picture dimmed, the name as it is. */
+.pile-shot.dim .pile-shot-frame {
+  opacity: 0.55;
+}
+
 .pile-shot.set-aside .pile-shot-name {
   text-decoration: line-through;
 }
@@ -1049,6 +1054,120 @@ p {
   margin-left: auto;
 }
 
+/* The Holding area (sketches M, Q and R): Every photo's grid beside the set-aside card and the
+   batch list, the explainer (and the notices) below. From 1280 px, with batches, it is the
+   window, and no more: the tiles and the batches scroll in their own cards. */
+@media (min-width: 1280px) {
+  #app:has(.batch-card) {
+    height: 100vh;
+  }
+
+  .grid:has(> .batch-card) {
+    min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .photo-grid.holding-grid {
+    max-height: none;
+  }
+
+  .batch-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+}
+
+.btn.wide {
+  width: 100%;
+}
+
+.set-aside-line {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.set-aside-link,
+.lines a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.set-aside-link {
+  align-self: flex-start;
+}
+
+/* The busy line sits above the reassurance and is centred, as it is. */
+.set-aside-card .note {
+  text-align: center;
+}
+
+/* The batches, newest first: a row each, the one shown with the 3 px bar at its left
+   (sketch G's style). The list scrolls inside its card. */
+.batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+  max-height: 40vh;
+  min-height: 0;
+  margin: calc(-1 * var(--gap-6));
+  padding: var(--gap-6); /* room for the focus rings */
+  overflow-y: auto;
+  list-style: none;
+}
+
+@media (min-width: 1280px) {
+  .batch-list {
+    flex: 1;
+    max-height: none;
+  }
+}
+
+.batch-title {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: var(--gap-4) var(--gap-4) var(--gap-4) var(--gap-10);
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.batch-title::before {
+  content: "";
+  position: absolute;
+  top: var(--gap-4);
+  bottom: var(--gap-4);
+  left: 0;
+  width: 3px;
+  border-radius: var(--r-pill);
+}
+
+.batch-title[aria-pressed="true"]::before {
+  background: var(--ink);
+}
+
+.batch-title-text {
+  font-weight: 800;
+}
+
+.batch-line {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+/* Sketch S: a second way on, beside the first. */
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+}
+
 /* The selected photo: the whole picture, 3:2, then what it is and how to decide. */
 .selected-photo {
   display: flex;
@@ -1200,6 +1319,76 @@ a.btn {
   text-align: right;
 }
 
+/* In a dialog: why it can't go on, in bold right above the buttons. */
+.dialog-message {
+  color: var(--ink);
+  font-weight: 700;
+  text-align: right;
+}
+
+/* A field to type in, with its label above it. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+}
+
+.field-label {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.field-input {
+  width: 100%;
+  padding: var(--pad-button);
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-body);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A box to tick, with its label beside it (sketch O). */
+.field-check {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-8);
+}
+
+.field-check input {
+  margin: 0;
+  accent-color: var(--set-aside);
+}
+
+.field-check label {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* The photos a removal left as they were, by why (sketch P): the reason, then a few names. */
+.reasons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.reason-why {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.reason-names {
+  padding-left: var(--gap-10);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
 /* Floating things: the only ones with a shadow */
 
 .dialog {
@@ -1341,4 +1530,26 @@ a.btn {
 .sharp-toggle[aria-pressed="true"] {
   border-color: var(--keep);
   color: var(--keep-text);
+}
+
+/* Put them back: under a batch's title (Send to Trash goes beside it), and under the pager
+   for the photo chosen (sketch M). */
+.batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+  padding-left: var(--gap-10);
+}
+
+.chosen-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-8);
+}
+
+.chosen-name {
+  color: var(--ink);
+  font-weight: 700;
+  overflow-wrap: anywhere;
 }

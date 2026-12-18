@@ -14,6 +14,7 @@ import { openCopies } from "./screens/copies.js";
 import { openEveryPhoto } from "./screens/every_photo.js";
 import { firstRun } from "./screens/first_run.js";
 import { openFolderPicker } from "./screens/folder_picker.js";
+import { openHolding } from "./screens/holding.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
 import { problem } from "./screens/problem.js";
 import { soon } from "./screens/soon.js";
@@ -29,7 +30,7 @@ let shown = null; // what is on screen, so that the same isn't drawn again
 let turn = 0; // counts loads: only the last one counts
 let loading = 0; // loads under way
 let later = 0; // timer: another load, while the running job's library isn't known yet
-let opened = null; // the Bursts, Copies or Every photo screen, while it is open
+let opened = null; // the Bursts, Copies, Holding area or Every photo screen, while it is open
 
 const AGAIN = 500; // ms, as often as the job is asked for
 /** The screens that draw themselves, with their keys and what is left on their pill. */
@@ -52,6 +53,11 @@ const OWN = {
       ["A", "keep this copy", "this copy"],
     ],
     left: "copies_left",
+  },
+  holding: {
+    open: openHolding,
+    keys: [], // nothing that moves or deletes files has a key (question 10)
+    left: null, // its pill has the photos in the Holding area of the library it shows
   },
   photos: {
     open: openEveryPhoto,
@@ -158,8 +164,9 @@ function show(what, cards) {
   setScreen(...cards());
 }
 
-/** Bursts, Copies and Every photo draw themselves, as their piles, sets and pages come. What
- * is left is on the pill of Bursts and Copies; Every photo puts its count there itself. */
+/** Bursts, Copies, the Holding area and Every photo draw themselves, as their piles, sets and
+ * pages come. What is left is on the pill of Bursts and Copies; the others put their count
+ * there themselves. */
 function showOwn(name) {
   const own = OWN[name];
   if (own.left) {
