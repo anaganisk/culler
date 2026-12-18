@@ -661,6 +661,8 @@ def test_a_put_back_another_job_replaced(page: Page) -> None:
 
 
 def test_a_put_back_without_an_answer(page: Page, problems: list[str]) -> None:
+    """H7 without a dialog: the request never got an answer. The toast says so, the screen
+    loads again what it shows, the button works again and nothing was put back."""
     world = _open(page)
     page.route(re.compile(r"/api/batches/\d+/put-back$"), lambda route: route.abort())
     asked = _asked(page)
@@ -670,6 +672,49 @@ def test_a_put_back_without_an_answer(page: Page, problems: list[str]) -> None:
     expect(_put_back(page)).not_to_have_attribute("aria-disabled", "true")
     assert len(world.batches[WEDDING][2]["photos"]) == 312
     only_failed_requests(problems)
+
+
+def test_a_put_back_starting_turns_move_off(page: Page) -> None:
+    """While a Put them back is sent and not answered yet, Move is off and says why (H12)."""
+    world = _open(page)
+    held: list[Route] = []
+    page.route(re.compile(r"/api/batches/\d+/put-back$"), held.append)
+    _put_back(page).click()
+    until(page, lambda: len(held) == 1)
+    expect(_move(page)).to_have_attribute("aria-disabled", "true")
+    expect(_move(page)).to_have_class(re.compile(r"\boff\b"))
+    expect(_set_aside(page)).to_contain_text(BUSY)
+    page.unroute(re.compile(r"/api/batches/\d+/put-back$"), held.append)
+    held[0].fallback()
+    expect(_toast(page)).to_have_text("Put back 312 photos")
+    expect(_move(page)).not_to_have_attribute("aria-disabled", "true")
+    expect(_set_aside(page)).not_to_contain_text(BUSY)
+    assert world.posted("put-back") == [{"photo_ids": None}]
+
+
+def test_a_put_back_that_ends_while_another_job_runs(page: Page) -> None:
+    """The put back ended unseen and another job runs: once it is through, its buttons stay
+    off, as the running job says, even before the batches load again."""
+    world = _open(page)
+    world.hold_jobs = True
+    _put_back(page).click()
+    until(page, lambda: world.job is not None)
+    # What loads again after it, and would draw the screen: the libraries, batches, notices.
+    again = re.compile(r"/api/libraries(/\d+/(holding|notices))?$")
+    held: list[Route] = []
+    page.route(again, held.append)
+    assert world.job is not None
+    world.job = a_job(world.job["id"] + 1, "update", WEDDING)
+    until(page, lambda: len(held) == 3)
+    page.wait_for_timeout(300)
+    for button in (_put_back(page), _put_back(page, 1)):
+        expect(button).to_have_attribute("aria-disabled", "true")
+    expect(_move(page)).to_have_attribute("aria-disabled", "true")
+    page.unroute(again)
+    for route in held:
+        route.fallback()
+    world.job = {**world.job, "state": "done"}
+    expect(_put_back(page)).not_to_have_attribute("aria-disabled", "true")
 
 
 def test_a_library_change_drops_the_chosen_photo(page: Page) -> None:

@@ -104,6 +104,18 @@ export function openHolding({
   const libraryShown = () => all.find((one) => one.id === library) ?? null;
   const busy = () => isRunning(job);
 
+  /**
+   * oneAtATime, then the screen drawn from what it knows: oneAtATime's end turns its button on
+   * again, which a job that runs meanwhile still wants off (H12).
+   */
+  function pressOnce(action) {
+    const press = oneAtATime(action);
+    return async (event) => {
+      await press(event);
+      draw();
+    };
+  }
+
   // --- Loading -----------------------------------------------------------------------------
 
   /** The batches of the library shown, then the first page of the batch shown (H4). */
@@ -268,6 +280,8 @@ export function openHolding({
     chosen = null;
     cursors = [null];
     notices = [];
+    gone = 0; // as retry() does
+    mismatches = 0;
     showCount(count(other.held, "photo"));
     loadBatches();
     loadNotices();
@@ -280,7 +294,7 @@ export function openHolding({
 
   // --- Moving set-aside photos (H5) --------------------------------------------------------
 
-  const move = oneAtATime(async () => {
+  const move = pressOnce(async () => {
     const of = libraryShown();
     if (!of || of.set_aside === 0 || busy() || checking || removing) return;
     checking = true;
@@ -354,9 +368,9 @@ export function openHolding({
     openWhatDidntHappen({ title: restored.length ? done : NONE_BACK, line, items: stayed });
   }
 
-  const putBackOf = (batch) => oneAtATime(() => putBack(batch, null));
+  const putBackOf = (batch) => pressOnce(() => putBack(batch, null));
 
-  const putOne = oneAtATime(() => {
+  const putOne = pressOnce(() => {
     const row = batches?.find((batch) => batch.id === pageOf);
     if (!row || chosenPhoto() === null) return undefined;
     return putBack(row, [chosen]);
@@ -400,7 +414,7 @@ export function openHolding({
         libraries: all,
         library: of,
         onLibrary: chooseLibrary,
-        busy: busy(),
+        busy: busy() || removing,
         checking,
         move,
       }),
