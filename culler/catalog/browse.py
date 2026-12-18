@@ -22,6 +22,7 @@ from typing import Final, Literal, Protocol
 from culler.analyze.runner import IS_SOURCE_SQL, heic_waiting, unopened, waiting
 from culler.catalog.flags import KEEP, SET_ASIDE
 from culler.catalog.names import original
+from culler.group.notes import Measures, Note, pile_notes
 
 PileKind = Literal["burst", "lookalikes"]
 
@@ -63,6 +64,7 @@ class LibrarySummary:
     photos: int  # current photos, as are `keep` and `set_aside`
     keep: int
     set_aside: int
+    set_aside_bytes: int  # every present file of the photos set aside (sidecars too)
     held: int
     bursts: int
     lookalikes: int
@@ -128,6 +130,8 @@ class HeldPage(PhotoPage):
 class PileMember:
     photo: PhotoCard
     score: float
+    measures: Measures
+    note: Note
 
 
 @dataclass(frozen=True)
@@ -136,6 +140,7 @@ class Pile:
     kind: PileKind
     pick_photo_id: int
     left: bool  # some photo has no mark yet
+    place: int  # 1-based among all shown piles of the kind asked for, decided or not
     photos: tuple[PileMember, ...]  # best first
 
 
@@ -485,6 +490,23 @@ def _members(
     return out
 
 
+def _measures(conn: sqlite3.Connection, photo_ids: Sequence[int]) -> dict[int, Measures]:
+    """What analysis measured of each photo's measured file, as `photo` reads it."""
+    files = photo_files(conn, photo_ids)
+    by_file = {pid: _measured(fs) for pid, fs in files.items()}
+    found = {
+        int(r[0]): Measures(r[1], r[2], r[3], r[4])
+        for r in conn.execute(
+            "SELECT file_id, sharpness, highlights, shadows, error FROM analysis "
+            f"WHERE file_id IN {_IDS}",
+            (json.dumps([f for f in by_file.values() if f is not None]),),
+        )
+    }
+    return {
+        pid: found.get(by_file.get(pid) or 0, Measures(None, None, None, None)) for pid in photo_ids
+    }
+
+
 def _pick(stored: int, members: list[tuple[int, float]]) -> int:
     """Our pick, or the best photo left once the pick itself is gone from the pile."""
     return stored if any(pid == stored for pid, _ in members) else members[0][0]
@@ -510,35 +532,51 @@ def piles_page(
     kind: PileKind | None = None,
     after: int | None = None,
     limit: int,
+    left_only: bool = False,
 ) -> PilePage:
-    """Piles in id order. `total` and `left` count every pile of this kind (or of both)."""
+    """Piles in id order. `total` and `left` count every pile of this kind (or of both),
+    whatever `left_only` and `after` say. `place` is a pile's position among all of them."""
     shown = f"""
-        FROM stacks s JOIN stack_members m ON m.stack_id = s.id JOIN photos p ON p.id = m.photo_id
-        WHERE s.library_id = ? AND (? IS NULL OR s.kind = ?) AND s.id > ? AND {CURRENT_SQL}
-        GROUP BY s.id HAVING count(*) > 1"""
+        WITH shown AS (
+            SELECT s.id, s.kind, s.pick_photo_id, max(p.flag = 0) AS unmarked
+            FROM stacks s JOIN stack_members m ON m.stack_id = s.id
+            JOIN photos p ON p.id = m.photo_id
+            WHERE s.library_id = ? AND (? IS NULL OR s.kind = ?) AND {CURRENT_SQL}
+            GROUP BY s.id HAVING count(*) > 1
+        ), numbered AS (SELECT *, row_number() OVER (ORDER BY id) AS place FROM shown)"""
     with one_moment(conn):
         total, left = conn.execute(
-            f"SELECT count(*), total(unmarked) FROM (SELECT max(p.flag = 0) AS unmarked {shown})",
-            (library_id, kind, kind, 0),
+            f"{shown} SELECT count(*), total(unmarked) FROM shown", (library_id, kind, kind)
         ).fetchone()
         rows = conn.execute(
-            f"SELECT s.id, s.kind, s.pick_photo_id {shown} ORDER BY s.id LIMIT ?",
-            (library_id, kind, kind, after or 0, limit + 1),
+            f"{shown} SELECT id, kind, pick_photo_id, place FROM numbered "
+            "WHERE id > ? AND (NOT ? OR unmarked) ORDER BY id LIMIT ?",
+            (library_id, kind, kind, after or 0, left_only, limit + 1),
         ).fetchall()
         ids, next_id = _cut([int(r[0]) for r in rows], limit)
         members = _members(conn, ids)
-        cards = _cards(conn, [pid for pile in members.values() for pid, _ in pile])
-        piles = tuple(
-            Pile(
-                id=int(r[0]),
-                kind=r[1],
-                pick_photo_id=_pick(int(r[2]), members[int(r[0])]),
-                left=any(cards[pid].flag == 0 for pid, _ in members[int(r[0])]),
-                photos=tuple(PileMember(cards[pid], score) for pid, score in members[int(r[0])]),
+        photo_ids = [pid for pile in members.values() for pid, _ in pile]
+        cards = _cards(conn, photo_ids)
+        measured = _measures(conn, photo_ids)
+        piles = []
+        for r in rows[:limit]:
+            mine = members[int(r[0])]
+            pick = _pick(int(r[2]), mine)
+            notes = pile_notes({pid: measured[pid] for pid, _ in mine}, pick)
+            piles.append(
+                Pile(
+                    id=int(r[0]),
+                    kind=r[1],
+                    pick_photo_id=pick,
+                    left=any(cards[pid].flag == 0 for pid, _ in mine),
+                    place=int(r[3]),
+                    photos=tuple(
+                        PileMember(cards[pid], score, measured[pid], notes[pid])
+                        for pid, score in mine
+                    ),
+                )
             )
-            for r in rows[:limit]
-        )
-        return PilePage(piles, next_id, int(total), int(left))
+        return PilePage(tuple(piles), next_id, int(total), int(left))
 
 
 # --- Copies --------------------------------------------------------------------------------
@@ -623,6 +661,15 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
                 (KEEP, SET_ASIDE),
             )
         }
+        set_aside_bytes = {
+            int(r[0]): int(r[1])
+            for r in conn.execute(
+                "SELECT p.library_id, sum(f.size) FROM photos p "
+                "JOIN files f ON f.photo_id = p.id AND f.state = 'present' "
+                f"WHERE {CURRENT_SQL} AND p.flag = ? GROUP BY p.library_id",
+                (SET_ASIDE,),
+            )
+        }
         groups = {
             (int(r[0]), str(r[1])): int(r[2])
             for r in conn.execute(
@@ -655,6 +702,7 @@ def libraries(conn: sqlite3.Connection) -> list[LibrarySummary]:
                     photos=int(counts["photos"]) if counts else 0,
                     keep=int(counts["keep"]) if counts else 0,
                     set_aside=int(counts["set_aside"]) if counts else 0,
+                    set_aside_bytes=set_aside_bytes.get(library_id, 0),
                     held=int(counts["held"]) if counts else 0,
                     bursts=groups.get((library_id, "burst"), 0),
                     lookalikes=groups.get((library_id, "lookalikes"), 0),

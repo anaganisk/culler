@@ -64,6 +64,7 @@ PHOTO_KEYS = {
     "id", "name", "folder", "mark", "taken_at", "camera", "width", "height", "has_raw",
     "has_thumb", "pile_id", "copy_set_id", "error",
 }  # fmt: skip
+PILE_PHOTO_KEYS = {"score", "sharpness", "highlights", "shadows", "note", "line"}
 
 
 class Api:
@@ -254,6 +255,7 @@ def test_libraries(seen: Api) -> None:
         "photos": len(_expected_photos(seen.lib.m)),
         "keep": 0,
         "set_aside": 0,
+        "set_aside_bytes": 0,
         "held": 0,
         "bursts": kinds["burst"],
         "lookalikes": kinds["lookalikes"],
@@ -912,9 +914,9 @@ def test_piles(seen: Api) -> None:
     piles = seen.all("piles", "piles", limit=2)
     assert len(piles) == seen.lib.cat.conn.execute("SELECT count(*) FROM stacks").fetchone()[0]
     for pile in piles:
-        assert set(pile) == {"id", "kind", "pick_photo_id", "left", "photos"}
+        assert set(pile) == {"id", "kind", "pick_photo_id", "left", "place", "photos"}
         assert pile["left"] is True
-        assert all(set(p) == PHOTO_KEYS | {"score"} for p in pile["photos"])
+        assert all(set(p) == PHOTO_KEYS | PILE_PHOTO_KEYS for p in pile["photos"])
         assert {p["pile_id"] for p in pile["photos"]} == {pile["id"]}
         scores = [p["score"] for p in pile["photos"]]
         assert scores == sorted(scores, reverse=True)
@@ -927,10 +929,29 @@ def test_piles(seen: Api) -> None:
         assert by_photos[frozenset(map(seen.lib.photo_of, rels))]["kind"] == "lookalikes"
     bursts = seen.all("piles", "piles", limit=1, kind="burst")
     lookalikes = seen.all("piles", "piles", limit=100, kind="lookalikes")
-    assert bursts == [p for p in piles if p["kind"] == "burst"]
-    assert lookalikes == [p for p in piles if p["kind"] == "lookalikes"]
+    for kind, got in (("burst", bursts), ("lookalikes", lookalikes)):
+        assert [p["id"] for p in got] == [p["id"] for p in piles if p["kind"] == kind]
+        assert [p["place"] for p in got] == list(range(1, len(got) + 1))  # per kind
+        assert [{**p, "place": 0} for p in got] == [
+            {**p, "place": 0} for p in piles if p["kind"] == kind
+        ]
     page = seen.get(f"/api/libraries/{seen.lib.lib}/piles", limit=1)
     assert page["left"] == page["total"] == len(piles)
+    assert [p["place"] for p in piles] == list(range(1, len(piles) + 1))
+
+
+def test_piles_left_only(api: Api) -> None:
+    path = f"/api/libraries/{api.lib.lib}/piles"
+    frames = [api.lib.photo_of(f) for f in api.lib.m.bursts[0].frames]
+    every = api.get(path, limit=100)
+    set_flag(api.lib.cat, frames, KEEP)
+    left = api.get(path, limit=100, left_only="true")
+    [gone] = [p["id"] for p in every["piles"] if p["photos"][0]["id"] in frames]
+    assert [p["id"] for p in left["piles"]] == [p["id"] for p in every["piles"] if p["id"] != gone]
+    assert (left["total"], left["left"]) == (every["total"], every["left"] - 1)
+    assert api.get(path, limit=100)["piles"][0]["id"] == every["piles"][0]["id"]
+    bad = api.http.get(path, params={"left_only": "maybe"})
+    assert bad.status_code == 422 and bad.json()["error"]["message"]
 
 
 def test_a_pile_is_left_until_every_photo_has_a_mark(api: Api) -> None:
