@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import Browser, Page
 
 from tests.browser.conftest import shell_only
-from tests.browser.test_api import _only_failed_requests, _until
+from tests.browser.helpers import only_failed_requests, until
 from tests.fixtures.images import encode_jpeg, scene
 
 pytestmark = pytest.mark.browser
@@ -481,19 +481,43 @@ def test_the_big_picture_shared_by_the_screens(page: Page, problems: list[str]) 
     page.route("**/api/photos/*/preview", answer)
     page.route("**/api/photos/*/thumb", lambda route: route.fulfill(body=_picture()))
     assert page.evaluate(PREVIEWS, 1) == ["/api/photos/1/thumb", "DSCF2042, our pick"]
-    _until(
+    until(
         page, lambda: page.evaluate("document.querySelector('body > img').src").endswith("/preview")
     )
     assert asked == [1, 1, 1]  # the picture and why, then again a second later
 
     page.evaluate(PREVIEWS, 2)
-    _until(page, lambda: page.evaluate("window.told.length") == 1)
+    until(page, lambda: page.evaluate("window.told.length") == 1)
     assert page.evaluate("[window.told, window.previews.message(2)]") == [[2], "It is damaged."]
     page.evaluate("window.previews.load(2)")  # asked once only, until clear()
     page.evaluate("window.previews.clear(); window.previews.close(); window.previews.load(3)")
     page.wait_for_timeout(200)
     assert asked == [1, 1, 1, 2, 2]
-    _only_failed_requests(problems)  # the 503 and the 422s
+    only_failed_requests(problems)  # the 503 and the 422s
+
+
+def test_closing_stops_a_busy_preview_from_being_asked_again(
+    page: Page, problems: list[str]
+) -> None:
+    """A preview refused as busy is asked again a second later, unless the screen is closed
+    meanwhile: then nothing is asked for."""
+    ready(page)
+    asked: list[int] = []
+
+    def answer(route: Any) -> None:
+        asked.append(int(route.request.url.split("/")[-2]))
+        busy = {"error": {"code": "busy_pictures", "message": "Busy."}}
+        route.fulfill(status=503, json=busy)
+
+    page.route("**/api/photos/*/preview", answer)
+    page.route("**/api/photos/*/thumb", lambda route: route.fulfill(body=_picture()))
+    page.evaluate(PREVIEWS, 4)
+    until(page, lambda: asked == [4, 4])  # the picture, and why: busy
+    page.wait_for_timeout(200)  # the answer is heard of, and the timer set
+    page.evaluate("window.previews.close()")
+    page.wait_for_timeout(1500)  # past the second it would have waited
+    assert asked == [4, 4]
+    only_failed_requests(problems)  # the two 503s
 
 
 def _picture() -> bytes:

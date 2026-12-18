@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import SCHEMES, shoot
-from tests.browser.test_api import _only_failed_requests, _round_trip, _until
 from tests.browser.test_bursts import _bar_is_one_row, _library, _picture
 from tests.browser.test_home import _card, _css_of, _rgb, _texts
 from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
@@ -738,11 +738,11 @@ def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> No
     frame = page.locator("main .pile-photo .photo-frame")
     assert _css_of(frame, "background-color") == _token(page, "photo-mat")
     expect(_reason(page)).to_have_text("DSCF2042.JPG Couldn't read the file: it is damaged.")
-    _until(page, lambda: world.previews.count(2044) == 2)
+    until(page, lambda: world.previews.count(2044) == 2)
     shot = _card(page, "Up next").locator(".next-shot")
     expect(shot.locator("img")).to_have_count(0)
     assert _css_of(shot, "background-color") == _token(page, "photo-mat")
-    _only_failed_requests(problems)
+    only_failed_requests(problems)
 
 
 # --- Safety of names ---------------------------------------------------------------------
@@ -769,7 +769,7 @@ def test_names_and_folders_with_html_in_them(page: Page, problems: list[str]) ->
     expect(_big(page)).to_have_attribute("alt", f"{HTML}.JPG in {library}")
     assert _texts(_card(page, "Up next")) == ["Up next", f"2 copies, in {HTML}"]
     expect(page.locator("main img[src=x]")).to_have_count(0)
-    _round_trip(page)
+    round_trip(page)
     assert problems == []
 
 
@@ -782,9 +782,9 @@ def test_only_two_sets_are_asked_for(page: Page) -> None:
     world.open()
     for _ in range(3):
         _press(page, "Next set")
-        _round_trip(page)
+        round_trip(page)
     _press(page, "Back")
-    _round_trip(page)
+    round_trip(page)
     mine = _mine(world)
     assert len(mine) >= 5
     assert all("limit=2" in asked for asked in mine)
@@ -813,4 +813,4 @@ def test_the_made_up_server_refuses_as_the_real_one_does(page: Page, problems: l
     assert status == 200
     assert set(answer) == {"sets", "next", "total", "left", "bytes_back"}
     assert [one["id"] for one in answer["sets"]] == [1002, 1003]
-    _only_failed_requests(problems)
+    only_failed_requests(problems)

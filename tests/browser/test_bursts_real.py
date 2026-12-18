@@ -13,7 +13,7 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from tests.browser.conftest import new_tab, running_culler
-from tests.browser.test_api import _only_failed_requests, _until
+from tests.browser.helpers import only_failed_requests, until
 from tests.browser.test_first_run import App
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest
@@ -148,7 +148,7 @@ def test_a_pile_regrouped_by_look_again(
             job = other.request.get("/api/job").json()["job"]
             return bool(job["id"] != last and job["state"] == "done")
 
-        _until(other, done)
+        until(other, done)
 
     assert polls == []
     expect(page.locator(f"#shot-{gone['id']}")).to_have_count(1)  # the pile as it was
@@ -159,4 +159,4 @@ def test_a_pile_regrouped_by_look_again(
     here = f"/api/libraries/{library_id}/photos"
     assert app.get(f"{here}?show=set_aside")["photos"] == []
     assert app.get(f"{here}?show=keep")["photos"] == []
-    _only_failed_requests(problems)  # the refusal
+    only_failed_requests(problems)  # the refusal
