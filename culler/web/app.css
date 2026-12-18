@@ -536,6 +536,7 @@ p {
 
 /* It opens. Nothing for a screen reader to say: it is a button with the folder's name. */
 .picker-folder::after {
+  content: "\203A"; /* for browsers without alternative text for `content` */
   content: "\203A" / "";
   color: var(--muted);
 }

@@ -167,14 +167,31 @@ def _mac_drives() -> list[Drive]:
 
 def _linux_drives() -> list[Drive]:
     """`/`, and the disks under /media, /run/media (both also per user) and /mnt. A Linux
-    may have none of these folders."""
-    found: list[tuple[str, Path]] = []
-    user = getpass.getuser()
+    may have none of these folders. One that can't be read is left out, and so are the
+    per-user ones if the user's name can't be had. Raises OSError only if none of those that
+    are there could be read."""
+    try:
+        user: str | None = getpass.getuser()
+    except (KeyError, OSError):  # no name for this account
+        user = None
+    tops: list[Path] = []
     for top in _LINUX_MEDIA:
-        found += _mounted(top, missing_ok=True)
-        if _is_text(user) and user not in ("", ".", ".."):
-            found += _mounted(top / user, missing_ok=True)
-    found += _mounted(_LINUX_MNT, missing_ok=True)
+        tops.append(top)
+        if user is not None and _is_text(user) and user not in ("", ".", ".."):
+            tops.append(top / user)
+    tops.append(_LINUX_MNT)
+    found: list[tuple[str, Path]] = []
+    refused: OSError | None = None
+    read = 0
+    for top in tops:
+        try:
+            found += _mounted(top, missing_ok=True)
+        except OSError as exc:
+            refused = exc
+            continue
+        read += top.is_dir()
+    if refused is not None and read == 0:
+        raise refused
     return [Drive(MAIN_DISK, "/"), *(Drive(name, str(path)) for name, path in found)]
 
 

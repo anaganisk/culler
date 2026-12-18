@@ -644,6 +644,56 @@ def test_the_drives_of_linux(
     assert _found(empty) == expected
 
 
+def _linux_with_disks(mounts: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(getpass, "getuser", lambda: "ana")
+    tops = [mounts / "media", mounts / "run", mounts / "mnt"]
+    monkeypatch.setattr(folders, "_LINUX_MEDIA", (tops[0], tops[1]))
+    monkeypatch.setattr(folders, "_LINUX_MNT", tops[2])
+    there = ["media/disk 1", "media/ana/disk 2", "run/ana/disk 3", "mnt/disk 4"]
+    for name in there:
+        (mounts / name).mkdir(parents=True)
+    return there
+
+
+@pytest.mark.parametrize("closed", ["media/ana", "run/ana", "mnt"])
+def test_a_linux_mount_folder_that_cant_be_read_is_left_out(
+    empty: TestClient, mounts: Path, monkeypatch: pytest.MonkeyPatch, closed: str
+) -> None:
+    """The others are still listed (only if none can be read is that an error)."""
+    there = _linux_with_disks(mounts, monkeypatch)
+    real = os.scandir
+
+    def refuse(path: Any) -> Any:
+        if Path(path) == mounts / closed:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", refuse)
+    expected = [
+        ("Main disk", "/"),
+        *((n.rpartition("/")[2], str(mounts / n)) for n in there if not n.startswith(closed)),
+    ]
+    assert _found(empty) == expected
+
+
+@pytest.mark.parametrize("error", [KeyError("no such user"), OSError("no user")])
+def test_linux_drives_without_a_user_name(
+    empty: TestClient, mounts: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    there = _linux_with_disks(mounts, monkeypatch)
+
+    def no_user() -> str:
+        raise error
+
+    monkeypatch.setattr(getpass, "getuser", no_user)
+    shared = [n for n in there if n.count("/") == 1]  # not the ones under a user's folder
+    assert _found(empty) == [
+        ("Main disk", "/"),
+        *((n.rpartition("/")[2], str(mounts / n)) for n in shared),
+    ]
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_drives_that_cant_be_listed(
     empty: TestClient, mounts: Path, monkeypatch: pytest.MonkeyPatch, platform: str
