@@ -44,15 +44,18 @@ _TAKEN: Final = f"""coalesce((
     WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
     ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), {_UNKNOWN})"""
 
-# The camera of photo `p`, read from the same file as `_TAKEN`; "" for none.
-_CAMERA: Final = (
-    """coalesce((
-    SELECT a.camera FROM files f LEFT JOIN analysis a ON a.file_id = f.id
-    WHERE f.photo_id = p.id AND f.role != 'xmp' AND """
-    + IS_SOURCE_SQL
-    + """
-    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1), '')"""
-)
+# The measured file of photo `p`, chosen as `_TAKEN` does. Time and camera of the photos that
+# are listed come from it through one join. It is `_measured`'s file for a current photo that has
+# a present image file.
+_PICK: Final = f"""(
+    SELECT f.id FROM files f LEFT JOIN analysis a ON a.file_id = f.id
+    WHERE f.photo_id = p.id AND f.role != 'xmp' AND {IS_SOURCE_SQL}
+    ORDER BY f.state = 'present' DESC, a.taken_at IS NULL, f.id LIMIT 1)"""
+_FROM_PICK: Final = f"photos p LEFT JOIN analysis a ON a.file_id = {_PICK}"
+_AT: Final = f"coalesce(a.taken_at, {_UNKNOWN})"
+_CAMERA: Final = "coalesce(a.camera, '')"
+# True when the time `at` has a real month. EXIF can say 13 or 00; such a time is no time here.
+_HAS_MONTH: Final = "substr(at, 6, 2) BETWEEN '01' AND '12'"
 
 # The same for every photo of one batch, from the best file the batch holds (`_measured`'s
 # rule). Read in one go, which is quicker than asking for one photo at a time.
@@ -368,41 +371,48 @@ def _in_batch(conn: sqlite3.Connection, batch_id: int, photo_id: int) -> bool:
     return bool(row[0])
 
 
+def _count(conn: sqlite3.Connection, listed: str, args: tuple[int | str, ...]) -> int:
+    return int(conn.execute(f"SELECT count(*) FROM ({listed})", args).fetchone()[0])
+
+
 def _photo_page(
     conn: sqlite3.Connection,
     listed: str,
     args: tuple[int | str, ...],
     start: tuple[str, int],
-    total: int,
+    total: int | None,
     limit: int,
 ) -> PhotoPage:
-    """The photos that `listed` selects as (id, at), in order, after `start`."""
+    """The photos that `listed` selects as (id, at), in order, after `start`. With no `total`
+    it is counted from the same pass over `listed`."""
     rows = conn.execute(
         f"""
         WITH listed AS MATERIALIZED ({listed})
-        SELECT id FROM listed WHERE (at, id) > (?, ?) ORDER BY at, id LIMIT ?
+        SELECT id, (SELECT count(*) FROM listed) FROM listed WHERE (at, id) > (?, ?)
+        ORDER BY at, id LIMIT ?
         """,
         (*args, *start, limit + 1),
-    )
+    ).fetchall()
+    if total is None:
+        total = int(rows[0][1]) if rows else _count(conn, listed, args)
     ids, next_id = _cut([int(r[0]) for r in rows], limit)
     cards = _cards(conn, ids)
     return PhotoPage(tuple(cards[i] for i in ids), next_id, total)
 
 
-def _filtered(
-    where: str, month: str | None, camera: str | None
-) -> tuple[str, str, tuple[str, ...]]:
-    """`listed` for the current photos of a library that match the filters, and the same
-    without the time. `""` is the photos without a time or without a camera."""
-    base = f"SELECT p.id, {_TAKEN} AS at, {_CAMERA} AS camera FROM photos p WHERE {where}"
+def _filtered(month: str | None, camera: str | None) -> tuple[str, tuple[str, ...]]:
+    """The tests on `at` and `camera` for these filters, and their arguments. `""` is the
+    photos without a time (or with no real month) or without a camera."""
     tests, args = [], []
-    if month is not None:
-        tests.append("at = ?" if month == "" else "substr(at, 1, 7) = ?")
-        args.append(_LAST if month == "" else month)
+    if month == "":
+        tests.append(f"NOT ({_HAS_MONTH})")
+    elif month is not None:
+        tests.append("substr(at, 1, 7) = ?")
+        args.append(month)
     if camera is not None:
         tests.append("camera = ?")
         args.append(camera)
-    return base, " AND ".join(tests), tuple(args)
+    return " AND ".join(tests), tuple(args)
 
 
 def photos_page(
@@ -438,11 +448,12 @@ def photos_page(
             total = conn.execute(f"SELECT count(*) FROM photos p WHERE {where}", args).fetchone()[0]
             listed = f"SELECT p.id, {_TAKEN} AS at FROM photos p WHERE {where}"
             return _photo_page(conn, listed, args, start, int(total), limit)
-        base, tests, more = _filtered(where, month, camera)
-        listed = f"SELECT id, at FROM ({base}) WHERE {tests}"
-        args = (*args, *more)
-        total = conn.execute(f"SELECT count(*) FROM ({base}) WHERE {tests}", args).fetchone()[0]
-        return _photo_page(conn, listed, args, start, int(total), limit)
+        tests, more = _filtered(month, camera)
+        listed = (
+            f"SELECT id, at FROM (SELECT p.id, {_AT} AS at, {_CAMERA} AS camera "
+            f"FROM {_FROM_PICK} WHERE {where}) WHERE {tests}"
+        )
+        return _photo_page(conn, listed, (*args, *more), start, None, limit)
 
 
 @dataclass(frozen=True)
@@ -454,32 +465,32 @@ class PhotoFilters:
 
 
 def photo_filters(conn: sqlite3.Connection, library_id: int) -> PhotoFilters:
-    """The months and cameras of a library's current photos, and how many have none."""
-    listed = (
-        f"SELECT {_TAKEN} AS at, {_CAMERA} AS camera FROM photos p "
-        f"WHERE p.library_id = ? AND {CURRENT_SQL}"
-    )
+    """The months and cameras of a library's current photos, and how many have none. A time
+    with no real month counts as no time."""
     with one_moment(conn):
-        months = conn.execute(
-            f"WITH listed AS MATERIALIZED ({listed}) SELECT substr(at, 1, 7), count(*) "
-            f"FROM listed WHERE at != {_UNKNOWN} GROUP BY 1 ORDER BY 1",
+        found = conn.execute(
+            f"SELECT CASE WHEN {_HAS_MONTH} THEN substr(at, 1, 7) END, camera, count(*) "
+            f"FROM (SELECT {_AT} AS at, {_CAMERA} AS camera FROM {_FROM_PICK} "
+            f"WHERE p.library_id = ? AND {CURRENT_SQL}) GROUP BY 1, 2",
             (library_id,),
         ).fetchall()
-        cameras = conn.execute(
-            f"WITH listed AS MATERIALIZED ({listed}) SELECT camera, count(*) "
-            "FROM listed WHERE camera != '' GROUP BY camera ORDER BY 2 DESC, 1",
-            (library_id,),
-        ).fetchall()
-        none = conn.execute(
-            f"WITH listed AS MATERIALIZED ({listed}) SELECT "
-            f"coalesce(sum(at = {_UNKNOWN}), 0), coalesce(sum(camera = ''), 0) FROM listed",
-            (library_id,),
-        ).fetchone()
+    months: dict[str, int] = {}
+    cameras: dict[str, int] = {}
+    no_time = no_camera = 0
+    for month, camera, n in found:
+        if month is None:
+            no_time += int(n)
+        else:
+            months[month] = months.get(month, 0) + int(n)
+        if camera:
+            cameras[camera] = cameras.get(camera, 0) + int(n)
+        else:
+            no_camera += int(n)
     return PhotoFilters(
-        months=tuple((str(m), int(n)) for m, n in months),
-        no_time=int(none[0]),
-        cameras=tuple((str(c), int(n)) for c, n in cameras),
-        no_camera=int(none[1]),
+        months=tuple(sorted(months.items())),
+        no_time=no_time,
+        cameras=tuple(sorted(cameras.items(), key=lambda c: (-c[1], c[0]))),
+        no_camera=no_camera,
     )
 
 

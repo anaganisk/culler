@@ -279,6 +279,18 @@ def test_photos_by_camera(rows: Rows) -> None:
     ] == [odd]
 
 
+def test_a_time_with_no_real_month_counts_as_no_time(rows: Rows) -> None:
+    """EXIF can say month 13 or 00. Nothing the month filter accepts matches it."""
+    library = rows.library()
+    good = rows.photo(library, taken="2024-06-01 10:00:00")
+    bad = [rows.photo(library, taken=t) for t in ("2024-13-01 10:00:00", "2024-00-09 10:00:00")]
+    none = rows.photo(library)
+    assert _by(rows, library, month="") == [bad[1], bad[0], none]  # by time, then none
+    assert _by(rows, library, month="2024-06") == [good]
+    found = browse.photo_filters(rows.conn, library)
+    assert (found.months, found.no_time) == ((("2024-06", 1),), 3)
+
+
 def test_filters_together(rows: Rows) -> None:
     library = rows.library()
     want = rows.photo(library, camera="A", taken="2024-06-01 10:00:00")
