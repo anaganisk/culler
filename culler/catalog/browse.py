@@ -54,8 +54,12 @@ _PICK: Final = f"""(
 _FROM_PICK: Final = f"photos p LEFT JOIN analysis a ON a.file_id = {_PICK}"
 _AT: Final = f"coalesce(a.taken_at, {_UNKNOWN})"
 _CAMERA: Final = "coalesce(a.camera, '')"
-# True when the time `at` has a real month. EXIF can say 13 or 00; such a time is no time here.
-_HAS_MONTH: Final = "substr(at, 6, 2) BETWEEN '01' AND '12'"
+# True when the time `at` starts with a real year and month, as the month filter accepts them.
+# EXIF can say 13, 00 or "0a" (which sorts between '01' and '12'); such a time is no time here.
+_HAS_MONTH: Final = (
+    "substr(at, 1, 7) GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]' "
+    "AND substr(at, 6, 2) BETWEEN '01' AND '12'"
+)
 
 # The same for every photo of one batch, from the best file the batch holds (`_measured`'s
 # rule). Read in one go, which is quicker than asking for one photo at a time.

@@ -291,6 +291,18 @@ def test_a_time_with_no_real_month_counts_as_no_time(rows: Rows) -> None:
     assert (found.months, found.no_time) == ((("2024-06", 1),), 3)
 
 
+def test_a_month_that_isnt_digits_counts_as_no_time(rows: Rows) -> None:
+    """'0a' sorts between '01' and '12' as text; it is still no month the filter accepts."""
+    library = rows.library()
+    good = rows.photo(library, taken="2024-06-01 10:00:00")
+    odd = ("2024-0a-01 10:00:00", "2024-1:-01 10:00:00", "20x4-06-01 10:00:00")
+    bad = [rows.photo(library, taken=t) for t in odd]
+    assert _by(rows, library, month="") == bad  # by time, as text
+    assert _by(rows, library, month="2024-06") == [good]
+    found = browse.photo_filters(rows.conn, library)
+    assert (found.months, found.no_time) == ((("2024-06", 1),), 3)
+
+
 def test_filters_together(rows: Rows) -> None:
     library = rows.library()
     want = rows.photo(library, camera="A", taken="2024-06-01 10:00:00")
