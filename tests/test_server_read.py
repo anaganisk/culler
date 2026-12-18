@@ -996,17 +996,17 @@ def test_copies(seen: Api) -> None:
     assert bytes_back > 0
 
 
-def test_copies_left_only(seen: Api) -> None:
-    path = f"/api/libraries/{seen.lib.lib}/copies"
-    every = seen.get(path, limit=100)
+def test_copies_left_only(api: Api) -> None:
+    path = f"/api/libraries/{api.lib.lib}/copies"
+    every = api.get(path, limit=100)
     first = every["sets"][0]
-    set_flag(seen.lib.cat, [p["id"] for p in first["photos"]], KEEP)
-    left = seen.get(path, limit=100, left_only="true")
+    set_flag(api.lib.cat, [p["id"] for p in first["photos"]], KEEP)
+    left = api.get(path, limit=100, left_only="true")
     assert [s["id"] for s in left["sets"]] == [s["id"] for s in every["sets"][1:]]
     assert (left["total"], left["left"]) == (every["total"], every["left"] - 1)
-    assert seen.get(path, limit=100)["sets"][0]["left"] is False
+    assert api.get(path, limit=100)["sets"][0]["left"] is False
     for query in ({"left_only": "maybe"}, {"after": 0}):
-        _refused(seen.http.get(path, params=query), 422, "invalid")
+        _refused(api.http.get(path, params=query), 422, "invalid")
 
 
 def test_photos_filters(seen: Api) -> None:
@@ -1063,6 +1063,18 @@ def test_photo_filters_by_mark(api: Api) -> None:
         assert sum(c["count"] for c in got["cameras"]) + got["no_camera"] == n, show
     assert api.get(path) == api.get(path, show="all")
     _refused(api.http.get(path, params={"show": "x"}), 422, "invalid")
+
+
+def test_filter_counts_of_kept_photos_without_month_or_camera(api: Api) -> None:
+    every = api.all("photos", "photos", limit=500)
+    bare = [p for p in every if not p["taken_at"] and not p["camera"]][:2]
+    dated = next(p for p in every if p["taken_at"] and p["camera"])
+    assert len(bare) == 2
+    set_flag(api.lib.cat, [p["id"] for p in [*bare, dated]], KEEP)
+    got = api.get(f"/api/libraries/{api.lib.lib}/photo-filters", show="keep")
+    assert (got["no_time"], got["no_camera"]) == (2, 2)
+    assert got["months"] == [{"month": dated["taken_at"][:7], "count": 1}]
+    assert got["cameras"] == [{"camera": dated["camera"], "count": 1}]
 
 
 # --- Soft ----------------------------------------------------------------------------------
