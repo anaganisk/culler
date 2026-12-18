@@ -1,4 +1,5 @@
-"""The read API: libraries, folders, photos, piles, copies, the Holding area and notices."""
+"""The read API: libraries, folders, photos, piles, copies, soft photos, the Holding area and
+notices."""
 
 from __future__ import annotations
 
@@ -65,6 +66,7 @@ PHOTO_KEYS = {
     "has_thumb", "pile_id", "copy_set_id", "error",
 }  # fmt: skip
 PILE_PHOTO_KEYS = {"score", "sharpness", "highlights", "shadows", "note", "line"}
+SOFT_KEYS = {"place", "left", "why", "line", "pile_kind", "sharpest"}
 
 
 class Api:
@@ -1049,6 +1051,71 @@ def test_photo_filters(seen: Api) -> None:
     _refused(seen.http.get("/api/libraries/99999/photo-filters"), 404, "not_found")
 
 
+def test_photo_filters_by_mark(api: Api) -> None:
+    path = f"/api/libraries/{api.lib.lib}/photo-filters"
+    photos = [p["id"] for p in api.all("photos", "photos", limit=500)]
+    set_flag(api.lib.cat, photos[3:5], KEEP)
+    set_flag(api.lib.cat, photos[5:6], SET_ASIDE)
+    expected = {"keep": 2, "set_aside": 1, "none": len(photos) - 3, "all": len(photos)}
+    for show, n in expected.items():
+        got = api.get(path, show=show)
+        assert sum(m["count"] for m in got["months"]) + got["no_time"] == n, show
+        assert sum(c["count"] for c in got["cameras"]) + got["no_camera"] == n, show
+    assert api.get(path) == api.get(path, show="all")
+    _refused(api.http.get(path, params={"show": "x"}), 422, "invalid")
+
+
+# --- Soft ----------------------------------------------------------------------------------
+
+
+def test_soft_photos_of_the_synthetic_library(seen: Api) -> None:
+    path = f"/api/libraries/{seen.lib.lib}/soft"
+    page = seen.get(path, limit=100)
+    assert set(page) == {"soft", "next", "total", "left"}
+    assert (page["next"], page["total"], page["left"]) == (None, len(page["soft"]), page["total"])
+    for item in page["soft"]:
+        assert set(item) == PHOTO_KEYS | SOFT_KEYS
+        assert item["sharpest"] is None or set(item["sharpest"]) == PHOTO_KEYS
+    assert [s["place"] for s in page["soft"]] == list(range(1, page["total"] + 1))
+    by_id = {s["id"]: s for s in page["soft"]}
+    for soft in seen.lib.m.soft:
+        item = by_id[seen.lib.photo_of(soft.blurred)]
+        assert (item["why"], item["line"], item["left"]) == (
+            "pile",
+            "is blurry, probably a miss.",
+            True,
+        )
+        assert item["pile_kind"] in ("burst", "lookalikes")
+        assert item["sharpest"]["id"] == seen.lib.photo_of(soft.sharp)
+        assert seen.lib.photo_of(soft.sharp) not in by_id
+    for burst in seen.lib.m.bursts:
+        assert seen.lib.photo_of(burst.pick) not in by_id
+    assert seen.lib.photo_of(seen.lib.m.crushed[0]) not in by_id
+    assert seen.all("soft", "soft", limit=1) == page["soft"]
+
+
+@pytest.mark.parametrize("query", ["after=0", "limit=0", "limit=101", "left_only=maybe"])
+def test_soft_bad_queries(seen: Api, query: str) -> None:
+    _refused(seen.http.get(f"/api/libraries/{seen.lib.lib}/soft?{query}"), 422, "invalid")
+
+
+def test_soft_of_an_unknown_library(seen: Api) -> None:
+    _refused(seen.http.get("/api/libraries/999/soft"), 404, "not_found")
+
+
+def test_soft_left_only(api: Api) -> None:
+    path = f"/api/libraries/{api.lib.lib}/soft"
+    every = api.get(path, limit=100)
+    first = every["soft"][0]["id"]
+    set_flag(api.lib.cat, [first], KEEP)
+    left = api.get(path, limit=100, left_only="true")
+    assert [s["id"] for s in left["soft"]] == [s["id"] for s in every["soft"][1:]]
+    assert [s["place"] for s in left["soft"]] == [s["place"] for s in every["soft"][1:]]
+    assert (left["total"], left["left"]) == (every["total"], every["left"] - 1)
+    after = api.get(path, limit=100)["soft"][0]
+    assert (after["id"], after["mark"], after["left"]) == (first, "keep", False)
+
+
 # --- The Holding area ----------------------------------------------------------------------
 
 
@@ -1211,7 +1278,8 @@ def test_notices_wait_for_each_other(seen: Api) -> None:
 def _every_get(api: Api) -> list[str]:
     library = f"/api/libraries/{api.lib.lib}"
     photo = api.lib.photo_of(api.lib.m.bursts[0].frames[0])
-    paths = [f"{library}/{n}" for n in ("photos", "piles", "copies", "holding", "notices")]
+    names = ("photos", "photo-filters", "piles", "copies", "soft", "holding", "notices")
+    paths = [f"{library}/{n}" for n in names]
     paths += [f"/api/photos/{photo}{end}" for end in ("", "/thumb", "/preview")]
     batches = api.lib.cat.conn.execute("SELECT id FROM batches")
     paths += [f"/api/batches/{r[0]}/photos" for r in batches]

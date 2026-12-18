@@ -47,6 +47,8 @@ PhotoLimit = Annotated[int, Query(ge=1, le=500)]
 Month = Annotated[str | None, Query(pattern=r"^(\d{4}-(0[1-9]|1[0-2]))?$")]
 PileLimit = Annotated[int, Query(ge=1, le=100)]
 
+Show = Literal["all", "keep", "set_aside", "none"]
+
 Json = dict[str, object]
 
 
@@ -137,7 +139,7 @@ def router(ctx: ServerContext) -> APIRouter:
     @api.get("/libraries/{library_id}/photos")
     def photos(
         library_id: Id,
-        show: Literal["all", "keep", "set_aside", "none"] = "all",
+        show: Show = "all",
         month: Month = None,
         camera: Annotated[str | None, Query()] = None,
         after: After = None,
@@ -158,10 +160,10 @@ def router(ctx: ServerContext) -> APIRouter:
             )
 
     @api.get("/libraries/{library_id}/photo-filters")
-    def photo_filters(library_id: Id) -> Json:
+    def photo_filters(library_id: Id, show: Show = "all") -> Json:
         with _found():
             browse.check_library(catalog.conn, library_id)
-            found = browse.photo_filters(catalog.conn, library_id)
+            found = browse.photo_filters(catalog.conn, library_id, flag=FLAGS.get(show))
         return {
             "months": [{"month": m, "count": n} for m, n in found.months],
             "no_time": found.no_time,
@@ -279,6 +281,33 @@ def router(ctx: ServerContext) -> APIRouter:
             "total": page.total,
             "left": page.left,
             "bytes_back": page.bytes_back,
+        }
+
+    @api.get("/libraries/{library_id}/soft")
+    def soft(
+        library_id: Id, after: After = None, limit: PileLimit = 20, left_only: bool = False
+    ) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+        page = browse.soft_page(
+            catalog.conn, library_id, after=after, limit=limit, left_only=left_only
+        )
+        return {
+            "soft": [
+                {
+                    **photo_json(s.photo),
+                    "place": s.place,
+                    "left": s.left,
+                    "why": s.why,
+                    "line": s.line,
+                    "pile_kind": s.pile_kind,
+                    "sharpest": None if s.sharpest is None else photo_json(s.sharpest),
+                }
+                for s in page.photos
+            ],
+            "next": page.next,
+            "total": page.total,
+            "left": page.left,
         }
 
     @api.get("/libraries/{library_id}/holding")

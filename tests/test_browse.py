@@ -1400,6 +1400,10 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
     middle = browse.photos_page(conn, library, limit=500).next
     mid_pile = int(conn.execute("SELECT max(id) / 2 FROM stacks").fetchone()[0])
     mid_set = int(conn.execute("SELECT max(id) / 2 FROM copy_sets").fetchone()[0])
+    every = browse.soft_page(conn, library, limit=10**9)
+    assert every.total > 1_000
+    assert {s.pile_kind is None for s in every.photos} == {True, False}  # in piles, and alone
+    mid_soft = every.photos[every.total // 2].photo.id
     times = {
         "GET photos": _seconds(lambda: _get(http, f"{here}/photos")),
         "GET piles": _seconds(lambda: _get(http, f"{here}/piles")),
@@ -1417,6 +1421,12 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
             lambda: _get(http, f"{here}/photos?camera=Canon EOS R5&limit=120&after={middle}")
         ),
         "GET photo-filters": _seconds(lambda: _get(http, f"{here}/photo-filters")),
+        "GET photo-filters, kept": _seconds(lambda: _get(http, f"{here}/photo-filters?show=keep")),
+        "GET soft": _seconds(lambda: _get(http, f"{here}/soft")),
+        "GET soft left_only, from the middle": _seconds(
+            lambda: _get(http, f"{here}/soft?left_only=true&after={mid_soft}&limit=100")
+        ),
+        "GET soft, limit 1": _seconds(lambda: _get(http, f"{here}/soft?limit=1")),
         "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
         "photos": _seconds(lambda: browse.photos_page(conn, library, limit=200)),
         "photos, 500 from the middle": _seconds(
@@ -1442,9 +1452,6 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "photo_filters, kept": _seconds(lambda: browse.photo_filters(conn, library, flag=KEEP)),
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
-    every = browse.soft_page(conn, library, limit=10**9)
-    assert every.total > 1_000
-    assert {s.pile_kind is None for s in every.photos} == {True, False}  # in piles, and alone
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
     assert max(times.values()) < 0.5
 
