@@ -32,7 +32,7 @@ POST: Final = """async ([path, body]) => {
   try {
     return await api.post(path, body);
   } catch (error) {
-    return { status: error.status, code: error.code };
+    return { status: error.status, code: error.code, message: error.message };
   }
 }"""
 
@@ -99,8 +99,10 @@ def test_the_fake_answers_like_the_server(
     real_changed = app.page.evaluate(POST, [keep, changed])
     real = app.page.evaluate(POST, [keep, {"photo_id": ids[1], "photo_ids": ids}])
     real_mark = app.page.evaluate(POST, ["/api/photos/mark", {"photo_ids": ids, "mark": "none"}])
+    missing = {"photo_ids": [ids[0], 999_999], "mark": "keep"}
+    real_missing = app.page.evaluate(POST, ["/api/photos/mark", missing])
     assert real["kept"] and real["set_aside"]
-    only_failed_requests(problems)  # the 409
+    only_failed_requests(problems)  # the 409 and the 404
     with new_tab(chromium, address, problems) as page:
         world = CopyWorld(page, (_library(library["id"], NAME, copy_sets=1), [_reference(1)]))
         page.goto("/#/home")
@@ -111,9 +113,15 @@ def test_the_fake_answers_like_the_server(
         fake = page.evaluate(POST, ["/api/copy-sets/1/keep", body])
         mark = {"photo_ids": [2042], "mark": "none"}
         fake_mark = page.evaluate(POST, ["/api/photos/mark", mark])
+        fake_missing = page.evaluate(
+            POST, ["/api/photos/mark", {**missing, "photo_ids": [2042, 99]}]
+        )
         assert world.sent[1] == ("keep 1", body)
-        only_failed_requests(problems)  # the 409
-    assert fake_changed == real_changed == {"status": 409, "code": "copies_changed"}
+        only_failed_requests(problems)  # the 409 and the 404
+    assert fake_changed == real_changed
+    assert real_changed["status"] == 409 and real_changed["code"] == "copies_changed"
+    assert fake_missing == real_missing
+    assert real_missing["status"] == 404 and real_missing["code"] == "not_found"
     assert _shape(fake) == _shape(real)
     assert _shape(fake_mark) == _shape(real_mark)
 

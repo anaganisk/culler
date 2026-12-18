@@ -3,21 +3,20 @@
 // for the set on screen and the one after it, no more. Deciding makes marks only: nothing moves
 // on disk.
 
-import { ApiError, post } from "../api.js";
+import { ApiError } from "../api.js";
+import { openDeciding } from "../deciding.js";
 import { el } from "../dom.js";
 import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
 import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { count, number } from "../text.js";
-import { toast } from "../ui.js";
 import { openWalk } from "../walk.js";
 import * as copyCards from "./copy_cards.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
 const LABELS = { primary: "Keep this copy, set the others aside" };
-const PHOTO_GONE = "This photo isn't here any more.";
 
 /**
  * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
@@ -41,7 +40,6 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   let turn = 0; // counts loads: only the last one counts
   let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
   let moving = false; // Back or Next set is under way
-  let deciding = null; // the id of the decide button whose action runs, by button or by key
   let slid = null; // performance.now() when the set on screen began to slide in
   let marked = null; // {id, at}: the copy marked last, and when (performance.now())
   let closed = false;
@@ -49,6 +47,30 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   // The big picture (B6). A file that can't be read says why, if it is on show.
   const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
   const walk = openWalk({ list: "sets", libraries: () => libs });
+  // One decision at a time, for the set on screen (C7).
+  const decisions = openDeciding({
+    closed: () => closed,
+    moving: () => moving,
+    showing: () => state === "set",
+    item: () => current,
+    photos: (item) => item.set.photos,
+    setPhotos: (item, photos) => (current = { ...item, set: { ...item.set, photos } }),
+    shown: () => shown,
+    show: (id) => (shown = id),
+    marked: (id) => (marked = { id, at: performance.now() }),
+    settled: () => loaded === turn,
+    reload: () => load(place, { again: true }),
+    leaving: () => {
+      const { from, to } = walk.next();
+      return { from, target: to ?? place };
+    },
+    moveOn: (target, from) => move(target, { from, slide: true }),
+    redraw: () => {
+      draw();
+      loadPreview(shown);
+    },
+    changed,
+  });
   const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepThisCopy });
   const thisYear = new Date().getFullYear();
 
@@ -156,13 +178,13 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   }
 
   function nextSet() {
-    if (moving || deciding || !next) return;
+    if (moving || decisions.busy() || !next) return;
     const { from, to } = walk.next();
     move(to, { from });
   }
 
   function back() {
-    if (moving || deciding || !walk.history.length) return;
+    if (moving || decisions.busy() || !walk.history.length) return;
     move(walk.back(), { exact: true });
   }
 
@@ -181,126 +203,41 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
 
   /** C7: the copy on show is kept, and the next one without a mark is shown. P does this. */
   function keepShown() {
-    return decide("keep-one", () => markShown("keep"));
+    return decisions.decide("keep-one", () => markShown("keep"));
   }
 
   /** The copy on show is set aside, and the next one without a mark is shown. X does this. */
   function setShownAside() {
-    return decide("set-aside-one", () => markShown("set_aside"));
+    return decisions.decide("set-aside-one", () => markShown("set_aside"));
   }
 
   /** The copy on show is kept and the others set aside, then the next set slides in. A does
    * this. */
   function keepThisCopy() {
-    return decide("keep-pick", keepCopy);
+    return decisions.decide("keep-pick", keepCopy);
   }
-
-  /**
-   * One decision at a time, whether by button or by key (U10), and only for the set on screen:
-   * not while another set is on its way. What is refused shows as a toast.
-   */
-  async function decide(id, action) {
-    if (deciding || moving || closed || state !== "set") return;
-    deciding = id;
-    setBusy(id, "true");
-    try {
-      await action();
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error; // a mistake in Culler: to the console
-      if (!closed) toast(error.message);
-    } finally {
-      deciding = null;
-      setBusy(id, null);
-    }
-  }
-
-  function setBusy(id, value) {
-    const button = document.getElementById(id);
-    if (button) button.ariaDisabled = value;
-  }
-
-  /**
-   * True if the set on screen may be older than the mark just made: another one came while it
-   * was made, or one is still on its way, asked for before. A new scan does that (update()).
-   */
-  const overtaken = (at) => current !== at || loaded !== turn;
 
   /** "the copy in 2024/Wedding": copies are told apart by their folder (Review Focus 1). */
   const theCopy = (photo, library) => `the copy in ${copyCards.folderOf(photo, nameOf(library))}`;
 
-  async function markShown(mark) {
-    const at = current;
-    const id = shown;
-    const photo = at.set.photos.find((one) => one.id === id);
-    try {
-      await post("/api/photos/mark", { photo_ids: [id], mark });
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404) || closed) throw error;
-      toast(PHOTO_GONE);
-      changed();
-      await load(place, { again: true });
-      return;
-    }
-    if (closed) return;
-    changed();
-    toast(`${mark === "keep" ? "Kept" : "Set aside"} ${theCopy(photo, at.library)}`);
-    if (overtaken(at)) {
-      // Asked for again now, it has the mark: whatever was asked for before is left behind.
-      await load(place, { again: true });
-      if (closed || state !== "set") return;
-      marked = { id, at: performance.now() };
-      if (shown === id) shown = nextWithoutMark(current.set.photos, id);
-      draw();
-      loadPreview(shown);
-      return;
-    }
-    const photos = at.set.photos.map((one) => (one.id === id ? { ...one, mark } : one));
-    current = { ...at, set: { ...at.set, photos } };
-    marked = { id, at: performance.now() };
-    if (shown === id) shown = nextWithoutMark(photos, id);
-    draw();
-    loadPreview(shown);
+  /** P and X: "Kept the copy in 2024/Wedding", "Set aside the copy in 2024/Wedding". */
+  function markShown(mark) {
+    const { library } = current;
+    return decisions.markShown(
+      mark,
+      (photo) => `${mark === "keep" ? "Kept" : "Set aside"} ${theCopy(photo, library)}`,
+    );
   }
 
-  /** The first copy after `id` without a mark, round again from the first; else `id`. */
-  function nextWithoutMark(photos, id) {
-    const from = photos.findIndex((one) => one.id === id);
-    const order = [...photos.slice(from + 1), ...photos.slice(0, from)];
-    return order.find((one) => one.mark === "none")?.id ?? id;
-  }
-
-  async function keepCopy() {
-    const at = current;
-    const { set } = at;
+  function keepCopy() {
+    const { set, library } = current;
     const photo = set.photos.find((one) => one.id === shown);
-    const { from, to } = walk.next();
-    const target = to ?? place;
-    let result;
-    try {
-      result = await post(`/api/copy-sets/${set.id}/keep`, {
-        photo_id: photo.id,
-        photo_ids: set.photos.map((one) => one.id),
-      });
-    } catch (error) {
-      // Changed since it was loaded (Review Focus 2): nothing was marked. Look again.
-      if (!(error instanceof ApiError && error.code === "copies_changed") || closed) throw error;
-      toast(error.message);
-      changed();
-      await load(place, { again: true });
-      return;
-    }
-    if (closed) return;
-    changed();
-    const words = keptWords(photo, at.library, result);
-    if (words) toast(words);
-    // On to the set that was next when the user decided, even if this one was loaded again
-    // meanwhile: this load comes last, so it is the one shown.
-    moving = true;
-    try {
-      await load(target, { from, slide: true });
-    } finally {
-      moving = false;
-    }
+    return decisions.keepAll({
+      path: `/api/copy-sets/${set.id}/keep`,
+      body: { photo_id: photo.id, photo_ids: set.photos.map((one) => one.id) },
+      changed: "copies_changed", // changed since it was loaded (Review Focus 2)
+      words: (result) => keptWords(photo, library, result),
+    });
   }
 
   /** C7: "Kept the copy in 2024/Wedding, set aside 2 copies", "Set aside 2 copies", or
@@ -388,7 +325,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
         keepPick: keepThisCopy,
         keep: keepShown,
         setAside: setShownAside,
-        busy: deciding,
+        busy: decisions.busy(),
       }),
       copyCards.spaceCard({
         these,

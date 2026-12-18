@@ -121,6 +121,11 @@ def _reference_world() -> list[tuple[Json, list[Json]]]:
     return [(first, [_plain(n, decided=True) for n in range(1, 11)]), (second, wedding)]
 
 
+def _photo_id(value: object) -> bool:
+    """As routes_decide.PhotoId: a strict int (not True or False), from 1 to what SQLite holds."""
+    return type(value) is int and 1 <= value <= 2**63 - 1
+
+
 class CopyWorld:
     """What the server says about libraries, copies and pictures, until the test changes it.
     Its answers are the server's own (see test_copies_screen_real.py), refusals too. A library's
@@ -273,8 +278,20 @@ class CopyWorld:
             self._make_mark(route, body)
 
     def _make_mark(self, route: Route, body: Json) -> None:
-        """All of them or, if one isn't there, none (catalog/marks.py)."""
+        """A body as NewMark has it; then all of them or, if one isn't there, none
+        (catalog/marks.py)."""
         if self._refused(route):
+            return
+        ids = body.get("photo_ids")
+        good = (
+            set(body) == {"photo_ids", "mark"}
+            and body["mark"] in {"keep", "none", "set_aside"}
+            and isinstance(ids, list)
+            and 1 <= len(ids) <= 10_000
+            and all(_photo_id(one) for one in ids)
+        )
+        if not good:
+            route.fulfill(status=422, json=INVALID)
             return
         if any(self._find(photo_id) is None for photo_id in body["photo_ids"]):
             route.fulfill(status=404, json=NOT_FOUND)
@@ -302,10 +319,10 @@ class CopyWorld:
         ids = body.get("photo_ids")
         good = (
             set(body) == {"photo_id", "photo_ids"}
-            and isinstance(body["photo_id"], int)
+            and _photo_id(body["photo_id"])
             and isinstance(ids, list)
             and len(ids) >= 1
-            and all(isinstance(one, int) and one >= 1 for one in ids)
+            and all(_photo_id(one) for one in ids)
         )
         if not good:
             route.fulfill(status=422, json=INVALID)
@@ -1271,6 +1288,23 @@ def test_the_made_up_server_refuses_marks_as_the_real_one_does(
     ]
     for body in bad:
         assert page.evaluate(send, ["/api/copy-sets/1002/keep", body]) == [422, INVALID]
+    for body in (
+        {"photo_id": True, "photo_ids": [2042, 2043, 2044]},  # strict, as PhotoId
+        {"photo_id": 0, "photo_ids": [2042, 2043, 2044]},
+        {"photo_id": 2042, "photo_ids": [2042, 2043, "2044"]},
+    ):
+        assert page.evaluate(send, ["/api/copy-sets/1002/keep", body]) == [422, INVALID]
+    bad_marks: list[Json] = [
+        {"photo_ids": [2042], "mark": "keep", "why": 1},  # as NewMark
+        {"photo_ids": [], "mark": "keep"},
+        {"photo_ids": list(range(1, 10_002)), "mark": "keep"},
+        {"photo_ids": [2042], "mark": "maybe"},
+        {"photo_ids": [True], "mark": "keep"},
+        {"photo_ids": [0], "mark": "keep"},
+        {"mark": "keep"},
+    ]
+    for body in bad_marks:
+        assert page.evaluate(send, ["/api/photos/mark", body]) == [422, INVALID]
     mark = {"photo_ids": [2042, 99], "mark": "keep"}
     assert page.evaluate(send, ["/api/photos/mark", mark]) == [404, NOT_FOUND]
     assert all(photo["mark"] == "none" for photo in world.photos_of(1002))
@@ -1278,3 +1312,30 @@ def test_the_made_up_server_refuses_marks_as_the_real_one_does(
     answer = page.evaluate(send, ["/api/copy-sets/1002/keep", keep])
     assert answer == [200, {"kept": [2043], "set_aside": [2042, 2044]}]
     only_failed_requests(problems)
+
+
+def test_a_new_scan_while_a_copy_is_kept(page: Page) -> None:
+    """A is on its way when another tab's Look again loads the set again: the next set still
+    slides in, Back leads to this one, and no second keep is sent."""
+    world = _world(page)
+    world.open()
+    world.holding_marks = True
+    page.keyboard.press("a")
+    until(page, _sent(world, 1))
+    before = len(_mine(world))
+    world.libraries[1] = {**world.libraries[1], "last_scan": world.libraries[1]["last_scan"] + 1}
+    world.job = _job("done", library_id=2, step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    until(page, lambda: len(_mine(world)) > before)  # the set, asked for again meanwhile
+    page.wait_for_timeout(300)
+    _watch_motion(page)
+    world.release_marks()
+    expect(_toast(page)).to_have_text("Kept the copy in 2024/Wedding/Edited, set aside 2 copies")
+    expect(_meta(page).first).to_have_text("13 of 1,240")
+    until(page, lambda: "up-next" in _slid(page))
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert [what for what, _ in world.sent] == ["keep 1002"]
+    _press(page, "Back")
+    expect(_meta(page).first).to_have_text("12 of 1,240")
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Kept")

@@ -2,7 +2,8 @@
 // one list, the libraries in the order they were added, their piles in id order (B3). Each
 // request asks for the pile on screen and the one after it, no more.
 
-import { ApiError, get, LIMIT, post } from "../api.js";
+import { ApiError, get, LIMIT } from "../api.js";
+import { openDeciding } from "../deciding.js";
 import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
 import { onKeys } from "../keys.js";
@@ -11,12 +12,10 @@ import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { fitFrame, hasSharpAreas, sharpAreas } from "../sharp.js";
 import { count, number } from "../text.js";
-import { toast } from "../ui.js";
 import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
-const PHOTO_GONE = "This photo isn't here any more.";
 const NO_SHARP_AREAS = "Culler has no sharp areas for this photo.";
 
 /**
@@ -42,7 +41,6 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let turn = 0; // counts loads: only the last one counts
   let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
   let moving = false; // Back or Next pile is under way
-  let deciding = null; // the id of the decide button whose action runs, by button or by key
   let slid = null; // performance.now() when the pile on screen began to slide in
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
@@ -58,6 +56,30 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
   // Back goes to the piles shown before, in this visit.
   const walk = openWalk({ list: "piles", libraries: () => libs });
+  // One decision at a time, for the pile on screen (B5, B11).
+  const decisions = openDeciding({
+    closed: () => closed,
+    moving: () => moving,
+    showing: () => state === "pile",
+    item: () => pile,
+    photos: (item) => item.pile.photos,
+    setPhotos: (item, photos) => (pile = { ...item, pile: { ...item.pile, photos } }),
+    shown: () => shown,
+    show: (id) => (shown = id),
+    marked: (id) => (marked = { id, at: performance.now() }),
+    settled: () => loaded === turn,
+    reload: () => load(place, { again: true }),
+    leaving: () => {
+      const { from, to } = walk.next();
+      return { from, target: to ?? place };
+    },
+    moveOn: (target, from) => move(target, { from, slide: true }),
+    redraw: () => {
+      draw();
+      lookCloser(shown);
+    },
+    changed,
+  });
   const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick, s: toggleSharp });
   const thisYear = new Date().getFullYear();
 
@@ -164,13 +186,13 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   }
 
   function nextPile() {
-    if (moving || deciding || !next) return;
+    if (moving || decisions.busy() || !next) return;
     const { from, to } = walk.next();
     move(to, { from });
   }
 
   function back() {
-    if (moving || deciding || !walk.history.length) return;
+    if (moving || decisions.busy() || !walk.history.length) return;
     move(walk.back(), { exact: true });
   }
 
@@ -220,121 +242,38 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   /** B5: the shot on show is kept, and the next one without a mark is shown. P does this. */
   function keepShown() {
-    return decide("keep-one", () => markShown("keep"));
+    return decisions.decide("keep-one", () => markShown("keep"));
   }
 
   /** The shot on show is set aside, and the next one without a mark is shown. X does this. */
   function setShownAside() {
-    return decide("set-aside-one", () => markShown("set_aside"));
+    return decisions.decide("set-aside-one", () => markShown("set_aside"));
   }
 
   /** Our pick is kept and the rest set aside, then the next pile slides in. A does this. */
   function keepOurPick() {
-    return decide("keep-pick", keepPick);
+    return decisions.decide("keep-pick", keepPick);
   }
 
-  /**
-   * One decision at a time, whether by button or by key (U10), and only for the pile on screen:
-   * not while another pile is on its way (B11). What is refused shows as a toast.
-   */
-  async function decide(id, action) {
-    if (deciding || moving || closed || state !== "pile") return;
-    deciding = id;
-    setBusy(id, "true");
-    try {
-      await action();
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error; // a mistake in Culler: to the console
-      if (!closed) toast(error.message);
-    } finally {
-      deciding = null;
-      setBusy(id, null);
-    }
+  /** P and X: "Kept DSCF2042", "Set aside DSCF2042". */
+  function markShown(mark) {
+    return decisions.markShown(
+      mark,
+      (photo) => `${mark === "keep" ? "Kept" : "Set aside"} ${cards.stem(photo.name)}`,
+    );
   }
 
-  function setBusy(id, value) {
-    const button = document.getElementById(id);
-    if (button) button.ariaDisabled = value;
-  }
-
-  /**
-   * True if the pile on screen may be older than the mark just made: another one came while it
-   * was made, or one is still on its way, asked for before. A new scan does that (update()).
-   */
-  const overtaken = (at) => pile !== at || loaded !== turn;
-
-  async function markShown(mark) {
-    const at = pile;
-    const id = shown;
-    const photo = at.pile.photos.find((one) => one.id === id);
-    try {
-      await post("/api/photos/mark", { photo_ids: [id], mark });
-    } catch (error) {
-      if (!(error instanceof ApiError && error.status === 404) || closed) throw error;
-      toast(PHOTO_GONE);
-      changed();
-      await load(place, { again: true });
-      return;
-    }
-    if (closed) return;
-    changed();
-    toast(`${mark === "keep" ? "Kept" : "Set aside"} ${cards.stem(photo.name)}`);
-    if (overtaken(at)) {
-      // Asked for again now, it has the mark: whatever was asked for before is left behind.
-      await load(place, { again: true });
-      if (closed || state !== "pile") return;
-      marked = { id, at: performance.now() };
-      if (shown === id) shown = nextWithoutMark(pile.pile.photos, id);
-      draw();
-      lookCloser(shown);
-      return;
-    }
-    const photos = at.pile.photos.map((one) => (one.id === id ? { ...one, mark } : one));
-    pile = { ...at, pile: { ...at.pile, photos } };
-    marked = { id, at: performance.now() };
-    if (shown === id) shown = nextWithoutMark(photos, id);
-    draw();
-    lookCloser(shown);
-  }
-
-  /** The first shot after `id` without a mark, round again from the first; else `id`. */
-  function nextWithoutMark(photos, id) {
-    const from = photos.findIndex((one) => one.id === id);
-    const order = [...photos.slice(from + 1), ...photos.slice(0, from)];
-    return order.find((one) => one.mark === "none")?.id ?? id;
-  }
-
-  async function keepPick() {
-    const at = pile;
-    const current = at.pile;
-    const { from, to } = walk.next();
-    const target = to ?? place;
-    let result;
-    try {
-      result = await post(`/api/piles/${current.id}/keep-pick`, {
+  function keepPick() {
+    const current = pile.pile;
+    return decisions.keepAll({
+      path: `/api/piles/${current.id}/keep-pick`,
+      body: {
         pick_photo_id: current.pick_photo_id,
         photo_ids: current.photos.map((one) => one.id),
-      });
-    } catch (error) {
-      // Regrouped since it was loaded (Review Focus 1): nothing was marked. Look again.
-      if (!(error instanceof ApiError && error.code === "pile_changed") || closed) throw error;
-      toast(error.message);
-      changed();
-      await load(place, { again: true });
-      return;
-    }
-    if (closed) return;
-    changed();
-    const words = keptWords(current, result);
-    if (words) toast(words);
-    // On to the pile that was next when the user decided, even if this one was loaded again
-    // meanwhile: this load comes last, so it is the one shown.
-    moving = true;
-    try {
-      await load(target, { from, slide: true });
-    } finally {
-      moving = false;
-    }
+      },
+      changed: "pile_changed", // regrouped since it was loaded (Review Focus 1)
+      words: (result) => keptWords(current, result),
+    });
   }
 
   /** B10: "Kept DSCF2042, set aside 2 photos", "Set aside 2 photos", or nothing. */
@@ -451,7 +390,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
         keepPick: keepOurPick,
         keep: keepShown,
         setAside: setShownAside,
-        busy: deciding,
+        busy: decisions.busy(),
       }),
       progressCard({
         piles: sum("piles"),
