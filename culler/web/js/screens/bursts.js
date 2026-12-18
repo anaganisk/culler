@@ -23,7 +23,7 @@ const previewUrl = (id) => `/api/photos/${id}/preview`;
  * again only when a library was added, sorted or looked through since. `close()` stops its keys
  * and timers; nothing is drawn after it.
  */
-export function openBursts({ render }) {
+export function openBursts({ render, showKeys = () => {} }) {
   let all = []; // every library
   let libs = []; // the sorted ones: only their piles are final (U12)
   let seen = null; // what of the libraries decides which piles there are
@@ -43,7 +43,8 @@ export function openBursts({ render }) {
   let big = null; // {id, img}: the big picture, kept while the same photo is on show
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
   const details = new Map(); // photo id -> GET /api/photos/{id}
-  const previews = new Map(); // photo id -> {state: "loading" | "shown" | "failed", tries, message}
+  // photo id -> {state: "loading" | "shown" | "failed", tries, message, there}
+  const previews = new Map();
   const timers = new Set();
   const stopKeys = onKeys({});
   const thisYear = new Date().getFullYear();
@@ -66,6 +67,7 @@ export function openBursts({ render }) {
     const before = seen;
     seen = now;
     details.clear();
+    previews.clear(); // a file that couldn't be read may have been put right
     if (before === null) load(null);
     else load(place, { again: true });
   }
@@ -140,7 +142,7 @@ export function openBursts({ render }) {
   }
 
   /** Shows the pile at `target`. `again`: the same place, after the libraries changed. */
-  async function load(target, { exact = false, again = false } = {}) {
+  async function load(target, { exact = false, again = false, from = null } = {}) {
     turn += 1;
     const mine = turn;
     let found;
@@ -164,6 +166,7 @@ export function openBursts({ render }) {
       return;
     }
     ({ place, pile, next } = found);
+    if (from) history.push(from); // only once the pile it leads from is really left
     state = "pile";
     const same = before?.pile.id === pile.pile.id;
     const ids = pile.pile.photos.map((photo) => photo.id);
@@ -197,8 +200,8 @@ export function openBursts({ render }) {
 
   function nextPile() {
     if (moving || !next) return;
-    history.push({ library: place.library, after: pile.pile.id - 1, id: pile.pile.id });
-    move({ library: next.library, after: next.after });
+    const from = { library: place.library, after: pile.pile.id - 1, id: pile.pile.id };
+    move({ library: next.library, after: next.after }, { from });
   }
 
   function back() {
@@ -253,13 +256,13 @@ export function openBursts({ render }) {
 
   function loadPreview(id) {
     if (previews.has(id)) return;
-    const entry = { state: "loading", tries: 0, message: null };
+    const entry = { state: "loading", tries: 0, message: null, there: false };
     previews.set(id, entry);
     attempt(id, entry);
   }
 
   function attempt(id, entry) {
-    if (closed) return;
+    if (closed || previews.get(id) !== entry) return; // left behind by a new scan
     entry.tries += 1;
     const probe = new Image();
     probe.onload = () => {
@@ -281,9 +284,13 @@ export function openBursts({ render }) {
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (closed) return;
+      // A picture now (status 200): it may have come between the two requests, so it is asked
+      // for once more. Twice is a picture the browser can't show; asking again won't help.
       const busy = error.status === 503 && error.code === "busy_pictures";
-      if (error.status === 200 && entry.tries < TRIES) {
-        attempt(id, entry); // there now
+      const there = error.status === 200 && !entry.there;
+      if (error.status === 200) entry.there = true;
+      if (there) {
+        attempt(id, entry);
       } else if (busy && entry.tries < TRIES) {
         const timer = setTimeout(() => {
           timers.delete(timer);
@@ -304,6 +311,7 @@ export function openBursts({ render }) {
 
   function draw() {
     if (closed) return;
+    showKeys(state === "pile"); // with no pile on screen the keys have nothing to do
     if (state === "problem") {
       render(problem({ message: failure.message, onRetry: () => load(place) }));
     } else if (state === "pile") {

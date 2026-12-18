@@ -140,8 +140,11 @@ function showBursts() {
   setActive("bursts", sorted.length > 0 ? `${number(left)} left` : null);
   if (shown !== BURSTS) {
     shown = BURSTS;
-    setHints(...KEYS);
-    bursts = openBursts({ render: (cards) => setScreen(...cards) });
+    setHints();
+    bursts = openBursts({
+      render: (cards) => setScreen(...cards),
+      showKeys: (on) => (on ? setHints(...KEYS) : setHints()),
+    });
   }
   bursts.update({ libraries: libraries ?? [], job });
 }

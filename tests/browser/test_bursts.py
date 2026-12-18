@@ -177,7 +177,8 @@ class PileWorld:
         self.piles = {row["id"]: piles for row, piles in libraries}
         self.asked: list[str] = []  # the piles asked for, as "{library}?{query}"
         self.previews: list[int] = []  # the photos whose preview was asked for, in turn
-        self.preview_plan: dict[int, list[tuple[int, Json]]] = {}  # answers before the picture
+        # Answers before the picture: JSON, or bytes as a JPEG
+        self.preview_plan: dict[int, list[tuple[int, Json | bytes]]] = {}
         self.holding = False  # previews wait until `release`
         self.held: list[Route] = []
         self.no_thumb: set[int] = set()
@@ -263,7 +264,10 @@ class PileWorld:
         plan = self.preview_plan.get(photo)
         if plan:
             status, answer = plan.pop(0)
-            route.fulfill(status=status, json=answer)
+            if isinstance(answer, bytes):
+                route.fulfill(status=status, body=answer, content_type="image/jpeg")
+            else:
+                route.fulfill(status=status, json=answer)
         elif self.holding:
             self.held.append(route)
         else:
@@ -695,7 +699,7 @@ def test_the_states(page: Page) -> None:
     ]
     expect(page.get_by_role("link", name="Go to Home")).to_have_attribute("href", "#/home")
     expect(page.locator("main > section.card.span-12")).to_have_count(1)
-    expect(page.locator(".hints")).to_have_text(HINTS)
+    expect(page.locator(".hints")).to_be_hidden()  # no pile, nothing for the keys to do
     shoot(page, "bursts-not-known")
 
     world.libraries = [_library(1, "2023")]
@@ -707,6 +711,7 @@ def test_the_states(page: Page) -> None:
         "Culler found no bursts or lookalikes.",
         "Go to Home",
     ]
+    expect(page.locator(".hints")).to_be_hidden()
     shoot(page, "bursts-none")
 
     world.libraries = [_library(1, "2023", keep=1094, set_aside=603)]
@@ -719,9 +724,11 @@ def test_the_states(page: Page) -> None:
         "Kept 1,094, set aside 603. Nothing is deleted until you say so.",
         "Go through them again",
     ]
+    expect(page.locator(".hints")).to_be_hidden()
     shoot(page, "bursts-done")
     page.get_by_role("button", name="Go through them again").click()
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 1 of 2")
+    expect(page.locator(".hints")).to_have_text(HINTS)
     expect(_shots(page).locator("img").first).to_have_attribute("alt", "IMG_10010, our pick, kept")
     _press(page, "Next pile")
     expect(page.locator("main .pile-meta span").first).to_have_text("Pile 2 of 2")
@@ -794,6 +801,54 @@ def test_a_pile_without_any_pictures(page: Page, problems: list[str]) -> None:
     expect(page.locator("main .pile-photo .photo-frame")).to_be_visible()
     _round_trip(page)
     expect(_big(page)).to_be_hidden()
+    _only_failed_requests(problems)
+
+
+def test_a_preview_that_cant_be_decoded_isnt_asked_for_again(page: Page) -> None:
+    """It answered, but with no picture in it: asking again at once would get the same."""
+    world = _world(page)
+    world.preview_plan[PICK] = [(200, b"not a picture")] * 20
+    world.open()
+    _until(page, lambda: world.previews.count(PICK) >= 4)
+    page.wait_for_timeout(1500)
+    # The picture and the same request to learn why, twice: the second time is for a picture
+    # that came between the two.
+    assert world.previews.count(PICK) == 4
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/thumb")
+
+
+def test_pictures_are_asked_for_again_after_a_new_scan(page: Page, problems: list[str]) -> None:
+    """A file that couldn't be read may have been put right since."""
+    world = _world(page)
+    broken = {"error": {"code": "unreadable", "message": "Couldn't read the file: it is damaged."}}
+    world.preview_plan[PICK] = [(422, broken)] * 2
+    world.open()
+    expect(_reason(page)).to_have_text("DSCF2042 Couldn't read the file: it is damaged.")
+    world.libraries[1] = {**world.libraries[1], "last_scan": 2.5}
+    world.job = _job("done", library_id=2, step="group")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2042/preview")
+    expect(_reason(page)).to_have_text(
+        "DSCF2042 is the sharpest of the three, with no blown highlights."
+    )
+    _only_failed_requests(problems)
+
+
+def test_a_next_pile_that_cant_be_loaded_isnt_a_step_back(page: Page, problems: list[str]) -> None:
+    """Back goes only to piles that were shown."""
+    world = _world(page)
+    sorry = {
+        "error": {"code": "unexpected", "message": "Something went wrong in Culler. Try again."}
+    }
+    failing = re.compile(r"/api/libraries/2/piles\?left_only=true&after=155&")
+    world.open()
+    page.route(failing, lambda route: route.fulfill(status=500, json=sorry))
+    _press(page, "Next pile")
+    expect(page.locator("main")).to_contain_text("Something went wrong in Culler. Try again.")
+    page.unroute(failing)
+    page.get_by_role("button", name="Try again").click()
+    expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
+    expect(page.get_by_role("button", name="Back")).to_have_attribute("aria-disabled", "true")
     _only_failed_requests(problems)
 
 
