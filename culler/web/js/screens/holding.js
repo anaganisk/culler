@@ -333,7 +333,7 @@ export function openHolding({
    * and what is shown loads again. Marks don't change (DECISIONS).
    */
   async function putBack(batch, photoIds) {
-    if (closed || busy() || removing) return;
+    if (closed || busy() || checking || removing) return;
     const one = photoIds?.length === 1 ? page?.photos.find(({ id }) => id === photoIds[0]) : null;
     removing = true;
     draw();

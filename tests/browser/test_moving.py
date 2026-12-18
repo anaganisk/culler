@@ -15,12 +15,14 @@ from tests.browser.conftest import shell_only
 from tests.browser.helpers import (
     a_library,
     only_failed_requests,
-    reasons_in,
     round_trip,
     toast_of,
     until,
 )
 from tests.browser.hold_world import EXPIRED, HoldWorld, a_job, a_plan, blocked
+from tests.browser.holding_helpers import (
+    reasons_in,
+)
 from tests.browser.shots import shoot
 
 pytestmark = pytest.mark.browser

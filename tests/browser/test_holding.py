@@ -14,31 +14,37 @@ from playwright.sync_api import Locator, Page, Route, expect
 from culler.paths import LibraryUnreachable
 from culler.server import jobs
 from tests.browser.helpers import (
+    a_library,
+    card_titled,
+    css_of,
+    focus_by_keyboard,
+    listen,
+    only_failed_requests,
+    requests_from_now,
+    round_trip,
+    shell_live_region,
+    texts_of,
+    toast_of,
+    until,
+)
+from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan
+from tests.browser.holding_helpers import (
     NEWEST,
     OLDER,
     WEDDING,
-    a_library,
     batch_pages,
     batch_rows,
-    focus_by_keyboard,
     grid_title,
     held_photos,
     holding_drawn,
-    only_failed_requests,
     open_holding,
     put_back_button,
     reasons_in,
-    requests_from_now,
-    round_trip,
     set_aside_card,
     three_batches,
-    toast_of,
-    until,
     wedding_copy,
 )
-from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan
 from tests.browser.shots import SCHEMES, shoot
-from tests.browser.test_home import _card, _css_of, _listen, _texts
 from tests.browser.test_shell import STICKS_OUT
 
 pytestmark = pytest.mark.browser
@@ -135,7 +141,7 @@ def _scrolls_inside(locator: Locator) -> bool:
 
 
 def _overflow(locator: Locator) -> str:
-    return _css_of(locator, "overflowY")
+    return css_of(locator, "overflowY")
 
 
 def test_the_holding_layout(page: Page) -> None:
@@ -245,9 +251,9 @@ def test_a_batch_page(page: Page) -> None:
     tile = page.locator("#tile-1")
     expect(tile.locator(".pile-shot-name")).to_have_text("DSCF0001")
     expect(tile).to_have_attribute("aria-label", "DSCF0001, in the Holding area")
-    assert _css_of(tile.locator(".pile-shot-frame"), "opacity") == "0.55"
-    assert _css_of(tile.locator(".pile-shot-name"), "opacity") == "1"
-    assert "line-through" not in _css_of(tile.locator(".pile-shot-name"), "textDecorationLine")
+    assert css_of(tile.locator(".pile-shot-frame"), "opacity") == "0.55"
+    assert css_of(tile.locator(".pile-shot-name"), "opacity") == "1"
+    assert "line-through" not in css_of(tile.locator(".pile-shot-name"), "textDecorationLine")
     expect(tile.locator(".shot-badge")).to_have_count(0)
     img = tile.locator("img")
     expect(img).to_have_attribute("src", "/api/photos/1/thumb")
@@ -261,7 +267,7 @@ def test_a_batch_page(page: Page) -> None:
     expect(tile).to_have_attribute("aria-pressed", "true")
     expect(page.locator("main .photo-tile[aria-pressed=true]")).to_have_count(1)
 
-    said = _listen(page)
+    said = listen(page)
     next_page = page.get_by_role("button", name="Next page")
     previous = page.get_by_role("button", name="Previous page")
     expect(previous).to_have_attribute("aria-disabled", "true")
@@ -322,7 +328,7 @@ def test_the_set_aside_card(page: Page) -> None:
     """H5, H12 and sketch Q: what is set aside and not moved yet, and the Move button."""
     world = open_holding(page)
     card = set_aside_card(page)
-    assert _texts(card) == [
+    assert texts_of(card) == [
         "Set aside, not moved",
         "48 photos · 1.2 GB",
         MOVE,
@@ -339,7 +345,7 @@ def test_the_set_aside_card(page: Page) -> None:
     world.libraries[0].update(set_aside=0, set_aside_bytes=0)
     page.reload()
     holding_drawn(page)
-    assert _texts(set_aside_card(page)) == [
+    assert texts_of(set_aside_card(page)) == [
         "Set aside, not moved",
         "Nothing is set aside yet.",
         "Go through bursts",
@@ -556,6 +562,28 @@ def test_put_back_while_busy(page: Page, problems: list[str]) -> None:
     only_failed_requests(problems)  # the 409
 
 
+def test_put_back_while_a_plan_is_made(page: Page) -> None:
+    """U10: while Move's plan is being made, Put them back and Put this one back send
+    nothing; the Move dialog then opens alone."""
+    world = open_holding(page)
+    world.planned[WEDDING] = a_plan(48, first=2001)
+    page.locator("#tile-2").click()
+    held: list[Route] = []
+    page.route(re.compile(r"/api/libraries/\d+/plan$"), held.append)
+    _move(page).click()
+    until(page, lambda: len(held) == 1)
+    put_back_button(page).click(force=True)
+    _put_this_back(page).click(force=True)
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert world.posted("put-back") == []
+    held[0].fallback()
+    dialog = page.locator("dialog[open]")
+    expect(dialog.locator("h2")).to_have_text("Move 48 photos to the Holding area?")
+    round_trip(page)
+    assert world.posted("put-back") == []
+
+
 def test_a_put_back_that_failed(page: Page) -> None:
     """H7 without a dialog: a job that failed is a toast with its words, and the screen loads
     again what it shows."""
@@ -671,12 +699,12 @@ def test_the_holding_states(page: Page) -> None:
     """Sketch Q: no batch, and nothing set aside."""
     open_holding(page, wedding_copy([], set_aside=0, set_aside_bytes=0))
     grid = page.locator("main .holding-grid")
-    assert _texts(grid) == [EMPTY_TITLE, EMPTY_TEXT]
+    assert texts_of(grid) == [EMPTY_TITLE, EMPTY_TEXT]
     expect(page.locator("main .batch-list")).to_have_count(0)
     expect(set_aside_card(page)).to_contain_text("Nothing is set aside yet.")
     expect(_pill(page)).to_have_text("Holding area 0 photos")
     _boxes(page, [EMPTY_TITLE, "Set aside, not moved", "How the Holding area works"])
-    assert _texts(_card(page, "How the Holding area works")) == [
+    assert texts_of(card_titled(page, "How the Holding area works")) == [
         "How the Holding area works",
         EXPLAINER,
     ]
@@ -729,12 +757,12 @@ def test_notices(page: Page) -> None:
     page.route(NOTICES, waiting.append)
     page.goto("/#/holding")
     holding_drawn(page)
-    said = _listen(page)
+    said = listen(page)
     until(page, lambda: len(waiting) >= 1)
     page.unroute(NOTICES, waiting.append)
     for route in waiting:
         route.fallback()
-    card = _card(page, "Needs a look")
+    card = card_titled(page, "Needs a look")
     expect(card.locator("p")).to_have_text([HTML, "DSCF0004 is gone from the Holding area."])
     assert card.locator("img, b").count() == 0
     until(page, lambda: any(HTML in line for line in said()))
@@ -780,13 +808,20 @@ def test_notices(page: Page) -> None:
 
 def test_no_notices_no_card(page: Page) -> None:
     open_holding(page)
-    expect(_card(page, "Needs a look")).to_have_count(0)
+    expect(card_titled(page, "Needs a look")).to_have_count(0)
     _boxes(page)
 
 
 # --- By keyboard (Task 7) -----------------------------------------------------------------
 
-RINGS: Final = {"light": "rgb(45, 105, 255)", "dark": "rgb(143, 176, 255)"}  # --focus
+FOCUS_COLOUR: Final = """() => {
+  const probe = document.createElement("span");
+  probe.style.setProperty("color", "var(--focus)");
+  document.body.append(probe);
+  const colour = getComputedStyle(probe).color;
+  probe.remove();
+  return colour;
+}"""
 FOCUSED: Final = """() => {
   const el = document.activeElement;
   const css = getComputedStyle(el);
@@ -798,9 +833,16 @@ FOCUSED: Final = """() => {
 class Keyboard:
     """Tab and Enter, with the ring (2 px of --focus, 2 px away) checked at every stop."""
 
-    def __init__(self, page: Page, scheme: str) -> None:
+    def __init__(self, page: Page) -> None:
         self.page = page
-        self.ring = ["solid", "2px", "2px", RINGS[scheme]]
+        self._ring: list[str] | None = None
+
+    @property
+    def ring(self) -> list[str]:
+        """2 px of the page's own --focus, 2 px away (read once the page is drawn)."""
+        if self._ring is None:
+            self._ring = ["solid", "2px", "2px", str(self.page.evaluate(FOCUS_COLOUR))]
+        return self._ring
 
     def ring_on(self, target: Locator) -> None:
         """`target` has the focus, and the ring shows on it."""
@@ -823,7 +865,7 @@ class Keyboard:
 
 def _said(page: Page) -> Locator:
     """The shell's live region (a dialog has its own)."""
-    return page.locator(".live").first
+    return shell_live_region(page)
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
@@ -832,7 +874,7 @@ def test_the_whole_flow_by_keyboard(page: Page, scheme: Literal["light", "dark"]
     back; Send to Trash, type "empty", confirm. The ring shows at each step, the focus comes
     back to what opened each dialog, and each result is said in the live region."""
     page.emulate_media(color_scheme=scheme)
-    keys = Keyboard(page, scheme)
+    keys = Keyboard(page)
     world = open_holding(page)
     world.planned[WEDDING] = a_plan(48, first=2001)
 
@@ -911,7 +953,7 @@ def test_screenshots_of_the_holding_area(page: Page) -> None:
     world.job = a_job(5, "update", WEDDING)
     page.reload()
     holding_drawn(page)
-    expect(_card(page, "Needs a look")).to_be_visible()
+    expect(card_titled(page, "Needs a look")).to_be_visible()
     shoot(page, "holding-notices-busy")
     world.job = None
     world.notices[WEDDING] = []

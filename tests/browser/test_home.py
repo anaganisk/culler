@@ -6,7 +6,6 @@ from __future__ import annotations
 import functools
 import re
 import time
-from collections.abc import Callable
 from typing import Any, Final
 
 import pytest
@@ -14,7 +13,15 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from culler.paths import LibraryUnreachable
 from culler.server import errors, jobs
-from tests.browser.helpers import only_failed_requests, round_trip, until
+from tests.browser.helpers import (
+    card_titled,
+    css_of,
+    listen,
+    only_failed_requests,
+    round_trip,
+    texts_of,
+    until,
+)
 from tests.browser.shots import SCHEMES, shoot
 from tests.browser.test_shell import LONG_NAMES, PAIRS, STICKS_OUT, WIDTHS, _css, _luminance
 from tests.fixtures.images import encode_jpeg, scene
@@ -264,29 +271,10 @@ def _picture(seed: int) -> bytes:
     return encode_jpeg(scene(seed, 300, 200))
 
 
-def _card(page: Page, title: str) -> Locator:
-    heading = page.get_by_role("heading", name=title, exact=True)
-    return page.locator("main .card").filter(has=heading)
-
-
-def _texts(card: Locator) -> list[str]:
-    return [line for line in card.inner_text().split("\n") if line]
-
-
-SAID: Final = """() => {
-  window.said = [];
-  new MutationObserver((changes) => {
-    for (const { target, addedNodes } of changes) {
-      if (target.matches?.(".live")) window.said.push(...[...addedNodes].map((n) => n.textContent));
-    }
-  }).observe(document.body, { childList: true, subtree: true });
-}"""
-
-
-def _listen(page: Page) -> Callable[[], list[str]]:
-    """Everything that is announced from now on."""
-    page.evaluate(SAID)
-    return lambda: list(page.evaluate("window.said"))
+# The shared ones, by the names the other test files import from here.
+_card = card_titled
+_texts = texts_of
+_listen = listen
 
 
 # --- Home --------------------------------------------------------------------------------
@@ -762,8 +750,7 @@ def test_where_the_photos_go(page: Page, width: int) -> None:
     assert page.evaluate(STICKS_OUT) == []
 
 
-def _css_of(locator: Locator, name: str) -> str:
-    return str(locator.evaluate("(node, name) => getComputedStyle(node)[name]", name))
+_css_of = css_of
 
 
 def _rgb(hex_colour: str) -> str:

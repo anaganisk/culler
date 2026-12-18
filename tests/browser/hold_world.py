@@ -17,7 +17,7 @@ from playwright.sync_api import Page, Route
 from culler.catalog.browse import contents_of
 from culler.paths import LibraryUnreachable
 from culler.server import errors, jobs, routes_remove
-from tests.browser import helpers  # a module: helpers uses this one too
+from tests.browser.helpers import picture
 
 Json = dict[str, Any]
 
@@ -501,7 +501,7 @@ class HoldWorld:
 
     def _thumb(self, route: Route) -> None:
         photo = int(route.request.url.split("/")[-2])
-        route.fulfill(body=helpers.picture(photo), content_type="image/jpeg")
+        route.fulfill(body=picture(photo), content_type="image/jpeg")
 
 
 # The keys of a plan, in the server's order.
