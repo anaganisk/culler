@@ -77,7 +77,7 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 ### Phase 6: Interface (Friendly bento)
 Split into reviewable steps; each needs its own approval.
 - [x] 6a. Shell: `tokens.css` wired in, bundled Nunito Sans, light/dark (OS default + toggle), top bar, 12-column bento grid with the three breakpoints, toast, dialog. First run, the analysing screen and Home came with it. Screenshots approved by the user 2026-12-18; merged.
-- [ ] 6b. Bursts screen exactly as the reference layout in `docs/DESIGN.md` §6, including "Show sharp areas", progress hill and Up next
+- [x] 6b. Bursts screen exactly as the reference layout in `docs/DESIGN.md` §6, including "Show sharp areas", progress hill and Up next Screenshots approved by the user 2026-12-18; merged.
 - [ ] 6c. Copies, Soft, Keepers, Holding area, Every photo, per `docs/DESIGN.md` §8 (Home and First run are done in 6a)
 - [ ] 6d. Full screen and compare (1–4 photos, synced 100% zoom and pan)
 - [ ] 6e. Keyboard: P, X, U, 1–5, A, Space, C, S, arrows; live-region announcements
