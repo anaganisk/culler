@@ -89,9 +89,10 @@ export function openWalk({ list, ask, libraries, total = TOTALS[list] }) {
     if (from && from.id !== found.item.one.id) history.push(from);
   }
 
-  /** Leaving the one on show: `from` for show(), and `to`, the next one's place, or null. */
+  /** Leaving the one on show: `from` for show(), and `to`, the next one's place. Both are null
+   * with nothing shown yet, `to` alone without a next one. */
   function next() {
-    if (!at) return null;
+    if (!at) return { from: null, to: null };
     const { place, item, next: later } = at;
     return {
       from: { library: place.library, after: item.one.id - 1, id: item.one.id },

@@ -276,10 +276,10 @@ ONE_ROW: Final = """() => {
 }"""
 
 
-@pytest.mark.parametrize("width", [1440, 1279, 1024])
+@pytest.mark.parametrize("width", [1440, 1360, 1359, 1300, 1280, 1279, 1024])
 def test_the_top_bar_is_one_row_on_every_screen(page: Page, width: int) -> None:
     """User's choice (18 Dec): the top bar is one row, now with Every photo in it too. Below
-    1280 px the active pill shows no count, and pills are closer (ruling, 18 Dec)."""
+    1360 px the active pill shows no count, and pills are closer (ruling, 18 Dec)."""
     _open(page, width=width)
     for name in SCREENS:
         count = "52,310 photos" if name == "photos" else "52,310 left"
@@ -293,12 +293,14 @@ def test_the_top_bar_is_one_row_on_every_screen(page: Page, width: int) -> None:
 
 @pytest.mark.parametrize(("width", "seen", "padding"), [
     (1440, "Bursts 58 left", "6px 13px"),
-    (1280, "Bursts 58 left", "6px 13px"),
+    (1360, "Bursts 58 left", "6px 13px"),
+    (1359, "Bursts", "6px 8px"),
+    (1280, "Bursts", "6px 8px"),
     (1279, "Bursts", "6px 8px"),
     (1024, "Bursts", "6px 8px"),
 ])  # fmt: skip
-def test_the_count_on_the_pill_below_1280(page: Page, width: int, seen: str, padding: str) -> None:
-    """Below 1280 px the count is only hidden from sight: the pill's name stays the same."""
+def test_the_count_on_the_pill_below_1360(page: Page, width: int, seen: str, padding: str) -> None:
+    """Below 1360 px the count is only hidden from sight: the pill's name stays the same."""
     _open(page, width=width)
     page.evaluate(LONGEST_BAR, ["bursts", "58 left"])
     active = page.locator(".nav-pill[aria-current=page]")

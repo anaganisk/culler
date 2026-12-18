@@ -287,3 +287,13 @@ def test_walking_copy_sets(page: Page) -> None:
         "libraries/7/copies?left_only=true&limit=2",
         "libraries/8/copies?left_only=true&limit=2",
     ]
+
+
+def test_a_walk_with_nothing_shown_goes_nowhere(page: Page) -> None:
+    ready(page)
+    got = page.evaluate("""async () => {
+      const { openWalk } = await import("/app/js/walk.js");
+      const walk = openWalk({ list: "piles", libraries: () => [] });
+      return [walk.next(), walk.back()];
+    }""")
+    assert got == [{"from": None, "to": None}, None]

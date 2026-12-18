@@ -166,9 +166,10 @@ p {
   }
 }
 
-/* Below 1280 px, with Every photo in the nav, the pills are closer and the active one shows no
-   count; its name keeps the count (aria-label, shell.js) for screen readers (ruling, 18 Dec). */
-@media (max-width: 1279.98px) {
+/* Below 1360 px, with Every photo in the nav, the pills are closer and the active one shows no
+   count; its name keeps the count (aria-label, shell.js) for screen readers (ruling, 18 Dec).
+   The long shortcut line needs this room from 1280 px, where it comes back. */
+@media (max-width: 1359.98px) {
   .nav-pill {
     padding: var(--gap-6) var(--gap-8);
   }

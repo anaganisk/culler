@@ -63,7 +63,7 @@ export function setActive(name, countText) {
   active.setAttribute("aria-current", "page");
   if (countText) {
     active.append(" ", el("span", { class: "nav-count" }, countText));
-    // Below 1280 px the count isn't shown; the name says it all the same.
+    // Below 1360 px the count isn't shown; the name says it all the same.
     active.ariaLabel = `${SCREENS.get(name)} ${countText}`;
   }
   if (name === openScreen) return;
