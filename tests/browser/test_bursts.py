@@ -1027,6 +1027,10 @@ def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> No
     assert _css_of(frame, "background-color") == _token(page, "photo-mat")
     _shot(page, "2043").click()
     expect(_reason(page)).to_have_text("DSCF2043 is blurry, probably a miss.")
+    # The big photo asks for the missing thumbnail too: its 404 is in only once the preview is
+    # shown, and the browser tells of it after the test otherwise.
+    expect(_big(page)).to_have_attribute("src", "/api/photos/2043/preview")
+    expect(_big(page)).to_be_visible()
     _only_failed_requests(problems)
 
 

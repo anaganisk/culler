@@ -694,8 +694,14 @@ def test_drives_that_cant_be_listed(page: Page, problems: list[str]) -> None:
     shoot(page, "picker-no-drives")
     expect(dialog.locator(".picker-path")).to_have_text("/Users/ana")
     assert _rows(dialog) == ["Music", "Pictures"]
+    # Adding starts an update. The fake's library isn't in the real Culler, so that is answered
+    # here, and the test waits until it was: else the browser tells of it after the test.
+    busy = {"error": {"code": "busy", "message": jobs.BUSY}}
+    page.route("**/api/libraries/1/update", lambda route: route.fulfill(status=409, json=busy))
     dialog.get_by_role("button", name="Use this folder").press("Enter")
-    _until(page, lambda: disk.added == [{"path": "/Users/ana"}])
+    expect(page.locator(".toast")).to_have_text(f"Added ana. {jobs.BUSY}")
+    assert disk.added == [{"path": "/Users/ana"}]
+    _until(page, lambda: len(problems) == 2)  # the drives and the update
     _only_failed_requests(problems)
 
 

@@ -297,3 +297,150 @@ def test_a_walk_with_nothing_shown_goes_nowhere(page: Page) -> None:
       return [walk.next(), walk.back()];
     }""")
     assert got == [{"from": None, "to": None}, None]
+
+
+class SetsFake:
+    """GET /copies as the server answers it, for the walk only: sets in id order, `place` among
+    all of the library's, `left_only`, `after`, `limit`, and the whole library's `total`."""
+
+    def __init__(self, page: Page, sets: dict[int, list[int]]) -> None:
+        self.sets = sets  # library id -> its set ids
+        self.decided: set[int] = set()
+        self.asked: list[str] = []
+        page.route("**/api/libraries/*/copies?*", self._answer)
+
+    def _answer(self, route: Any) -> None:
+        url = route.request.url
+        self.asked.append(url.split("/api/libraries/")[1])
+        query = dict(part.split("=") for part in url.split("?")[1].split("&"))
+        mine = self.sets[int(url.split("/api/libraries/")[1].split("/")[0])]
+        after = int(query.get("after", 0))
+        assert query["limit"] == "2"
+        shown = [
+            {"id": one, "place": n, "left": one not in self.decided}
+            for n, one in enumerate(mine, 1)
+            if one > after and (query["left_only"] == "false" or one not in self.decided)
+        ]
+        route.fulfill(json={"sets": shown[:2], "total": len(mine)})
+
+
+WALK_STEPS: Final = """async (steps) => {
+  const { openWalk } = await import("/app/js/walk.js");
+  window.walk ??= openWalk({ list: "sets", libraries: () => window.libraries });
+  const out = [];
+  for (const [step, arg] of steps) {
+    if (step === "find") {
+      const found = await window.walk.find(arg, false);
+      window.found = found;
+      out.push(found && [found.item.one.id, found.item.place, found.item.total,
+                         found.next?.one.id ?? null]);
+    } else if (step === "exact") {
+      const found = await window.walk.find(arg, true);
+      window.found = found;
+      out.push(found && [found.item.one.id, found.item.place, found.next?.one.id ?? null]);
+    } else if (step === "show") {
+      window.walk.show(window.found, window.from ?? null);
+      out.push(window.walk.history.map((one) => one.id));
+    } else if (step === "next") {
+      const { from, to } = window.walk.next();
+      window.from = from;
+      window.to = to;
+      out.push([from, to]);
+    } else if (step === "back") {
+      window.to = window.walk.back();
+      out.push(window.to);
+    } else if (step === "review") {
+      window.walk.review(arg);
+      out.push(window.walk.history.length);
+    }
+  }
+  return out;
+}"""
+
+
+def _steps(page: Page, *steps: tuple[str, Any]) -> list[Any]:
+    return page.evaluate(WALK_STEPS, [list(step) for step in steps])  # type: ignore[no-any-return]
+
+
+def test_walking_copy_sets_on_back_and_again(page: Page) -> None:
+    """C4 and C10 for sets: next goes to the next set left and wraps round, Back to the very
+    set shown before, decided or not, and "Go through them again" walks every set."""
+    ready(page)
+    fake = SetsFake(page, {7: [30, 31, 32], 8: [80, 81]})
+    fake.decided = {31}
+    page.evaluate("window.libraries = [{ id: 7, copy_sets: 3 }, { id: 8, copy_sets: 2 }]")
+    to = "window.to"
+    # 30, then 32 (31 is decided), then 80 in the next library.
+    assert _steps(page, ("find", None), ("show", None)) == [[30, 1, 5, 32], []]
+    assert _steps(page, ("next", None)) == [
+        [{"library": 7, "after": 29, "id": 30}, {"library": 7, "after": 30}]
+    ]
+    assert _steps(page, ("find", page.evaluate(to)), ("show", None)) == [[32, 3, 5, 80], [30]]
+    assert _steps(page, ("next", None)) == [
+        [{"library": 7, "after": 31, "id": 32}, {"library": 8, "after": 0}]
+    ]
+    assert _steps(page, ("find", page.evaluate(to)), ("show", None)) == [[80, 4, 5, 81], [30, 32]]
+    # Off the end of the last library: round to the first set left.
+    _steps(page, ("next", None))
+    assert _steps(page, ("find", page.evaluate(to)), ("show", None))[0] == [81, 5, 5, 30]
+    assert _steps(page, ("next", None))[0][1] == {"library": 7, "after": 0}
+
+    # Back: the very set, even once it is decided, then the one before it.
+    fake.decided |= {32}
+    assert _steps(page, ("back", None)) == [{"library": 8, "after": 79, "id": 80}]
+    assert _steps(page, ("back", None)) == [{"library": 7, "after": 31, "id": 32}]
+    assert _steps(page, ("exact", page.evaluate(to))) == [[32, 3, 80]]
+    assert fake.asked[-2] == "7/copies?left_only=false&after=31&limit=2"
+    # A set that has gone: the first one left after where it was.
+    fake.sets[7] = [30, 31]
+    gone = {"library": 7, "after": 31, "id": 32}
+    assert _steps(page, ("exact", gone)) == [[80, 4, 81]]
+    assert _steps(page, ("back", None)) == [{"library": 7, "after": 29, "id": 30}]
+    assert _steps(page, ("back", None)) == [None]
+
+    # Go through them again: every set from the first, decided or not; Back starts again.
+    fake.decided = {30, 31, 80, 81}
+    fake.asked.clear()
+    assert _steps(page, ("find", None)) == [None]  # nothing left
+    assert _steps(page, ("review", True), ("find", None)) == [0, [30, 1, 4, 31]]
+    assert fake.asked[-1] == "7/copies?left_only=false&limit=2"
+    assert _steps(page, ("show", None), ("next", None))[1][1] == {"library": 7, "after": 30}
+    assert _steps(page, ("review", False), ("back", None)) == [0, None]
+
+
+NAMED_SHOTS: Final = """async (pile) => {
+  const { shotsCard } = await import("/app/js/screens/pile_cards.js");
+  const card = shotsCard({ pile, shown: pile.pick_photo_id, onChoose: () => {} });
+  return [...card.querySelectorAll("button")].map((b) => [
+    b.getAttribute("aria-label"), b.querySelector(".pile-shot-note").textContent]);
+}"""
+
+
+def test_button_names_of_a_pick_with_another_note(page: Page) -> None:
+    """C11: "our pick" is said once the note isn't exactly "Our pick", and a pick without a
+    note (a 422 for its file) is still named by its name and that it is our pick."""
+    ready(page)
+    cases = [
+        (["2042", "Our pick."], ["DSCF2042", "our pick"], "2042, Our pick., DSCF2042, our pick"),
+        (["2042", "Culler couldn't open it"], ["DSCF2042", "our pick", "kept"],
+         "2042, Culler couldn't open it, DSCF2042, our pick, kept"),
+        (["2042", None], ["DSCF2042", "our pick"], "2042, DSCF2042, our pick"),
+        (["2042", ""], ["DSCF2042", "our pick"], "2042, DSCF2042, our pick"),
+    ]  # fmt: skip
+    for visible, extra, name in cases:
+        assert page.evaluate(BUTTON_NAME, [visible, extra]) == name
+
+    def photo(photo_id: int, note: str | None, mark: str = "none") -> dict[str, Any]:
+        return {"id": photo_id, "name": f"DSCF{photo_id}.JPG", "note": note, "mark": mark,
+                "has_thumb": False}  # fmt: skip
+
+    pile = {
+        "pick_photo_id": 2042,
+        "photos": [photo(2042, "Culler couldn't open it", "keep"), photo(2043, None)],
+    }
+    assert page.evaluate(NAMED_SHOTS, pile) == [
+        ["2042, Culler couldn't open it, DSCF2042, our pick, kept", "Culler couldn't open it"],
+        ["2043, DSCF2043", ""],
+    ]
+    pile = {"pick_photo_id": 2042, "photos": [photo(2042, None), photo(2043, "Softer")]}
+    assert page.evaluate(NAMED_SHOTS, pile)[0] == ["2042, DSCF2042, our pick", ""]
