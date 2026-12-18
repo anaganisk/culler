@@ -47,6 +47,7 @@ class Rows:
         *names: str,
         folder: str = "",
         taken: str | None = None,
+        camera: str | None = None,
         flag: int = NONE,
         size: int = 10,
         missing: bool = False,
@@ -66,9 +67,11 @@ class Rows:
         found = source_file(self.catalog, photo)
         if found is not None:
             self._insert(
-                "INSERT INTO analysis (file_id, taken_at, thumb, analyzed_at) VALUES (?, ?, ?, 1)",
+                "INSERT INTO analysis (file_id, taken_at, camera, thumb, analyzed_at) "
+                "VALUES (?, ?, ?, ?, 1)",
                 found[0],
                 taken,
+                camera,
                 f"thumbs/{found[0]}.jpg",
             )
         return photo
@@ -225,6 +228,97 @@ def test_photos_leave_out_held_and_missing_and_filter_by_mark(rows: Rows) -> Non
     for flag, photo in ((KEEP, keep), (NONE, none), (SET_ASIDE, aside)):
         page = browse.photos_page(rows.conn, library, flag=flag, limit=9)
         assert (_ids(page), page.total, page.next) == ([photo], 1, None)
+
+
+def _by(rows: Rows, library: int, limit: int = 9, **kw: Any) -> list[int]:
+    return _ids(browse.photos_page(rows.conn, library, limit=limit, **kw))
+
+
+def test_photos_by_month(rows: Rows) -> None:
+    library = rows.library()
+    june = [rows.photo(library, taken=f"2024-06-0{i} 10:00:00") for i in (3, 1, 2)]
+    rows.photo(library, taken="2024-05-31 23:59:59.999")
+    rows.photo(library, taken="2024-07-01 00:00:00")
+    rows.photo(library)
+    rows.photo(rows.library("/photos/Other"), taken="2024-06-01 10:00:00")
+    in_time = [june[1], june[2], june[0]]
+    assert _by(rows, library, month="2024-06") == in_time
+    assert browse.photos_page(rows.conn, library, month="2024-06", limit=9).total == 3
+    first = browse.photos_page(rows.conn, library, month="2024-06", limit=2)
+    assert (_ids(first), first.next, first.total) == (in_time[:2], in_time[1], 3)
+    second = browse.photos_page(rows.conn, library, month="2024-06", after=first.next, limit=2)
+    assert (_ids(second), second.next, second.total) == (in_time[2:], None, 3)
+    assert _by(rows, library, month="2023-06") == []
+
+
+def test_photos_without_a_time(rows: Rows) -> None:
+    library = rows.library()
+    rows.photo(library, taken="2024-06-01 10:00:00")
+    a, b = rows.photo(library), rows.photo(library)
+    page = browse.photos_page(rows.conn, library, month="", limit=9)
+    assert (_ids(page), page.total) == ([a, b], 2)
+
+
+def test_photos_by_camera(rows: Rows) -> None:
+    library = rows.library()
+    odd = "Canon <b>R5</b> \u00e9"
+    canon = rows.photo(library, camera="Canon R5", taken="2024-06-01 10:00:00")
+    lower = rows.photo(library, camera="canon r5", taken="2024-06-01 10:00:01")
+    html = rows.photo(library, camera=odd, taken="2024-06-01 10:00:02")
+    none = rows.photo(library, taken="2024-06-01 10:00:03")
+    empty = rows.photo(library, camera="", taken="2024-06-01 10:00:04")
+    assert _by(rows, library, camera="Canon R5") == [canon]  # exact, case-sensitive
+    assert _by(rows, library, camera="canon r5") == [lower]
+    assert _by(rows, library, camera=odd) == [html]
+    assert _by(rows, library, camera="Canon") == []
+    assert _by(rows, library, camera="") == [none, empty]
+    page = browse.photos_page(rows.conn, library, camera="", limit=1)
+    assert (page.total, page.next) == (2, none)
+    assert [
+        p.camera for p in browse.photos_page(rows.conn, library, camera=odd, limit=9).photos
+    ] == [odd]
+
+
+def test_filters_together(rows: Rows) -> None:
+    library = rows.library()
+    want = rows.photo(library, camera="A", taken="2024-06-01 10:00:00")
+    rows.photo(library, camera="A", taken="2024-06-01 10:00:01", flag=KEEP)
+    rows.photo(library, camera="B", taken="2024-06-01 10:00:02")
+    rows.photo(library, camera="A", taken="2024-07-01 10:00:00")
+    rows.photo(library, camera="A")
+    page = browse.photos_page(rows.conn, library, month="2024-06", camera="A", flag=NONE, limit=9)
+    assert (_ids(page), page.total) == ([want], 1)
+    page = browse.photos_page(rows.conn, library, month="", camera="A", limit=9)
+    assert page.total == 1
+    page = browse.photos_page(rows.conn, library, month="2024-06", camera="A", limit=9)
+    assert page.total == 2
+
+
+def test_photo_filters_counts(rows: Rows) -> None:
+    library = rows.library()
+    for taken, camera in (
+        ("2024-07-02 10:00:00", "Pixel 8"),
+        ("2024-06-02 10:00:00", "Canon R5"),
+        ("2024-06-03 10:00:00", "Canon R5"),
+        ("2024-06-04 10:00:00", "Pixel 8"),
+        ("2024-06-05 10:00:00", "A7"),
+        ("2023-12-31 23:59:59", "A7"),
+        (None, "Pixel 8"),
+        ("2024-06-06 10:00:00", None),
+        (None, None),
+    ):
+        rows.photo(library, taken=taken, camera=camera, flag=KEEP if taken is None else NONE)
+    rows.photo(library, taken="2020-01-01 00:00:00", camera="Gone", missing=True)
+    rows.hold(library, rows.photo(library, taken="2021-01-01 00:00:00", camera="Held"))
+    rows.photo(rows.library("/photos/Other"), taken="2019-01-01 00:00:00", camera="Other")
+    assert browse.photo_filters(rows.conn, library) == browse.PhotoFilters(
+        months=(("2023-12", 1), ("2024-06", 5), ("2024-07", 1)),
+        no_time=2,
+        cameras=(("Pixel 8", 3), ("A7", 2), ("Canon R5", 2)),
+        no_camera=2,
+    )
+    empty = rows.library("/photos/Empty")
+    assert browse.photo_filters(rows.conn, empty) == browse.PhotoFilters((), 0, (), 0)
 
 
 def test_paging_goes_on_after_a_photo_that_left_the_list(rows: Rows) -> None:
@@ -1007,11 +1101,19 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "GET copies left_only, from the middle": _seconds(
             lambda: _get(http, f"{here}/copies?left_only=true&after={mid_set}&limit=100")
         ),
+        "GET photos, a month": _seconds(
+            lambda: _get(http, f"{here}/photos?month=2023-11&limit=120")
+        ),
+        "GET photos, a camera, from the middle": _seconds(
+            lambda: _get(http, f"{here}/photos?camera=Canon EOS R5&limit=120&after={middle}")
+        ),
+        "GET photo-filters": _seconds(lambda: _get(http, f"{here}/photo-filters")),
         "GET libraries": _seconds(lambda: _get(http, "/api/libraries")),
         "photos": _seconds(lambda: browse.photos_page(conn, library, limit=200)),
         "photos, 500 from the middle": _seconds(
             lambda: browse.photos_page(conn, library, after=middle, limit=500)
         ),
+        "photo_filters": _seconds(lambda: browse.photo_filters(conn, library)),
         "piles": _seconds(lambda: browse.piles_page(conn, library, limit=20)),
         "piles, 100": _seconds(lambda: browse.piles_page(conn, library, limit=100)),
         "piles, left_only": _seconds(

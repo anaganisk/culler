@@ -44,6 +44,7 @@ _MAX_ID: Final = 2**63 - 1  # what SQLite can hold
 Id = Annotated[int, InPath(ge=1, le=_MAX_ID)]
 After = Annotated[int | None, Query(ge=1, le=_MAX_ID)]
 PhotoLimit = Annotated[int, Query(ge=1, le=500)]
+Month = Annotated[str | None, Query(pattern=r"^(\d{4}-(0[1-9]|1[0-2]))?$")]
 PileLimit = Annotated[int, Query(ge=1, le=100)]
 
 Json = dict[str, object]
@@ -137,6 +138,8 @@ def router(ctx: ServerContext) -> APIRouter:
     def photos(
         library_id: Id,
         show: Literal["all", "keep", "set_aside", "none"] = "all",
+        month: Month = None,
+        camera: Annotated[str | None, Query()] = None,
         after: After = None,
         limit: PhotoLimit = 200,
     ) -> Json:
@@ -144,9 +147,27 @@ def router(ctx: ServerContext) -> APIRouter:
             browse.check_library(catalog.conn, library_id)
             return _page_json(
                 browse.photos_page(
-                    catalog.conn, library_id, flag=FLAGS.get(show), after=after, limit=limit
+                    catalog.conn,
+                    library_id,
+                    flag=FLAGS.get(show),
+                    month=month,
+                    camera=camera,
+                    after=after,
+                    limit=limit,
                 )
             )
+
+    @api.get("/libraries/{library_id}/photo-filters")
+    def photo_filters(library_id: Id) -> Json:
+        with _found():
+            browse.check_library(catalog.conn, library_id)
+            found = browse.photo_filters(catalog.conn, library_id)
+        return {
+            "months": [{"month": m, "count": n} for m, n in found.months],
+            "no_time": found.no_time,
+            "cameras": [{"camera": c, "count": n} for c, n in found.cameras],
+            "no_camera": found.no_camera,
+        }
 
     @api.get("/photos/{photo_id}")
     def photo(photo_id: Id) -> Json:

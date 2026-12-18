@@ -1007,6 +1007,48 @@ def test_copies_left_only(seen: Api) -> None:
         _refused(seen.http.get(path, params=query), 422, "invalid")
 
 
+def test_photos_filters(seen: Api) -> None:
+    path = f"/api/libraries/{seen.lib.lib}/photos"
+    every = seen.all("photos", "photos", limit=50)
+    month = next(p["taken_at"][:7] for p in every if p["taken_at"])
+    camera = next(p["camera"] for p in every if p["camera"])
+    by_month = seen.all("photos", "photos", limit=7, month=month)
+    assert by_month == [p for p in every if (p["taken_at"] or "")[:7] == month]
+    by_camera = seen.all("photos", "photos", limit=7, camera=camera)
+    assert by_camera == [p for p in every if p["camera"] == camera]
+    both = seen.get(path, limit=500, month=month, camera=camera)
+    assert [p["id"] for p in both["photos"]] == [p["id"] for p in by_month if p["camera"] == camera]
+    assert both["total"] == len(both["photos"])
+    assert [p["id"] for p in seen.get(path, limit=500, month="")["photos"]] == [
+        p["id"] for p in every if not p["taken_at"]
+    ]
+    none = seen.get(path, limit=500, camera="")
+    assert [p["id"] for p in none["photos"]] == [p["id"] for p in every if not p["camera"]]
+
+
+@pytest.mark.parametrize("month", ["2024-13", "24-06", "2024-6", "2024-00", "2024-06-01", "x"])
+def test_photos_bad_month(seen: Api, month: str) -> None:
+    path = f"/api/libraries/{seen.lib.lib}/photos"
+    _refused(seen.http.get(path, params={"month": month}), 422, "invalid")
+
+
+def test_photo_filters(seen: Api) -> None:
+    every = seen.all("photos", "photos", limit=50)
+    got = seen.get(f"/api/libraries/{seen.lib.lib}/photo-filters")
+    assert list(got) == ["months", "no_time", "cameras", "no_camera"]
+    assert all(list(m) == ["month", "count"] for m in got["months"])
+    assert all(list(c) == ["camera", "count"] for c in got["cameras"])
+    months = [m["month"] for m in got["months"]]
+    assert months == sorted(set(months))
+    assert sum(m["count"] for m in got["months"]) + got["no_time"] == len(every)
+    assert got["no_time"] == sum(1 for p in every if not p["taken_at"])
+    counts = [(-c["count"], c["camera"]) for c in got["cameras"]]
+    assert counts == sorted(counts)
+    assert sum(c["count"] for c in got["cameras"]) + got["no_camera"] == len(every)
+    assert got["no_camera"] == sum(1 for p in every if not p["camera"])
+    _refused(seen.http.get("/api/libraries/99999/photo-filters"), 404, "not_found")
+
+
 # --- The Holding area ----------------------------------------------------------------------
 
 
