@@ -4,9 +4,7 @@ against the real one. Nothing is ever emptied: every tab here refuses Empty (H14
 
 from __future__ import annotations
 
-import hashlib
 import math
-import os
 import re
 import threading
 import time
@@ -21,14 +19,20 @@ from playwright.sync_api import Browser, Page, expect
 from culler.safety.checks import HOLDING_DIR
 from culler.server.jobs import JobControl, JobKind
 from tests.browser.conftest import new_tab
-from tests.browser.helpers import a_library, only_failed_requests, until
+from tests.browser.helpers import (
+    a_library,
+    ended_job,
+    only_failed_requests,
+    shape_of,
+    snapshot,
+    until,
+)
 from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan, held_photo
 from tests.browser.inproc import serve_in_process
-from tests.browser.test_copies_screen_real import NAME, POST, _shape, culler
+from tests.browser.test_copies_screen_real import NAME, POST, culler
 from tests.browser.test_first_run import App
 from tests.fixtures import assert_in_temp
 from tests.test_safety_holding import FakeTrash
-from tests.test_server_jobs import _ended
 
 pytestmark = pytest.mark.browser
 
@@ -40,20 +44,6 @@ ANSWER: Final = """async (path) => {
   return [response.status, await response.json()];
 }"""
 NO_PLAN: Final = "0" * 32
-
-
-def _snapshot(folder: Path, leave_out: Path | None = None) -> dict[str, tuple[int, int, str]]:
-    """Every file under `folder`, but those under `leave_out`: its size, when it was last
-    changed, and a hash of what is in it."""
-    found = {}
-    for top, folders, names in os.walk(folder):
-        folders[:] = [name for name in folders if Path(top, name) != leave_out]
-        for name in names:
-            path = Path(top, name)
-            info = path.stat()
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            found[path.relative_to(folder).as_posix()] = (info.st_size, info.st_mtime_ns, digest)
-    return found
 
 
 def _loose(app: App, here: str) -> list[Json]:
@@ -106,7 +96,7 @@ def _move_two(app: App) -> Moved:
     here = f"/api/libraries/{library['id']}"
     two = _loose(app, here)[:2]
     moved = {f["rel_path"] for p in two for f in app.get(f"/api/photos/{p['id']}")["files"]}
-    before = _snapshot(folder)
+    before = snapshot(folder)
     assert moved <= set(before)
     earlier = list((folder / HOLDING_DIR).glob("*"))  # the library comes with one
     _set_aside(page, [p["id"] for p in two])
@@ -135,9 +125,9 @@ def test_moving_in_a_real_library(culler: tuple[App, str]) -> None:
     the Holding area with their paths, as they were; every other file is unchanged."""
     app, _ = culler
     moved = _move_two(app)
-    after = _snapshot(moved.folder, leave_out=moved.batch)  # the Holding area as it was too
+    after = snapshot(moved.folder, leave_out=moved.batch)  # the Holding area as it was too
     assert after == {rel: was for rel, was in moved.before.items() if rel not in moved.files}
-    held = _snapshot(moved.batch)
+    held = snapshot(moved.batch)
     assert set(held) == moved.files
     for rel in moved.files:
         assert held[rel] == moved.before[rel]  # size, time and what is in it
@@ -163,8 +153,8 @@ def test_a_round_trip_leaves_the_library_as_it_was(culler: tuple[App, str]) -> N
     expect(card).to_contain_text("2 photos · ")
     expect(page.locator("dialog[open]")).to_have_count(0)
     assert_in_temp(moved.folder)
-    assert _snapshot(moved.folder) == moved.before
-    assert _snapshot(moved.batch) == {}
+    assert snapshot(moved.folder) == moved.before
+    assert snapshot(moved.batch) == {}
     assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
 
 
@@ -197,8 +187,8 @@ def test_a_name_taken_meanwhile(culler: tuple[App, str]) -> None:
     assert taken.stat().st_mtime_ns == was.st_mtime_ns
     expect(page.locator("main .photo-tile")).to_have_count(1)
     for f in app.get(f"/api/photos/{other['id']}")["files"]:
-        assert _snapshot(moved.folder)[f["rel_path"]] == moved.before[f["rel_path"]]
-    assert set(_snapshot(moved.batch)) == {
+        assert snapshot(moved.folder)[f["rel_path"]] == moved.before[f["rel_path"]]
+    assert set(snapshot(moved.batch)) == {
         f["rel_path"] for f in app.get(f"/api/photos/{taken_photo['id']}")["files"]
     }
     assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
@@ -280,11 +270,11 @@ def test_the_fake_answers_like_the_server(
         fake_gone = fake_page.evaluate(POST, [f"/api/plans/{NO_PLAN}/confirm", {"typed_count": 1}])
         only_failed_requests(problems)
     for (real_status, real_json), (fake_status, fake_json) in zip(real, fake, strict=True):
-        assert (fake_status, _shape(fake_json)) == (real_status, _shape(real_json))
+        assert (fake_status, shape_of(fake_json)) == (real_status, shape_of(real_json))
     assert fake_pages == real_pages
-    assert _shape(fake_plan) == _shape(plan)
-    assert _shape(fake_started) == _shape(started)
-    assert _shape(fake_job) == _shape(job)
+    assert shape_of(fake_plan) == shape_of(plan)
+    assert shape_of(fake_started) == shape_of(started)
+    assert shape_of(fake_job) == shape_of(job)
     assert fake_refusals == real_refusals
     assert [status for status, _ in real_refusals] == [422, 404]
     assert fake_gone == real_gone
@@ -334,7 +324,7 @@ def _busy_rule_of_the_server(tmp_path: Path, chromium: Browser, problems: list[s
                 time.sleep(0.01)
             found.append(page.evaluate(ANSWER, f"/api/libraries/{library_id}/notices"))
             leave.set()
-            _ended(server.jobs)
+            ended_job(server.jobs)
     return found
 
 

@@ -12,7 +12,14 @@ from playwright.sync_api import Locator, Page, expect
 from culler.safety.checks import Reasons
 from culler.server import jobs, routes_remove
 from tests.browser.conftest import shell_only
-from tests.browser.helpers import a_library, only_failed_requests, round_trip, until
+from tests.browser.helpers import (
+    a_library,
+    only_failed_requests,
+    reasons_in,
+    round_trip,
+    toast_of,
+    until,
+)
 from tests.browser.hold_world import EXPIRED, HoldWorld, a_job, a_plan, blocked
 from tests.browser.shots import shoot
 
@@ -89,10 +96,6 @@ def _buttons(dialog: Locator) -> list[str]:
     return dialog.locator(".dialog-actions button").all_inner_texts()
 
 
-def _toast(page: Page) -> Locator:
-    return page.locator(".toast")
-
-
 def _done(page: Page) -> list[Json | None]:
     done: list[Json | None] = page.evaluate("() => window.moveDone")
     return done
@@ -161,6 +164,22 @@ def test_the_number_confirms_once(page: Page) -> None:
     expect(dialog).to_have_count(0)
 
 
+def test_a_repeated_enter_alone_sends_nothing(page: Page) -> None:
+    """U10: an Enter that is a repeat (a key held from before) sends nothing, even with the
+    number typed."""
+    world = _world(page, a_plan(312))
+    dialog = _open(page)
+    _field(dialog).fill("312")
+    expect(_move(dialog)).not_to_have_attribute("aria-disabled", "true")
+    _field(dialog).dispatch_event(
+        "keydown", {"key": "Enter", "repeat": True, "bubbles": True, "cancelable": True}
+    )
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert world.posted("confirm") == []
+    expect(dialog).to_be_visible()
+
+
 def test_cancel_and_escape_send_nothing(page: Page) -> None:
     world = _world(page, a_plan(312))
     dialog = _open(page)
@@ -216,7 +235,7 @@ def test_the_dialog_waits_for_the_move(page: Page) -> None:
     expect(dialog).to_be_visible()
     world.finish()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(TOAST)
+    expect(toast_of(page)).to_have_text(TOAST)
     done = _done(page)
     assert len(done) == 1 and done[0] is not None and done[0]["state"] == "done"
     assert world.posted("confirm") == [{"typed_count": 312}]
@@ -240,7 +259,7 @@ def test_a_move_that_failed_keeps_the_dialog(page: Page) -> None:
     assert words is not None and actions is not None
     assert words["y"] + words["height"] <= actions["y"]
     assert actions["y"] - (words["y"] + words["height"]) < 40  # right above them
-    expect(_toast(page)).to_have_count(0)
+    expect(toast_of(page)).to_have_count(0)
     assert world.batches[WEDDING] == []  # nothing moved
     expect(_move(dialog)).not_to_have_attribute("aria-disabled", "true")
     shoot(page, "move-failed")
@@ -254,7 +273,7 @@ def test_a_plan_that_is_gone(page: Page, problems: list[str]) -> None:
     _field(dialog).fill("312")
     _move(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(routes_remove.PLAN_GONE)
+    expect(toast_of(page)).to_have_text(routes_remove.PLAN_GONE)
     assert _done(page) == [None]  # the screen loads again what it shows
     assert world.batches[WEDDING] == []
     only_failed_requests(problems)  # the 404
@@ -268,7 +287,7 @@ def test_a_refusal_closes_the_dialog(page: Page, problems: list[str]) -> None:
     _field(dialog).fill("312")
     _move(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(jobs.BUSY)
+    expect(toast_of(page)).to_have_text(jobs.BUSY)
     only_failed_requests(problems)  # the 409
 
 
@@ -286,7 +305,7 @@ def test_a_move_another_job_replaced(page: Page) -> None:
     until(page, lambda: len(_done(page)) == 1)
     done = _done(page)[0]
     assert done is not None and done["state"] == "lost"
-    expect(_toast(page)).to_have_count(0)
+    expect(toast_of(page)).to_have_count(0)
 
 
 def test_no_answer_keeps_the_dialog(page: Page, problems: list[str]) -> None:
@@ -311,13 +330,6 @@ def _size(page: Page, total_bytes: int) -> str:
     return size
 
 
-def _reasons(dialog: Locator) -> list[tuple[str, str]]:
-    return [
-        (r.locator(".reason-why").inner_text(), r.locator(".reason-names").inner_text())
-        for r in dialog.locator(".reason").all()
-    ]
-
-
 def test_the_move_dialog_words(page: Page) -> None:
     """Sketch N, with three photos Culler won't move."""
     _world(page, a_plan(312, total_bytes=4_100_000_000, blocked=_three_blocked()))
@@ -331,7 +343,7 @@ def test_the_move_dialog_words(page: Page) -> None:
         "until you say so."
     )
     expect(dialog.locator(".move-blocked")).to_have_text("Culler won't move 3 photos:")
-    assert _reasons(dialog) == [
+    assert reasons_in(dialog) == [
         (f"{Reasons.LAST_IN_STACK} (2)", "DSCF2044.JPG, DSCF2101.JPG"),
         (f"{Reasons.CHANGED} (1)", "IMG_0042.JPG"),
     ]
@@ -374,7 +386,7 @@ def test_reasons_are_grouped_and_capped(page: Page) -> None:
     first = ", ".join(f"A{n:05d}.JPG" for n in range(20_001, 20_006))
     second = ", ".join(f"B{n:05d}.JPG" for n in range(30_001, 30_006))
     unknown = ", ".join(["A photo Culler no longer knows"] * 5)
-    assert _reasons(dialog) == [
+    assert reasons_in(dialog) == [
         (f"{Reasons.LAST_IN_STACK} (200)", f"{first} and 195 more"),
         (f"{Reasons.CHANGED} (150)", f"{second} and 145 more"),
         (f"{Reasons.MISSING} (50)", f"{unknown} and 45 more"),
@@ -401,7 +413,7 @@ def test_names_and_reasons_with_html_in_them(page: Page) -> None:
     world.skip = {1: HTML}
     dialog = _open(page)
     expect(dialog.locator(".move-what")).to_contain_text(f"from {HTML}.")
-    assert _reasons(dialog) == [
+    assert reasons_in(dialog) == [
         (f"{HTML} (1)", HTML),
         (f"{Reasons.CHANGED} (1)", f"{HTML}.JPG"),
     ]
@@ -410,7 +422,7 @@ def test_names_and_reasons_with_html_in_them(page: Page) -> None:
     _move(dialog).click()
     after = page.locator("dialog[open]")
     expect(after.locator("h2")).to_have_text("Moved 2 photos")
-    assert _reasons(after) == [(f"{HTML} (1)", "DSCF0001.JPG")]
+    assert reasons_in(after) == [(f"{HTML} (1)", "DSCF0001.JPG")]
     assert after.locator("img, b").count() == 0
 
 
@@ -426,12 +438,12 @@ def test_skipped_photos_after_a_move(page: Page) -> None:
     expect(after.locator(".dialog-body > .stack > p").first).to_have_text(
         "3 photos stayed where they were:"
     )
-    assert _reasons(after) == [
+    assert reasons_in(after) == [
         (f"{Reasons.CHANGED} (2)", "DSCF0001.JPG, DSCF0003.JPG"),
         (f"{Reasons.MISSING} (1)", "DSCF0002.JPG"),
     ]
     assert _buttons(after) == ["Close"]
-    expect(_toast(page)).to_have_text("Moved 309 photos to the Holding area")
+    expect(toast_of(page)).to_have_text("Moved 309 photos to the Holding area")
     shoot(page, "move-skipped")
     after.get_by_role("button", name="Close").click()
     expect(page.locator("dialog")).to_have_count(0)
@@ -449,7 +461,7 @@ def test_nothing_moved_at_all(page: Page) -> None:
     expect(after.locator("h2")).to_have_text("Culler didn't move any photos")
     expect(after).to_contain_text("2 photos stayed where they were:")
     page.wait_for_timeout(300)
-    expect(_toast(page)).to_have_count(0)
+    expect(toast_of(page)).to_have_count(0)
 
 
 def test_a_failure_without_words(page: Page) -> None:

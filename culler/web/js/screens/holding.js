@@ -385,8 +385,8 @@ export function openHolding({
    */
   const trashOf = (batch) =>
     pressOnce(() => {
-      if (closed || busy() || removing) return;
-      openTrashDialog({ batch, library: libraryShown(), onDone: afterDialog });
+      if (closed || busy() || checking || removing) return;
+      openTrashDialog({ batch, onDone: afterDialog });
     });
 
   // --- Drawing -----------------------------------------------------------------------------

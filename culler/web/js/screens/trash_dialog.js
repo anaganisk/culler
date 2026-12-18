@@ -18,7 +18,7 @@ const COULDNT_EMPTY = "Culler couldn't empty them."; // a failure that came with
  * Only "empty" typed confirms it, with exactly `{"typed": "empty", "photo_count",
  * "contents", "permanent"}`: the row's count and contents, so that a batch that changed since
  * is refused (batch_changed). The box is unticked each time the dialog opens. Cancel, Escape
- * and closing send nothing. (`library`, the batch's, isn't in the words.)
+ * and closing send nothing.
  *
  * `onDone(job)` is called whenever the screen should load again what it shows: after the job
  * ended (`job`, its state "done", "failed" or "lost"), or was refused or not answered (null).

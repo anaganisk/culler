@@ -13,11 +13,11 @@ from playwright.sync_api import Browser, Page
 
 from culler.safety.checks import HOLDING_DIR
 from tests.browser.conftest import EMPTY_SENT, new_tab
+from tests.browser.helpers import ended_job
 from tests.browser.inproc import InProcess, serve_in_process
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest
 from tests.test_safety_holding import FakeTrash
-from tests.test_server_jobs import _ended
 
 pytestmark = pytest.mark.browser
 
@@ -136,7 +136,7 @@ class Driver:
 
     def ended(self, started: Any, kind: str) -> Any:
         assert started.get("kind") == kind, started
-        _ended(self.server.jobs)
+        ended_job(self.server.jobs)
         job = self.get("/api/job")["job"]
         assert (job["id"], job["state"], job["error"]) == (started["id"], "done", None), job
         return job["result"]

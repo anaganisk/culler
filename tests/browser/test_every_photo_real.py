@@ -11,9 +11,9 @@ import pytest
 from playwright.sync_api import Browser, expect
 
 from tests.browser.conftest import new_tab, running_culler
-from tests.browser.helpers import a_library, only_failed_requests
+from tests.browser.helpers import a_library, only_failed_requests, shape_of
 from tests.browser.test_bursts_real import _files
-from tests.browser.test_copies_screen_real import NAME, _shape, culler
+from tests.browser.test_copies_screen_real import NAME, culler
 from tests.browser.test_every_photo import PhotoWorld, _photo
 from tests.browser.test_first_run import App
 from tests.fixtures import assert_in_temp
@@ -121,9 +121,9 @@ def test_the_fake_answers_like_the_server(
         fake_refusals = [page.evaluate(ANSWER, path) for path in refusals]
         only_failed_requests(problems)
     for (real_status, real_json), (fake_status, fake_json) in zip(real, fake, strict=True):
-        assert (fake_status, _shape(fake_json)) == (real_status, _shape(real_json))
+        assert (fake_status, shape_of(fake_json)) == (real_status, shape_of(real_json))
     assert real_photo[0] == fake_photo[0] == 200
-    assert _shape(fake_photo[1]) == _shape(real_photo[1])
+    assert shape_of(fake_photo[1]) == shape_of(real_photo[1])
     assert fake_refusals == real_refusals
     assert [status for status, _ in real_refusals] == [422] * 6 + [404] * 4
 

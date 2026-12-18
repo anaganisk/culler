@@ -9,32 +9,31 @@ import re
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 from culler.server import jobs, routes_remove
-from tests.browser.helpers import only_failed_requests, round_trip, until
-from tests.browser.hold_world import HoldWorld, a_batch, a_job
-from tests.browser.shots import shoot
-from tests.browser.test_holding import (
-    BUSY,
-    HTML,
+from tests.browser.helpers import (
     NEWEST,
-    TAKEN,
-    TITLES,
     WEDDING,
-    _asked,
-    _focus,
-    _grid_title,
-    _held,
-    _open,
-    _pages,
-    _put_back,
-    _reasons,
-    _rows,
-    _set_aside,
-    _toast,
-    _wedding,
+    batch_pages,
+    batch_rows,
+    focus_by_keyboard,
+    grid_title,
+    held_photos,
+    only_failed_requests,
+    open_holding,
+    put_back_button,
+    reasons_in,
+    requests_from_now,
+    round_trip,
+    set_aside_card,
+    toast_of,
+    until,
+    wedding_copy,
 )
+from tests.browser.hold_world import HoldWorld, a_batch, a_job, a_plan
+from tests.browser.shots import shoot
+from tests.browser.test_holding import BUSY, HTML, TAKEN, TITLES
 
 pytestmark = pytest.mark.browser
 
@@ -52,7 +51,7 @@ GONE_WHAT: Final = (
 
 
 def _send_to_trash(page: Page, n: int = 0) -> Locator:
-    return _rows(page).nth(n).get_by_role("button", name="Send to Trash")
+    return batch_rows(page).nth(n).get_by_role("button", name="Send to Trash")
 
 
 def _open_dialog(page: Page, n: int = 0) -> Locator:
@@ -97,7 +96,7 @@ def _body(row: Json, permanent: bool) -> Json:
 
 
 def test_nothing_is_emptied_without_the_word(page: Page) -> None:
-    world = _open(page)
+    world = open_holding(page)
     dialog = _open_dialog(page)
     for text in ["", "empt", "empty!", "yes", "emptyy", "e mpty"]:
         _field(dialog).fill(text)
@@ -115,7 +114,7 @@ def test_nothing_is_emptied_without_the_word(page: Page) -> None:
 def test_the_trash_by_default(page: Page) -> None:
     """The word, in any case and with spaces around it: exactly one request, to the Trash,
     with the batch as the row drew it."""
-    world = _open(page)
+    world = open_holding(page)
     row = _newest(world)
     dialog = _open_dialog(page)
     expect(_box(dialog)).not_to_be_checked()
@@ -123,7 +122,7 @@ def test_the_trash_by_default(page: Page) -> None:
     expect(_confirm(dialog)).not_to_have_attribute("aria-disabled", "true")
     _confirm(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(SENT)
+    expect(toast_of(page)).to_have_text(SENT)
     assert world.sent == [("/api/batches/12/empty", _body(row, permanent=False))]
     assert type(world.sent[0][1]["photo_count"]) is int
     assert world.sent[0][1]["permanent"] is False
@@ -132,7 +131,7 @@ def test_the_trash_by_default(page: Page) -> None:
 def test_permanent_only_when_ticked(page: Page) -> None:
     """Ticked, the title, the words, the label and the button say so, and only then is the
     request permanent. Unticked again, all is back; a new dialog starts unticked."""
-    world = _open(page)
+    world = open_holding(page)
     newest = _newest(world)
     dialog = _open_dialog(page)
     title = dialog.locator("h2")
@@ -155,11 +154,11 @@ def test_permanent_only_when_ticked(page: Page) -> None:
     _box(dialog).uncheck()
     _field(dialog).fill("empty")
     _confirm(dialog).click()
-    expect(_toast(page)).to_have_text(SENT)
+    expect(toast_of(page)).to_have_text(SENT)
     assert world.posted("empty") == [_body(newest, permanent=False)]
 
     # The next batch is shown first now; ticked, its request is permanent.
-    expect(_grid_title(page)).to_have_text(f"Batch of {TITLES[1]}")
+    expect(grid_title(page)).to_have_text(f"Batch of {TITLES[1]}")
     older = world.batch_row(world.batches[WEDDING][1])
     dialog = _open_dialog(page)
     expect(_box(dialog)).not_to_be_checked()
@@ -167,13 +166,13 @@ def test_permanent_only_when_ticked(page: Page) -> None:
     _field(dialog).fill("empty")
     _confirm(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text("Deleted 12 photos permanently")
+    expect(toast_of(page)).to_have_text("Deleted 12 photos permanently")
     assert world.posted("empty")[-1] == _body(older, permanent=True)
     assert len(world.posted("empty")) == 2
 
 
 def test_cancel_and_escape_send_nothing(page: Page) -> None:
-    world = _open(page)
+    world = open_holding(page)
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
     dialog.get_by_role("button", name="Cancel").click()
@@ -191,7 +190,7 @@ def test_cancel_and_escape_send_nothing(page: Page) -> None:
 
 def test_one_press_one_empty(page: Page) -> None:
     """One request for a double click and for a held Enter (U10, Review Focus 5)."""
-    world = _open(page)
+    world = open_holding(page)
     world.hold_jobs = True
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
@@ -202,9 +201,9 @@ def test_one_press_one_empty(page: Page) -> None:
     assert len(world.posted("empty")) == 1
     world.finish()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(SENT)
+    expect(toast_of(page)).to_have_text(SENT)
 
-    expect(_rows(page)).to_have_count(2)
+    expect(batch_rows(page)).to_have_count(2)
     dialog = _open_dialog(page)
     _field(dialog).fill("EMPTY")
     _field(dialog).focus()
@@ -224,7 +223,7 @@ def test_one_press_one_empty(page: Page) -> None:
 
 def test_the_dialog_waits_for_the_job(page: Page) -> None:
     """Locked until the job is done (H7, U10): no button, no field, no Escape."""
-    world = _open(page)
+    world = open_holding(page)
     world.hold_jobs = True
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
@@ -239,7 +238,7 @@ def test_the_dialog_waits_for_the_job(page: Page) -> None:
     expect(dialog).to_be_visible()
     world.finish()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(SENT)
+    expect(toast_of(page)).to_have_text(SENT)
     assert len(world.posted("empty")) == 1
 
 
@@ -247,21 +246,21 @@ def test_a_batch_that_changed(page: Page, problems: list[str]) -> None:
     """Review Focus 2: the batch changed after it was drawn (a photo put back in another tab).
     The request carries what was drawn, the server refuses it, the dialog closes with its
     words, the screen loads again from the start, and nothing is emptied."""
-    world = _open(page)
+    world = open_holding(page)
     drawn = _newest(world)
     page.get_by_role("button", name="Next page").click()
     expect(page.locator("main .page-count")).to_have_text("Photos 121\N{EN DASH}240 of 312")
-    asked = _asked(page)
+    asked = requests_from_now(page)
     dialog = _open_dialog(page)
     world.batches[WEDDING][2]["photos"].pop(0)  # put back elsewhere
     _field(dialog).fill("empty")
     _confirm(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(routes_remove.BATCH_CHANGED)
+    expect(toast_of(page)).to_have_text(routes_remove.BATCH_CHANGED)
     assert world.posted("empty") == [_body(drawn, permanent=False)]
     until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
     expect(page.locator("main .page-count")).to_have_text("Photos 1\N{EN DASH}120 of 311")
-    assert _pages(asked())[-1] == {"batch": "12", "limit": "120"}
+    assert batch_pages(asked())[-1] == {"batch": "12", "limit": "120"}
     assert len(world.batches[WEDDING][2]["photos"]) == 311
     assert world.job is None  # nothing started
     only_failed_requests(problems)  # the 409
@@ -270,7 +269,7 @@ def test_a_batch_that_changed(page: Page, problems: list[str]) -> None:
 def test_an_empty_that_failed_keeps_the_dialog(page: Page) -> None:
     """H7: a job that failed leaves the dialog open with its words, in bold right above the
     buttons, and what was typed and ticked stays; without words, Culler's own."""
-    world = _open(page)
+    world = open_holding(page)
     world.ending = {"state": "failed", "error": HTML}
     dialog = _open_dialog(page)
     _box(dialog).check()
@@ -287,7 +286,7 @@ def test_an_empty_that_failed_keeps_the_dialog(page: Page) -> None:
     actions = dialog.locator(".dialog-actions").bounding_box()
     assert words is not None and actions is not None
     assert 0 <= actions["y"] - (words["y"] + words["height"]) < 40  # right above them
-    expect(_toast(page)).to_have_count(0)
+    expect(toast_of(page)).to_have_count(0)
     expect(_confirm(dialog)).not_to_have_attribute("aria-disabled", "true")
     world.ending = {"state": "failed", "error": None}
     _field(dialog).press("Enter")
@@ -297,21 +296,21 @@ def test_an_empty_that_failed_keeps_the_dialog(page: Page) -> None:
 
 def test_a_refusal_closes_the_dialog(page: Page, problems: list[str]) -> None:
     """Another tab started a job meanwhile: the server's words, and the dialog closes."""
-    world = _open(page)
+    world = open_holding(page)
     dialog = _open_dialog(page)
     world.job = a_job(7, "update", WEDDING)
     _field(dialog).fill("empty")
     _confirm(dialog).click()
     expect(dialog).to_have_count(0)
-    expect(_toast(page)).to_have_text(jobs.BUSY)
+    expect(toast_of(page)).to_have_text(jobs.BUSY)
     assert len(world.batches[WEDDING][2]["photos"]) == 312
     only_failed_requests(problems)  # the 409
 
 
 def test_no_answer_keeps_the_dialog(page: Page, problems: list[str]) -> None:
-    world = _open(page)
+    world = open_holding(page)
     page.route(re.compile(r"/api/batches/\d+/empty$"), lambda route: route.abort())
-    asked = _asked(page)
+    asked = requests_from_now(page)
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
     _confirm(dialog).click()
@@ -326,9 +325,9 @@ def test_no_answer_keeps_the_dialog(page: Page, problems: list[str]) -> None:
 def test_an_empty_another_job_replaced(page: Page) -> None:
     """The empty ended unseen and another job runs now: the dialog closes without a toast, and
     the screen loads again what it shows."""
-    world = _open(page)
+    world = open_holding(page)
     world.hold_jobs = True
-    asked = _asked(page)
+    asked = requests_from_now(page)
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
     _confirm(dialog).click()
@@ -338,15 +337,15 @@ def test_an_empty_another_job_replaced(page: Page) -> None:
     expect(dialog).to_have_count(0)
     until(page, lambda: f"/api/libraries/{WEDDING}/holding" in asked())
     page.wait_for_timeout(300)
-    expect(_toast(page)).to_have_count(0)
+    expect(toast_of(page)).to_have_count(0)
 
 
 def test_send_to_trash_while_busy(page: Page) -> None:
     """H12: while any job runs, Send to Trash is off, says why, and opens nothing."""
-    world = _open(page)
+    world = open_holding(page)
     world.job = a_job(5, "update", WEDDING)
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the job, asked
-    expect(_set_aside(page)).to_contain_text(BUSY)
+    expect(set_aside_card(page)).to_contain_text(BUSY)
     for n in range(3):
         button = _send_to_trash(page, n)
         expect(button).to_have_attribute("aria-disabled", "true")
@@ -358,13 +357,48 @@ def test_send_to_trash_while_busy(page: Page) -> None:
     expect(_send_to_trash(page)).not_to_have_attribute("aria-disabled", "true")
 
 
+def test_send_to_trash_while_a_plan_is_made(page: Page) -> None:
+    """U10: while Move's plan is being made, Send to Trash opens nothing; the Move dialog then
+    opens alone."""
+    world = open_holding(page, wedding_copy(set_aside=312, set_aside_bytes=4_100_000_000))
+    world.planned[WEDDING] = a_plan(312, first=2001)
+    held: list[Route] = []
+    page.route(re.compile(r"/api/libraries/\d+/plan$"), held.append)
+    set_aside_card(page).get_by_role("button", name="Move them to the Holding area").click()
+    until(page, lambda: len(held) == 1)
+    _send_to_trash(page).click(force=True)
+    page.wait_for_timeout(300)
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    held[0].fallback()
+    dialog = page.locator("dialog[open]")
+    expect(dialog.locator("h2")).to_have_text("Move 312 photos to the Holding area?")
+    round_trip(page)
+    assert world.posted("empty") == []
+
+
+def test_a_repeated_enter_alone_sends_nothing(page: Page) -> None:
+    """U10: an Enter that is a repeat (a key held from before) sends nothing, even with the
+    word typed."""
+    world = open_holding(page)
+    dialog = _open_dialog(page)
+    _field(dialog).fill("empty")
+    expect(_confirm(dialog)).not_to_have_attribute("aria-disabled", "true")
+    _field(dialog).dispatch_event(
+        "keydown", {"key": "Enter", "repeat": True, "bubbles": True, "cancelable": True}
+    )
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert world.posted("empty") == []
+    expect(dialog).to_be_visible()
+
+
 # --- How it looks: sketches O and P ---------------------------------------------------------
 
 
 def test_the_trash_dialog_words(page: Page) -> None:
     """Sketch O, unticked and ticked; Send to Trash beside Put them back on each row."""
-    _open(page)
-    row = _rows(page).nth(0)
+    open_holding(page)
+    row = batch_rows(page).nth(0)
     assert row.locator(".batch-actions button").all_inner_texts() == [
         "Put them back",
         "Send to Trash",
@@ -383,17 +417,17 @@ def test_the_trash_dialog_words(page: Page) -> None:
     texts = dialog.locator(".dialog-body").inner_text()
     assert texts.index(PERMANENTLY) < texts.index('Type "empty"')  # the order of sketch O
     _field(dialog).fill("empty")
-    _focus(page, _confirm(dialog))
+    focus_by_keyboard(page, _confirm(dialog))
     shoot(page, "trash-dialog")
     _box(dialog).check()
     expect(dialog.locator(".trash-what")).to_have_text(GONE_WHAT.format(title=TITLES[0]))
-    _focus(page, _box(dialog))
+    focus_by_keyboard(page, _box(dialog))
     shoot(page, "trash-dialog-permanent")
 
 
 def test_one_photo_words(page: Page) -> None:
     """A batch of one photo, from another year."""
-    _open(page)
+    open_holding(page)
     dialog = _open_dialog(page, 2)
     expect(dialog.locator("h2")).to_have_text("Send 1 photo to the Trash?")
     expect(dialog.locator(".trash-what")).to_have_text(
@@ -413,11 +447,11 @@ def test_one_photo_words(page: Page) -> None:
 def test_photos_left_in_the_holding_area(page: Page) -> None:
     """H8 and H9: sketch P lists the photos still in the Holding area, grouped by why, with
     the toast for those sent; the list and the grid load again from the start."""
-    world = _open(page)
+    world = open_holding(page)
     world.stay = {3: TAKEN, 5: HTML, 7: TAKEN}
     page.get_by_role("button", name="Next page").click()
     expect(page.locator("main .page-count")).to_have_text("Photos 121\N{EN DASH}240 of 312")
-    asked = _asked(page)
+    asked = requests_from_now(page)
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
     _confirm(dialog).click()
@@ -426,18 +460,18 @@ def test_photos_left_in_the_holding_area(page: Page) -> None:
     expect(after.locator(".dialog-body > .stack > p").first).to_have_text(
         "3 photos are still in the Holding area:"
     )
-    assert _reasons(after) == [
+    assert reasons_in(after) == [
         (f"{TAKEN} (2)", "DSCF0003.JPG, DSCF0007.JPG"),
         (f"{HTML} (1)", "DSCF0005.JPG"),
     ]
     assert after.locator("img, b").count() == 0
     assert _buttons(after) == ["Close"]
-    expect(_toast(page)).to_have_text("Sent 309 photos to the Trash")
+    expect(toast_of(page)).to_have_text("Sent 309 photos to the Trash")
     shoot(page, "trash-stayed")
     after.get_by_role("button", name="Close").click()
     expect(page.locator("dialog")).to_have_count(0)
     expect(page.locator("main .page-count")).to_have_text("Photos 1\N{EN DASH}3 of 3")
-    assert _pages(asked())[-1] == {"batch": "12", "limit": "120"}
+    assert batch_pages(asked())[-1] == {"batch": "12", "limit": "120"}
     assert f"/api/libraries/{WEDDING}/holding" in asked()
     assert f"/api/libraries/{WEDDING}/notices" in asked()
 
@@ -450,12 +484,14 @@ def test_photos_left_in_the_holding_area(page: Page) -> None:
     after = page.locator("dialog[open]")
     expect(after.locator("h2")).to_have_text("Deleted 2 photos permanently")
     expect(after).to_contain_text("1 photo is still in the Holding area:")
-    expect(_toast(page)).to_have_text("Deleted 2 photos permanently")
+    expect(toast_of(page)).to_have_text("Deleted 2 photos permanently")
 
 
 def test_nothing_emptied_at_all(page: Page) -> None:
     """H8: with no photo emptied, no toast; only sketch P, which says so."""
-    world = _open(page, _wedding([a_batch(12, NEWEST, _held(2, 1, size=1_000_000))]))
+    world = open_holding(
+        page, wedding_copy([a_batch(12, NEWEST, held_photos(2, 1, size=1_000_000))])
+    )
     world.stay = {1: TAKEN, 2: TAKEN}
     dialog = _open_dialog(page)
     _field(dialog).fill("empty")
@@ -471,5 +507,5 @@ def test_nothing_emptied_at_all(page: Page) -> None:
     after = page.locator("dialog[open]")
     expect(after.locator("h2")).to_have_text("Culler didn't delete any photos")
     page.wait_for_timeout(300)
-    expect(_toast(page)).to_have_count(0)
-    expect(_put_back(page)).to_be_visible()
+    expect(toast_of(page)).to_have_count(0)
+    expect(put_back_button(page)).to_be_visible()

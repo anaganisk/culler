@@ -17,15 +17,18 @@ from playwright.sync_api import Browser, Page, expect
 from culler.safety.checks import HOLDING_DIR
 from culler.server import routes_remove
 from tests.browser.conftest import new_tab
-from tests.browser.helpers import a_library, only_failed_requests
+from tests.browser.helpers import (
+    a_library,
+    ended_job,
+    only_failed_requests,
+    shape_of,
+    snapshot,
+)
 from tests.browser.hold_world import HoldWorld, a_batch, held_photo
 from tests.browser.inproc import InProcess, serve_in_process
-from tests.browser.test_copies_screen_real import _shape
-from tests.browser.test_holding_real import _snapshot
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest
 from tests.test_safety_holding import FakeTrash
-from tests.test_server_jobs import _ended
 
 pytestmark = pytest.mark.browser
 
@@ -69,7 +72,7 @@ class Held:
     def ended(self, started: Json, kind: str) -> Json:
         """The job `started`, once it has ended: done, without an error."""
         assert started.get("kind") == kind, started
-        _ended(self.server.jobs)
+        ended_job(self.server.jobs)
         job: Json = self.get("/api/job")["job"]
         assert (job["id"], job["state"], job["error"]) == (started["id"], "done", None), job
         return job
@@ -96,7 +99,7 @@ def held(
         library_id = page.evaluate(POST, ["/api/libraries", {"path": str(folder)}])["id"]
         started = page.evaluate(POST, [f"/api/libraries/{library_id}/update", None])
         assert started.get("kind") == "update", started
-        _ended(server.jobs)
+        ended_job(server.jobs)
         photos = page.request.get(f"/api/libraries/{library_id}/photos?limit=120").json()
         listed = photos["photos"]
         assert len(listed) == 3
@@ -107,13 +110,13 @@ def held(
             for photo in two
             for f in page.request.get(f"/api/photos/{photo['id']}").json()["files"]
         }
-        before = _snapshot(folder)
+        before = snapshot(folder)
         marked = page.evaluate(POST, ["/api/photos/mark", {"photo_ids": ids, "mark": "set_aside"}])
         assert marked == {"changed": 2}
         plan = page.evaluate(POST, [f"/api/libraries/{library_id}/plan", {"photo_ids": ids}])
         assert plan["photo_count"] == 2, plan
         confirmed = page.evaluate(POST, [f"/api/plans/{plan['id']}/confirm", {"typed_count": 2}])
-        _ended(server.jobs)
+        ended_job(server.jobs)
         job = page.request.get("/api/job").json()["job"]
         assert (job["id"], job["state"]) == (confirmed["id"], "done"), job
         batch_id = job["result"]["batch_id"]
@@ -133,7 +136,7 @@ def _screen(app: Held, page: Page | None = None) -> Page:
 
 def _others(app: Held) -> dict[str, tuple[int, int, str]]:
     """Every file of the library but the Holding area."""
-    return _snapshot(app.folder, leave_out=app.folder / HOLDING_DIR)
+    return snapshot(app.folder, leave_out=app.folder / HOLDING_DIR)
 
 
 def _gone_from_photos(app: Held, problems: list[str]) -> None:
@@ -296,7 +299,7 @@ def test_the_fake_answers_like_the_server(
         fake_empty = fake(f"{batch}/empty", _empty_body(fake_row))
         only_failed_requests(problems)
     for real_one, fake_one in ((real_back, fake_back), (real_empty, fake_empty)):
-        assert [_shape(one) for one in fake_one] == [_shape(one) for one in real_one]
+        assert [shape_of(one) for one in fake_one] == [shape_of(one) for one in real_one]
         assert [one["kind"] for one in fake_one] == [one["kind"] for one in real_one]
         assert [one["state"] for one in fake_one] == [one["state"] for one in real_one]
     assert fake_changed == real_changed
