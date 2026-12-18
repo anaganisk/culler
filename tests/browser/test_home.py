@@ -3,6 +3,7 @@ A real library is in test_first_run.py."""
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from culler.server import errors, jobs
 from tests.browser.shots import SCHEMES, shoot
 from tests.browser.test_api import _only_failed_requests, _round_trip, _until
 from tests.browser.test_shell import LONG_NAMES, PAIRS, STICKS_OUT, WIDTHS, _css, _luminance
+from tests.fixtures.images import encode_jpeg, scene
 
 pytestmark = pytest.mark.browser
 
@@ -28,6 +30,21 @@ RECOVERY_FAILED: Final = (
     "Culler couldn't finish a move that was cut short. It tries again the next time Culler "
     "starts or looks through that folder."
 )
+
+
+Shot = tuple[int, str]  # photo id, file name
+
+
+def _shots(first: int, *names: str) -> list[Shot]:
+    return [(first + n, name) for n, name in enumerate(names)]
+
+
+# The picks of the first piles and sets, which Home shows (U14).
+SHOTS: Final = {
+    "copies": _shots(100, "IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.JPG", "IMG_0004.JPG"),
+    "burst": _shots(200, "DSC_0100.JPG", "DSC_0200.JPG", "DSC_0300.JPG", "DSC_0400.JPG"),
+    "lookalikes": _shots(300, "Beach.jpg", "Beach 2.jpg"),
+}
 
 
 def _library(library_id: int = 1, name: str = "Wedding copy", **changes: object) -> Json:
@@ -50,9 +67,10 @@ def _library(library_id: int = 1, name: str = "Wedding copy", **changes: object)
         "heic": 0,
         "closed_folders": 0,
         "last_scan": 1.5,
-        "piles": 58,  # not from GET /api/libraries, as the next two: see `World`
+        "piles": 58,  # not from GET /api/libraries, as the next three: see `World`
         "left": 58,
         "bytes_back": 1_234_000_000,
+        "shots": SHOTS,  # kind ("burst", "lookalikes", "copies") to the first piles' picks
         **changes,
     }
 
@@ -61,8 +79,10 @@ def _never(library_id: int = 1, name: str = "Wedding copy", **changes: object) -
     """One that was added, and that is all."""
     nothing = dict.fromkeys(
         ["photos", "bursts", "lookalikes", "copy_sets", "piles", "left", "bytes_back"], 0
+    )  # and no shots
+    return _library(
+        library_id, name, **{**nothing, "last_scan": None, "sorted": False, "shots": {}, **changes}
     )
-    return _library(library_id, name, **{**nothing, "last_scan": None, "sorted": False, **changes})
 
 
 def _empty(library_id: int = 1, name: str = "Wedding copy", **changes: object) -> Json:
@@ -102,8 +122,11 @@ class World:
         self.slow = slow
         self.held: list[tuple[float, Route]] = []  # questions about the libraries, and when
         self.asked = 0  # how many times the libraries were asked for
+        self.groups: list[str] = []  # the piles and copies asked for, as path?query
+        self.no_picture: set[int] = set()  # photos whose thumbnail isn't there
         page.route("**/api/libraries", self._libraries)
-        page.route(re.compile(r"/api/libraries/\d+/(piles|copies)\?limit=1$"), self._library)
+        page.route(re.compile(r"/api/libraries/\d+/(piles|copies)\?"), self._library)
+        page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route("**/api/job", self._job)
         page.route("**/api/libraries/*/update", self._update)
         page.route("**/api/job/*/stop", self._stop)
@@ -131,19 +154,49 @@ class World:
                 self._answer(self.held.pop(0)[1])
 
     def _answer(self, route: Route) -> None:
-        extra = ("piles", "left", "bytes_back")
+        extra = ("piles", "left", "bytes_back", "shots")
         rows = [{k: v for k, v in row.items() if k not in extra} for row in self.libraries]
         route.fulfill(json={"libraries": rows})
 
     def _library(self, route: Route) -> None:
-        *_, library_id, what = route.request.url.partition("?")[0].split("/")
+        """All piles are bursts here, so that a test needs to give only `piles` and `left`."""
+        path, _, query = route.request.url.partition("?")
+        self.groups.append(f"{path.partition('/api/')[2]}?{query}")
+        *_, library_id, what = path.split("/")
+        asked = dict(part.split("=") for part in query.split("&"))
         [row] = [row for row in self.libraries if row["id"] == int(library_id)]
+        kind = asked.get("kind", "copies")
+        shots = row["shots"].get(kind, [])[: int(asked["limit"])]
         if what == "piles":
-            answer = {"piles": [], "next": None, "total": row["piles"], "left": row["left"]}
+            piles = [
+                {
+                    "id": n + 1,
+                    "kind": kind,
+                    "pick_photo_id": pick,
+                    "left": True,
+                    "photos": [_photo(pick + 1000, "other.jpg"), _photo(pick, name)],
+                }
+                for n, (pick, name) in enumerate(shots)
+            ]
+            burst = kind == "burst"
+            total, left = (row["piles"], row["left"]) if burst else (0, 0)
+            answer = {"piles": piles, "next": None, "total": total, "left": left}
         else:
+            sets = [
+                {"id": n + 1, "keeper_photo_id": keeper, "photos": [_photo(keeper, name)]}
+                for n, (keeper, name) in enumerate(shots)
+            ]
             total, back = row["copy_sets"], row["bytes_back"]
-            answer = {"sets": [], "next": None, "total": total, "bytes_back": back}
+            answer = {"sets": sets, "next": None, "total": total, "bytes_back": back}
         route.fulfill(json=answer)
+
+    def _thumb(self, route: Route) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        if photo in self.no_picture:
+            nothing = {"error": {"code": "no_picture", "message": "There is no picture."}}
+            route.fulfill(status=404, json=nothing)
+        else:
+            route.fulfill(body=_picture(photo), content_type="image/jpeg")
 
     def _job(self, route: Route) -> None:
         self.polls += 1
@@ -165,6 +218,16 @@ class World:
         before = self.polls
         _until(self.page, lambda: self.polls >= before + times)
         _round_trip(self.page)
+
+
+def _photo(photo_id: int, name: str) -> Json:
+    """A photo as the piles and copies have it, with what Home uses of it."""
+    return {"id": photo_id, "name": name, "has_thumb": True}
+
+
+@functools.cache
+def _picture(seed: int) -> bytes:
+    return encode_jpeg(scene(seed, 300, 200))
 
 
 def _card(page: Page, title: str) -> Locator:
@@ -365,6 +428,7 @@ def test_what_is_known_so_far(page: Page) -> None:
         "1 file still to look at",
         "Go on",
     ]
+    shoot(page, "home-so-far")
 
 
 def test_no_library_is_sorted_yet(page: Page) -> None:
@@ -378,6 +442,7 @@ def test_no_library_is_sorted_yet(page: Page) -> None:
         "Wedding copy", "1,240 photos", "Not finished yet", "Go on",
         "2024", "1,240 photos", "Not finished yet", "Go on",
     ]  # fmt: skip
+    shoot(page, "home-not-known")
 
 
 @pytest.mark.parametrize(
@@ -488,6 +553,7 @@ def test_a_drive_that_went_away_during_an_update(page: Page) -> None:
     ]  # fmt: skip
     _until(page, lambda: message in said())
     assert _texts(_card(page, "Copies"))[1] == NOT_KNOWN  # stopped before the copies were known
+    shoot(page, "home-drive-away")
     world.libraries[0]["reachable"] = True  # plugged in again
     page.reload()
     assert _texts(row) == ["Wedding copy", "1,240 photos", "Not finished yet", "Go on"]
@@ -585,6 +651,137 @@ def test_while_another_kind_of_job_runs(page: Page) -> None:
     expect(page.get_by_text(BUSY)).to_have_count(0)
 
 
+# --- Photos on Home (U14) -----------------------------------------------------------------
+
+
+def _pictures(card: Locator) -> list[Json]:
+    return list(
+        card.locator("img").evaluate_all("""(images) => images.map((img) => ({
+          alt: img.alt, src: new URL(img.src).pathname, loading: img.loading,
+          shown: img.complete && img.naturalWidth > 0,
+        }))""")
+    )
+
+
+def _all_shown(card: Locator, page: Page) -> None:
+    _until(page, lambda: all(p["shown"] for p in _pictures(card)))
+
+
+def test_photos_on_home(page: Page) -> None:
+    """One from each of the first piles or sets: our pick, or the copy Culler keeps."""
+    world = World(page, _library())
+    world.open()
+    copies = _card(page, "Copies")
+    _all_shown(copies, page)
+    assert _pictures(copies) == [
+        {"alt": name, "src": f"/api/photos/{photo}/thumb", "loading": "lazy", "shown": True}
+        for photo, name in SHOTS["copies"]
+    ]
+    assert [p["alt"] for p in _pictures(_card(page, "Bursts"))] == [
+        name for _, name in SHOTS["burst"]
+    ]
+    assert [p["alt"] for p in _pictures(_card(page, "Lookalikes"))] == ["Beach.jpg", "Beach 2.jpg"]
+    assert _texts(copies) == ["Copies", "124", "photos you have more than once", SOON]
+    expect(page.locator("main a")).to_have_count(0)  # not links yet
+    expect(page.locator("main img").first).not_to_have_attribute("style", re.compile("."))
+    # A small limit, from the endpoints there are.
+    assert sorted(set(world.groups)) == [
+        "libraries/1/copies?limit=4",
+        "libraries/1/piles?kind=burst&limit=4",
+        "libraries/1/piles?kind=lookalikes&limit=4",
+    ]
+    shoot(page, "home-photos")
+
+
+@pytest.mark.parametrize("width", [1440, 1024, 800])
+def test_where_the_photos_go(page: Page, width: int) -> None:
+    """At the right of the number when there is room, else under the text. 3:2, radius 9, on
+    the mat, with nothing over them."""
+    page.set_viewport_size({"width": width, "height": 900})
+    World(page, _library()).open()
+    card = _card(page, "Copies")
+    _all_shown(card, page)
+    big = card.locator(".big").bounding_box()
+    line = card.get_by_text(SOON).bounding_box()
+    shots = card.locator("img")
+    boxes = [shots.nth(n).bounding_box() for n in range(4)]
+    assert big and line and all(boxes)
+    first = boxes[0]
+    assert first is not None
+    if width == 1440:
+        assert first["x"] > big["x"] + big["width"]  # at the right of the number
+        assert first["y"] < line["y"] + line["height"]
+    else:
+        assert first["y"] > line["y"] + line["height"]  # under the text
+    assert {round(b["y"]) for b in boxes if b} == {round(first["y"])}  # one row
+    for box in boxes:
+        assert box is not None
+        assert box["width"] / box["height"] == pytest.approx(1.5, abs=0.03)
+    frame = shots.first.locator("xpath=..")
+    assert _css_of(frame, "border-radius") == "9px"
+    mat = page.evaluate("getComputedStyle(document.body).getPropertyValue('--photo-mat')")
+    assert _css_of(frame, "background-color") == _rgb(mat)
+    assert _css_of(shots.first, "opacity") == "1"
+    assert page.evaluate(STICKS_OUT) == []
+
+
+def _css_of(locator: Locator, name: str) -> str:
+    return str(locator.evaluate("(node, name) => getComputedStyle(node)[name]", name))
+
+
+def _rgb(hex_colour: str) -> str:
+    value = hex_colour.strip().lstrip("#")
+    red, green, blue = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgb({red}, {green}, {blue})"
+
+
+def test_a_missing_photo_leaves_no_gap(page: Page, problems: list[str]) -> None:
+    """Not there in the cache, or never made: no broken picture, and the others close up."""
+    world = World(page, _library())
+    world.no_picture = {101}
+    world.libraries[0]["shots"] = {
+        **SHOTS,
+        "burst": [(200, "DSC_0100.JPG")],
+    }
+    page.route(
+        re.compile(r"/api/libraries/1/piles\?kind=burst"),
+        lambda route: route.fulfill(
+            json={
+                "piles": [
+                    {"id": 1, "kind": "burst", "pick_photo_id": 200, "left": True,
+                     "photos": [{**_photo(200, "DSC_0100.JPG"), "has_thumb": False}]},
+                ],
+                "next": None, "total": 58, "left": 58,
+            }
+        ),
+    )  # fmt: skip
+    world.open()
+    copies = _card(page, "Copies")
+    _until(page, lambda: len(_pictures(copies)) == 3)
+    _all_shown(copies, page)
+    assert [p["alt"] for p in _pictures(copies)] == ["IMG_0001.JPG", "IMG_0003.JPG", "IMG_0004.JPG"]
+    expect(_card(page, "Bursts").locator("img")).to_have_count(0)
+    expect(_card(page, "Bursts").locator(".shots")).to_have_count(0)  # no empty row either
+    _only_failed_requests(problems)
+
+
+def test_only_photos_of_what_is_final(page: Page) -> None:
+    """From the sorted libraries in order, four at most in all (U12)."""
+    one = _library(shots={"copies": _shots(100, "a.jpg", "b.jpg")})
+    other = _library(2, "2024", sorted=False, shots={"copies": _shots(200, "c.jpg")})
+    third = _library(3, "Trips", shots={"copies": _shots(300, "d.jpg", "e.jpg", "f.jpg")})
+    world = World(page, one, other, third)
+    world.open()
+    copies = _card(page, "Copies")
+    _all_shown(copies, page)
+    assert [p["alt"] for p in _pictures(copies)] == ["a.jpg", "b.jpg", "d.jpg", "e.jpg"]
+    assert not any("libraries/2/" in asked for asked in world.groups)  # nothing to show
+    world.libraries = [{**one, "sorted": False}, other]
+    page.reload()
+    expect(copies).to_contain_text(NOT_KNOWN)
+    expect(page.locator("main img")).to_have_count(0)
+
+
 # --- Analysing ---------------------------------------------------------------------------
 
 
@@ -628,6 +825,8 @@ def test_the_steps(page: Page, job: Json, heading: str, line: str, share: float 
     )
     expect(_card(page, "Nothing is deleted until you say so")).to_be_visible()
     assert 2 <= _card(page, "What happens next").get_by_role("listitem").count() <= 3
+    if heading == "Comparing copies" and share:
+        shoot(page, "analysing-compare")
 
 
 def test_the_numbers_move_and_the_button_stays(page: Page) -> None:
@@ -810,7 +1009,7 @@ def test_nothing_is_drawn_twice(page: Page) -> None:
     world = World(page, _library())
     world.open()
     page.evaluate("window.card = document.querySelector('main .card')")
-    with page.expect_response("**/copies?limit=1"):
+    with page.expect_response("**/copies?limit=4"):
         page.evaluate("async () => (await import('/app/js/router.js')).go('home')")
     _round_trip(page)
     assert page.evaluate("window.card === document.querySelector('main .card')")
@@ -832,7 +1031,7 @@ def test_an_old_answer_never_replaces_a_newer_one(page: Page) -> None:
     page.evaluate(go)
     expect(_card(page, "Copies").locator(".big")).to_have_text("3")
     old = {k: v for k, v in _library().items() if k not in ("piles", "left", "bytes_back")}
-    with page.expect_response("**/copies?limit=1"):
+    with page.expect_response("**/copies?limit=4"):
         slow.pop().fulfill(json={"libraries": [old]})
     _round_trip(page)
     expect(_card(page, "Copies").locator(".big")).to_have_text("3")
@@ -999,3 +1198,5 @@ def test_tab_reaches_every_button(page: Page) -> None:
         outline = [_css(page, ":focus", f"outline-{name}") for name in ("width", "offset")]
         assert outline == ["2px", "2px"]
     assert reached == ["look-1", "look-2", "add"]
+    page.locator("#look-1").focus()
+    shoot(page, "home-focus")

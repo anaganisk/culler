@@ -18,7 +18,7 @@ from culler.server import folders, guard, jobs
 from tests.browser.conftest import SLOW_CULLER, new_tab, running_culler
 from tests.browser.shots import shoot
 from tests.browser.test_api import GONE, _only_failed_requests, _round_trip, _until
-from tests.browser.test_home import HTML, _card, _listen, _texts
+from tests.browser.test_home import HTML, _all_shown, _card, _listen, _texts
 from tests.browser.test_shell import LONG_NAMES, STICKS_OUT, WIDTHS
 from tests.fixtures import assert_in_temp
 from tests.fixtures.images import encode_jpeg, scene
@@ -195,6 +195,11 @@ def test_from_first_run_to_home(app: App, synthetic_library: Manifest, gate: Pat
     assert _texts(_card(page, "Space you'll get back"))[1] == f"{round(size / 1000)} KB"
     piles = row["bursts"] + row["lookalikes"]
     assert _texts(_card(page, "Still climbing"))[1] == f"0% done. {piles} piles to go."
+    # The photos of the first piles and sets, from the real thumbnails (U14).
+    for title, many in (("Copies", len(m.copy_sets)), ("Bursts", row["bursts"])):
+        card = _card(page, title)
+        expect(card.locator("img")).to_have_count(min(many, 4))
+        _all_shown(card, page)
     shoot(page, "home-real")
 
 
@@ -669,6 +674,7 @@ def test_drives_by_their_names(page: Page) -> None:
     expect(dialog.locator(".picker-path")).to_have_text("Drives")
     assert _rows(dialog) == ["Macintosh HD", "Backup", "Card"]
     _until(page, lambda: said() == ["Drives, 3 drives"])
+    shoot(page, "picker-drives")
     dialog.get_by_role("button", name="Backup", exact=True).press("Enter")
     expect(dialog.locator(".picker-path")).to_have_text("/Volumes/Backup")
     assert disk.asked[-1] == "/Volumes/Backup"
@@ -685,6 +691,7 @@ def test_drives_that_cant_be_listed(page: Page, problems: list[str]) -> None:
     dialog.get_by_role("button", name="Drives").press("Enter")
     expect(dialog.locator(".picker-message")).to_have_text(folders.NO_DRIVES)
     _until(page, lambda: said() == [folders.NO_DRIVES])
+    shoot(page, "picker-no-drives")
     expect(dialog.locator(".picker-path")).to_have_text("/Users/ana")
     assert _rows(dialog) == ["Music", "Pictures"]
     dialog.get_by_role("button", name="Use this folder").press("Enter")

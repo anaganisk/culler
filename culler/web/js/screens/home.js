@@ -7,6 +7,7 @@ import { oneAtATime } from "../ui.js";
 const NOT_KNOWN = "Not known yet. Culler hasn't finished looking.";
 const BUSY = "Culler is busy with something else. You can go on when it's done.";
 const SOON = "You can go through them here soon.";
+const SHOTS = 4; // photos on each large card, at most (U14)
 /** Said and shown when finishing a move that was cut short failed as Culler started. */
 export const RECOVERY_FAILED =
   "Culler couldn't finish a move that was cut short. It tries again the next time Culler " +
@@ -23,6 +24,8 @@ export const RECOVERY_FAILED =
 export function home({ libraries, job, busy, onLook, onAdd }) {
   const sorted = libraries.filter((library) => library.sorted);
   const sum = (name, of = sorted) => of.reduce((total, library) => total + library[name], 0);
+  // The first photos of a kind, from the sorted libraries in order.
+  const shots = (kind) => sorted.flatMap((library) => library.shots[kind] ?? []).slice(0, SHOTS);
   const finished = sorted.length === libraries.length;
   const known = finished ? "final" : sorted.length > 0 ? "so far" : "not known";
   const title = el("h1", { class: "visually-hidden" }, "Home");
@@ -36,15 +39,15 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
     el(
       "div",
       { class: "hero span-7 rows-2 roomy" },
-      countCard("Copies", sum("copy_sets"), known, [
+      countCard("Copies", sum("copy_sets"), known, shots("copies"), [
         "photo you have more than once",
         "photos you have more than once",
       ]),
-      countCard("Bursts", sum("bursts"), known, [
+      countCard("Bursts", sum("bursts"), known, shots("burst"), [
         "time you took several shots in a row",
         "times you took several shots in a row",
       ]),
-      countCard("Lookalikes", sum("lookalikes"), known, [
+      countCard("Lookalikes", sum("lookalikes"), known, shots("lookalikes"), [
         "pile of photos that look nearly the same",
         "piles of photos that look nearly the same",
       ]),
@@ -66,16 +69,35 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
 const shows = (n, known) => known === "final" || (known === "so far" && n > 0);
 const soFar = (known) => (known === "so far" ? ", so far" : "");
 
-function countCard(title, n, known, [one, many]) {
+function countCard(title, n, known, photos, [one, many]) {
   const shown = shows(n, known);
+  const pictures = shown ? photos : [];
   return el(
     "section",
-    { class: "card count" },
-    el("h2", {}, title),
-    shown && el("p", { class: "big" }, number(n)),
-    el("p", {}, shown ? `${n === 1 ? one : many}${soFar(known)}` : NOT_KNOWN),
-    el("p", { class: "note" }, SOON),
+    { class: pictures.length ? "card count with-shots" : "card count" },
+    el(
+      "div",
+      { class: "count-text" },
+      el("h2", {}, title),
+      shown && el("p", { class: "big" }, number(n)),
+      el("p", {}, shown ? `${n === 1 ? one : many}${soFar(known)}` : NOT_KNOWN),
+      el("p", { class: "note" }, SOON),
+    ),
+    pictures.length > 0 && el("ul", { class: "shots" }, ...pictures.map(thumbnail)),
   );
+}
+
+/** A small photo (docs/DESIGN.md §7, shot thumbnail). One that can't be had leaves no trace. */
+function thumbnail({ id, name }) {
+  const item = el("li", { class: "shot" });
+  const img = el("img", {
+    alt: name,
+    loading: "lazy",
+    onerror: () => item.remove(),
+    src: `/api/photos/${id}/thumb`,
+  });
+  item.append(img);
+  return item;
 }
 
 function noPhotosCard({ libraries, busy, onAdd }) {
