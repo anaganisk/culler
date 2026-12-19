@@ -181,7 +181,8 @@ OLD_PAGE: Final = {"error": {"code": "old_page", "message": guard.OLD_PAGE}}
 def answer_rate(route: Route, find: Callable[[int], Json | None]) -> None:
     """POST /api/photos/rate as the server answers it (routes_decide.rate): 403 without the
     launch token, 422 for a body NewRating refuses, 404 with nothing changed if a photo isn't
-    there (`find` gives None), else every photo gets the stars and 200 {changed}."""
+    there (`find` gives None), else every photo gets the stars and 200 {changed}: how many
+    photos had other stars before (marks.rate_photos counts only the rows it changes)."""
     if "x-culler-token" not in route.request.headers:
         route.fulfill(status=403, json=OLD_PAGE)
         return
@@ -198,11 +199,13 @@ def answer_rate(route: Route, find: Callable[[int], Json | None]) -> None:
     if not good:
         route.fulfill(status=422, json=RATE_INVALID)
         return
-    photos = [find(photo_id) for photo_id in ids]
+    photos = [find(photo_id) for photo_id in dict.fromkeys(ids)]  # each photo once
     if any(photo is None for photo in photos):
         route.fulfill(status=404, json=RATE_NOT_FOUND)
         return
+    changed = 0
     for photo in photos:
         assert photo is not None
+        changed += photo["rating"] != body["rating"]
         photo["rating"] = body["rating"]
-    route.fulfill(json={"changed": len(ids)})
+    route.fulfill(json={"changed": changed})

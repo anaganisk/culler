@@ -72,8 +72,10 @@ def test_stars_in_a_real_library(culler: tuple[App, str]) -> None:
 
 
 def _asks(photo_id: int) -> list[dict[str, Any]]:
-    """The bodies of POST /api/photos/rate: one that is done, then four refusals."""
+    """The bodies of POST /api/photos/rate: one that is done, the same again (nothing changes),
+    then four refusals."""
     return [
+        {"photo_ids": [photo_id], "rating": 3},
         {"photo_ids": [photo_id], "rating": 3},
         {"photo_ids": [photo_id, 999_999], "rating": 3},
         {"photo_ids": [photo_id], "rating": 6},
@@ -98,8 +100,8 @@ def test_the_fake_answers_like_the_server(
     first = app.get(f"/api/libraries/{library['id']}/photos?limit=1")["photos"][0]
     real, real_403 = _answers(app.page, first["id"])
     only_failed_requests(problems)  # the refusals
-    assert real[0] == {"changed": 1}
-    assert [answer["status"] for answer in real[1:]] == [404, 422, 422, 422]
+    assert real[:2] == [{"changed": 1}, {"changed": 0}]  # only a rating that changes counts
+    assert [answer["status"] for answer in real[2:]] == [404, 422, 422, 422]
     assert real_403[0] == 403
     assert isinstance(first["rating"], int)
 
@@ -122,8 +124,8 @@ def test_the_fake_answers_like_the_server(
             fake, fake_403 = _answers(page, photo_id)
             listed = photos_of(page.evaluate(GET, listing))
             only_failed_requests(problems)
-        assert fake[0] == real[0], name
-        assert fake[1:] == real[1:], name
+        assert fake[:2] == real[:2], name
+        assert fake[2:] == real[2:], name
         assert fake_403 == real_403, name
         assert listed and all(type(photo["rating"]) is int for photo in listed), name
         assert listed[0]["rating"] in (0, 3), name
