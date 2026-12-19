@@ -159,15 +159,37 @@ def test_a_round_trip_leaves_the_library_as_it_was(culler: tuple[App, str]) -> N
     assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
 
 
-def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
+def _seen_running(page: Page) -> None:
+    """The page asks for the job once while the move still runs, as on a slow computer (the
+    Windows CI flake, G12): the first answer that has the move done says it runs."""
+    once = [True]
+
+    def answer(route: Route) -> None:
+        response = route.fetch()
+        job = response.json()["job"]
+        if once[0] and job and job["kind"] == "move" and job["state"] == "done":
+            once[0] = False
+            route.fulfill(response=response, json={"job": {**job, "state": "running"}})
+        else:
+            route.fulfill(response=response)
+
+    page.route("**/api/job", answer)
+
+
+@pytest.mark.parametrize("seen", [False, True], ids=["move-unseen", "move-seen-running"])
+def test_a_press_outlasts_a_redraw(culler: tuple[App, str], seen: bool) -> None:
     """A redraw that lands while Put them back is held down doesn't swallow the click (the
     Linux CI flake, DECISIONS 2026-12-19). After a move, the counts come back a moment after
     the batch is shown, and the screen draws again with them: here they are held until the
     button is down, and the draw comes in the same task as the new count on the pill. They are
     held at their last step, answered already, so the press waits on no server: a press is held
-    back for 1.5 s at most (HOLD_AT_MOST), less than a slow runner may take to answer."""
+    back for 1.5 s at most (HOLD_AT_MOST), less than a slow runner may take to answer.
+    `seen`: the page saw the move run. Its end, which the screen hears from the dialog, turns
+    the new batch's buttons on without waiting for the counts (G12)."""
     app, _ = culler
     page = app.page
+    if seen:
+        _seen_running(page)
     [library] = app.get("/api/libraries")["libraries"]
     two = _loose(app, f"/api/libraries/{library['id']}")[:2]
     _set_aside(page, [p["id"] for p in two])
@@ -194,6 +216,7 @@ def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
     pill = page.locator("nav .nav-pill[aria-current=page]")
     assert "2 photos" not in (pill.text_content() or "")
     button = page.locator("main .batch-row").get_by_role("button", name="Put them back")
+    expect(button).not_to_have_attribute("aria-disabled", "true")  # a press of it does something
     box = button.bounding_box()
     assert box is not None
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)

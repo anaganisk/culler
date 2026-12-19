@@ -334,6 +334,9 @@ export function openHolding({
   /** The Move or Send to Trash dialog is through, or wants what is shown loaded again (H7). */
   function afterDialog(ended) {
     if (closed) return;
+    // The screen hears of the job from main.js only once the counts are in again, which may
+    // take a while: until then the job it saw run would keep the buttons off (G12).
+    if (ended && ended.id === job?.id && !isRunning(ended)) job = ended;
     if (ended?.state === "done" && ended.result?.batch_id != null) wanted = ended.result.batch_id;
     changed();
     loadBatches();
