@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
+from culler.analyze import cache as cache_mod
 from culler.analyze import runner
 from culler.analyze.cache import cache_dir, write_jpeg
 from culler.analyze.decode import DecodeError, DecoderMissing, decode
@@ -546,6 +547,98 @@ def test_concurrent_cache_writes_of_one_key(tmp_path: Path) -> None:
     with Image.open(folder / "1-abcd.jpg") as img:
         img.load()
         assert img.size[1] == 300
+
+
+class _ReplaceFails:
+    """Windows rules for `write_jpeg`: `Path.replace` refuses `times` times (None: always)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, error: OSError, times: int | None) -> None:
+        self.calls = 0
+        self.sleeps: list[float] = []
+        real = Path.replace
+        outer = self
+
+        def replace(path: Path, target: Any) -> Path:
+            outer.calls += 1
+            if times is None or outer.calls <= times:
+                raise error
+            return real(path, target)
+
+        monkeypatch.setattr(cache_mod, "_WINDOWS", True)
+        monkeypatch.setattr(cache_mod, "_sleep", self.sleeps.append)
+        monkeypatch.setattr(Path, "replace", replace)
+
+
+def _leftovers(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.iterdir())
+
+
+def test_a_thumbnail_write_on_windows_retries_a_busy_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    assert_in_temp(root)
+    rel = "thumbs/00/1-abcd.jpg"
+    fails = _ReplaceFails(monkeypatch, PermissionError(13, "in use"), 2)
+    write_jpeg(root, rel, Image.new("RGB", (40, 30), (9, 9, 9)))
+    assert fails.calls == 3
+    assert len(fails.sleeps) == 2
+    assert all(0.02 <= s <= 0.1 for s in fails.sleeps)
+    assert _leftovers(root / "thumbs" / "00") == ["1-abcd.jpg"]
+    with Image.open(root / rel) as img:
+        assert img.size == (40, 30)
+
+
+def test_a_busy_thumbnail_that_is_already_there_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    assert_in_temp(root)
+    rel = "thumbs/00/1-abcd.jpg"
+    write_jpeg(root, rel, Image.new("RGB", (40, 30), (9, 9, 9)))
+    before = (root / rel).read_bytes()
+    fails = _ReplaceFails(monkeypatch, PermissionError(13, "in use"), None)
+    write_jpeg(root, rel, Image.new("RGB", (80, 60), (200, 9, 9)))
+    assert fails.calls == 5
+    assert (root / rel).read_bytes() == before
+    assert _leftovers(root / "thumbs" / "00") == ["1-abcd.jpg"]
+
+
+def test_a_busy_thumbnail_that_is_not_there_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    assert_in_temp(root)
+    fails = _ReplaceFails(monkeypatch, PermissionError(13, "in use"), None)
+    with pytest.raises(PermissionError):
+        write_jpeg(root, "thumbs/00/1-abcd.jpg", Image.new("RGB", (40, 30)))
+    assert fails.calls == 5
+    assert _leftovers(root / "thumbs" / "00") == []
+
+
+def test_a_full_disk_is_not_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "cache"
+    assert_in_temp(root)
+    fails = _ReplaceFails(monkeypatch, OSError(errno.ENOSPC, "No space left"), None)
+    with pytest.raises(OSError) as raised:
+        write_jpeg(root, "thumbs/00/1-abcd.jpg", Image.new("RGB", (40, 30)))
+    assert raised.value.errno == errno.ENOSPC
+    assert fails.calls == 1
+    assert fails.sleeps == []
+    assert _leftovers(root / "thumbs" / "00") == []
+
+
+def test_a_busy_file_is_not_retried_off_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    assert_in_temp(root)
+    fails = _ReplaceFails(monkeypatch, PermissionError(13, "no"), None)
+    monkeypatch.setattr(cache_mod, "_WINDOWS", False)
+    with pytest.raises(PermissionError):
+        write_jpeg(root, "thumbs/00/1-abcd.jpg", Image.new("RGB", (40, 30)))
+    assert fails.calls == 1
+    assert _leftovers(root / "thumbs" / "00") == []
 
 
 # --- The disk refuses, or the picture is damaged -------------------------------------------------
