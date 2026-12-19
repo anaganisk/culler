@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,14 +26,38 @@ class CacheError(Exception):
 
 
 @dataclass(frozen=True)
+class Checked:
+    """A photo's measured file as checked on the disk just now."""
+
+    file_id: int
+    path: Path
+    role: str
+    seen: os.stat_result  # its lstat: a plain file
+
+
+@dataclass(frozen=True)
 class _Source:
     path: Path
     role: str
     rel: str  # where its preview goes, relative to the cache folder
 
 
-def _source(catalog: Catalog, photo_id: int) -> _Source:
-    """The file to show, checked on the disk now. Raises as `preview_path` does."""
+@contextmanager
+def reading(photo_id: int) -> Iterator[None]:
+    """Turns the disk's errors into the ones `preview_path` raises."""
+    try:
+        yield
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise KeyError(f"Photo {photo_id} is missing: {exc}") from exc
+    except PermissionError as exc:
+        raise DecodeError(Reasons.NO_ACCESS) from exc
+    except OSError as exc:
+        raise DecodeError(f"Couldn't read the file: {exc.strerror or exc}") from exc
+
+
+def checked_file(catalog: Catalog, photo_id: int) -> Checked:
+    """The photo's measured file, checked on the disk now: not held, no link from its
+    library's root down, inside the library, a plain file. Raises as `preview_path` does."""
     found = source_file(catalog, photo_id)
     row = None
     if found is not None:
@@ -48,20 +75,29 @@ def _source(catalog: Catalog, photo_id: int) -> _Source:
         if no_access(root, rel_path):
             raise DecodeError(Reasons.NO_ACCESS)
         raise KeyError(f"Photo {photo_id} is behind a link or outside its library")
-    try:
+    with reading(photo_id):
         # Looked at before it is opened: opening a named pipe would wait for ever.
-        if not stat.S_ISREG(extended(path).lstat().st_mode):
-            raise KeyError(f"Photo {photo_id} isn't a plain file")
-        return _Source(path, role, cache_rel("previews", file_id, quick_hash(path)))
-    except (FileNotFoundError, NotADirectoryError) as exc:
-        raise KeyError(f"Photo {photo_id} is missing: {exc}") from exc
-    except PermissionError as exc:
-        raise DecodeError(Reasons.NO_ACCESS) from exc
-    except OSError as exc:
-        raise DecodeError(f"Couldn't read the file: {exc.strerror or exc}") from exc
+        seen = extended(path).lstat()
+    if not stat.S_ISREG(seen.st_mode):
+        raise KeyError(f"Photo {photo_id} isn't a plain file")
+    return Checked(file_id, path, role, seen)
 
 
-def _exists(path: Path) -> bool:
+def cache_key(kind: str, checked: Checked, photo_id: int) -> str:
+    """Where a picture of this file goes, relative to the cache folder. Reads the file's quick
+    hash, so a changed file gets a new one. Raises as `preview_path` does."""
+    with reading(photo_id):
+        return cache_rel(kind, checked.file_id, quick_hash(checked.path))
+
+
+def _source(catalog: Catalog, photo_id: int) -> _Source:
+    """The file to show, checked on the disk now. Raises as `preview_path` does."""
+    checked = checked_file(catalog, photo_id)
+    return _Source(checked.path, checked.role, cache_key("previews", checked, photo_id))
+
+
+def exists(path: Path) -> bool:
+    """Whether a cached picture is there; False if Culler can't look."""
     try:
         return path.exists()
     except OSError:  # can't look: writing there says why
@@ -71,7 +107,7 @@ def _exists(path: Path) -> bool:
 def cached_preview(catalog: Catalog, photo_id: int) -> Path | None:
     """Path of the photo's preview if it was made already. Raises as `preview_path` does."""
     target = cache_dir().joinpath(*_source(catalog, photo_id).rel.split("/"))
-    return target if _exists(target) else None
+    return target if exists(target) else None
 
 
 def preview_path(catalog: Catalog, photo_id: int) -> Path:
@@ -84,12 +120,12 @@ def preview_path(catalog: Catalog, photo_id: int) -> Path:
     source = _source(catalog, photo_id)
     root = cache_dir()
     target = root.joinpath(*source.rel.split("/"))
-    if not _exists(target):
+    if not exists(target):
         image = decode(source.path, source.role, PREVIEW_EDGE).image
         # Written once, never replaced: another request may be reading it, and Windows
         # refuses to replace an open file.
         with _writing:
-            if not _exists(target):
+            if not exists(target):
                 try:
                     write_jpeg(root, source.rel, image, quality=88)
                 except OSError as exc:
