@@ -7,16 +7,18 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, BinaryIO, Final, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi import Path as InPath
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, StrictStr
+from starlette.types import Receive, Scope, Send
 
 from culler import __version__
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import DecodeError
+from culler.analyze.full import cached_full, full_path, full_source, open_checked
 from culler.analyze.preview import CacheError, cached_preview, preview_path
 from culler.catalog import browse
 from culler.catalog.browse import PhotoCard, PhotoPage, PileKind
@@ -48,6 +50,9 @@ Month = Annotated[str | None, Query(pattern=r"^(\d{4}-(0[1-9]|1[0-2]))?$")]
 PileLimit = Annotated[int, Query(ge=1, le=100)]
 
 Show = Literal["all", "keep", "set_aside", "none"]
+
+_PICTURE_HEADERS: Final[Mapping[str, str]] = {"Cache-Control": "private, no-cache"}
+_PIECE: Final = 64 * 1024  # a full-size picture is streamed in pieces of this many bytes
 
 Json = dict[str, object]
 
@@ -90,16 +95,49 @@ def _page_json(page: PhotoPage) -> Json:
     return {"photos": photos, "next": page.next, "total": page.total}
 
 
-def _picture(path: Path) -> Response:
-    """A JPEG from the cache folder, and from nowhere else whatever the path says."""
+def _cached(path: Path) -> Path:
+    """The file, resolved, if it is in the cache folder: from nowhere else whatever the path
+    says. Raises ApiError 404 if it isn't there."""
     try:
         real = path.resolve(strict=True)
         if real.is_relative_to(cache_dir().resolve()):
-            headers = {"Cache-Control": "private, no-cache"}
-            return Response(real.read_bytes(), media_type="image/jpeg", headers=headers)
+            return real
     except (OSError, RuntimeError, ValueError):  # gone, not a file, or no path at all
         pass
     raise ApiError(404, "no_picture", NO_PICTURE)
+
+
+def _picture(path: Path) -> Response:
+    """A JPEG from the cache folder."""
+    try:
+        data = _cached(path).read_bytes()
+    except OSError as exc:  # gone since, or not a file
+        raise ApiError(404, "no_picture", NO_PICTURE) from exc
+    return Response(data, media_type="image/jpeg", headers=_PICTURE_HEADERS)
+
+
+class _Streamed(StreamingResponse):
+    """An open JPEG, sent in pieces as it is read, and closed when the answer ends or the
+    client goes away."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
+        pieces = iter(lambda: file.read(_PIECE), b"")
+        super().__init__(pieces, media_type="image/jpeg", headers=_PICTURE_HEADERS)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._file.close()
+
+
+def _streamed(path: Path) -> Response:
+    """A full-size picture from the cache folder, streamed."""
+    try:
+        return _Streamed(_cached(path).open("rb"))
+    except OSError as exc:  # gone since (trimmed), or not a file
+        raise ApiError(404, "no_picture", NO_PICTURE) from exc
 
 
 def router(ctx: ServerContext) -> APIRouter:
@@ -214,6 +252,31 @@ def router(ctx: ServerContext) -> APIRouter:
             log.warning("Can't save a preview: %s", exc)
             raise ApiError(503, "cache_full", CACHE_FULL) from exc
         return _picture(path)
+
+    @api.get("/photos/{photo_id}/full")
+    def full(photo_id: Id) -> Response:
+        """The photo at full size: a JPEG passed on as it is, anything else made once."""
+        with _found():
+            browse.is_held(catalog.conn, photo_id)  # only to know that the photo is there
+        try:
+            original = full_source(catalog, photo_id)
+            if original is not None:
+                # Opened again, and streamed only if it is still the file checked (KeyError).
+                return _Streamed(open_checked(original))
+            path = cached_full(catalog, photo_id)
+            if path is None:
+                with ctx.previews.turn():  # looks at the file again: it may have waited
+                    path = full_path(catalog, photo_id)
+        except KeyError as exc:  # held, gone, replaced, or not safe to open
+            raise ApiError(404, "no_picture", NO_PICTURE) from exc
+        except DecodeError as exc:
+            raise ApiError(422, "unreadable", str(exc)) from exc
+        except PicturesBusy as exc:
+            raise ApiError(503, "busy_pictures", str(exc)) from exc
+        except CacheError as exc:
+            log.warning("Can't save a full-size picture: %s", exc)
+            raise ApiError(503, "cache_full", CACHE_FULL) from exc
+        return _streamed(path)
 
     @api.get("/libraries/{library_id}/piles")
     def piles(

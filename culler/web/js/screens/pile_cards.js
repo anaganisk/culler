@@ -39,13 +39,27 @@ export function shortNames(photos) {
 }
 
 /** ["our pick", "kept"]: what a photo is, in words. */
-function states(photo, pick) {
+export function states(photo, pick) {
   const state = [
     photo.id === pick && "our pick",
     photo.mark === "keep" && "kept",
     photo.mark === "set_aside" && "set aside",
   ];
   return state.filter(Boolean);
+}
+
+/**
+ * B4's caption under a shot, and how the shots card draws it: `text` is the note Culler gave it
+ * ("" without one), `kind` "pick" for our pick, else "note", and `mark` the user's own: "kept",
+ * "set-aside" or null.
+ */
+export function captionOf(photo, pile) {
+  const marks = { keep: "kept", set_aside: "set-aside" };
+  return {
+    text: photo.note ?? "",
+    kind: photo.id === pile.pick_photo_id ? "pick" : "note",
+    mark: marks[photo.mark] ?? null,
+  };
 }
 
 /** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
@@ -125,16 +139,27 @@ export function thumbnail(photo, alt, { lazy = false } = {}) {
  * `overlay` what lies on the picture, such as the sharp areas. `message` takes the place of the
  * reason when the photo can't be shown, and `more` follows it. `tools` go at the right of the
  * reason line. `name`, in bold before the reason, is the file name without its extension unless
- * given.
+ * given. `onOpen`: a click on the picture opens Full screen, as the button does (F12; the
+ * button is the way for the keyboard).
  */
-export function photoCard({ photo, pick, picture, overlay, message, more, tools = [], name }) {
+export function photoCard({
+  photo,
+  pick,
+  picture,
+  overlay,
+  message,
+  more,
+  tools = [],
+  name,
+  onOpen,
+}) {
   return el(
     "section",
     { class: "card span-7 rows-3 roomy pile-photo" },
     el("h2", { class: "visually-hidden" }, "The photo on show"),
     el(
       "div",
-      { class: "photo-frame" },
+      { class: onOpen ? "photo-frame opens" : "photo-frame", onclick: onOpen ?? null },
       picture,
       overlay,
       photo.id === pick && el("span", { class: "pill pill-pick" }, "Our pick"),
@@ -191,6 +216,24 @@ export function sharpButton({ on, off, onToggle }) {
   return button;
 }
 
+/** "Full screen" (F12): a small pill in the reason row or beside a selected photo's name. */
+export function fullScreenButton(onOpen) {
+  return el(
+    "button",
+    { class: "btn btn-small", id: "full-screen", type: "button", onclick: onOpen },
+    "Full screen",
+  );
+}
+
+/** "Compare" (F12), after "Full screen" where there are photos to compare. */
+export function compareButton(onOpen) {
+  return el(
+    "button",
+    { class: "btn btn-small", id: "compare", type: "button", onclick: onOpen },
+    "Compare",
+  );
+}
+
 /** A small pill such as Back or Next pile: off (`aria-disabled`) without an `action`. */
 export function moveButton(id, label, action) {
   const button = el(
@@ -231,12 +274,8 @@ export function titleCard({ place, total, words, onBack, onNext }) {
 export function shotsCard({ pile, shown, onChoose }) {
   const names = shortNames(pile.photos);
   const shots = pile.photos.map((photo) => {
-    const look = [
-      "pile-shot",
-      photo.id === pile.pick_photo_id && "pick",
-      photo.mark === "keep" && "kept",
-      photo.mark === "set_aside" && "set-aside",
-    ];
+    const caption = captionOf(photo, pile);
+    const look = ["pile-shot", caption.kind === "pick" && "pick", caption.mark];
     const button = el(
       "button",
       {
@@ -245,7 +284,7 @@ export function shotsCard({ pile, shown, onChoose }) {
         type: "button",
         // One name, said once: the picture inside has none of its own (alt="").
         "aria-label": buttonName(
-          [names.get(photo.id), photo.note],
+          [names.get(photo.id), caption.text],
           [stem(photo.name), ...states(photo, pile.pick_photo_id)],
         ),
         "aria-pressed": String(photo.id === shown),
@@ -255,11 +294,11 @@ export function shotsCard({ pile, shown, onChoose }) {
         "span",
         { class: "pile-shot-frame" },
         thumbnail(photo, ""),
-        photo.mark === "keep" && el("span", { class: "shot-badge" }, check()),
+        caption.mark === "kept" && el("span", { class: "shot-badge" }, check()),
       ),
       el("span", { class: "pile-shot-bar" }),
       el("span", { class: "pile-shot-name" }, names.get(photo.id)),
-      el("span", { class: "pile-shot-note" }, photo.note),
+      el("span", { class: "pile-shot-note" }, caption.text),
     );
     return el("li", {}, button);
   });

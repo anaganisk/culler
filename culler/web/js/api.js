@@ -9,9 +9,9 @@ export const LIMIT = 10_000;
 const LOOK_AGAIN = 1000; // ms
 
 const GONE = "Culler isn't running. Start it again, then reload this page.";
-const NO_ANSWER = "Culler didn't answer. Try again.";
+export const NO_ANSWER = "Culler didn't answer. Try again.";
 const OLD_PAGE = "This page is from an earlier run of Culler. Reload it."; // as the server says it
-const UNEXPECTED = "Something went wrong in Culler. Try again."; // as the server says it
+export const UNEXPECTED = "Something went wrong in Culler. Try again."; // as the server says it
 
 /** Why a request came to nothing. `message` is for the user. Without an answer, `status` is 0. */
 export class ApiError extends Error {

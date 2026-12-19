@@ -141,6 +141,11 @@ class CopyWorld:
         # Answers before the picture, by photo: (status, JSON)
         self.preview_plan: dict[int, list[tuple[int, Json]]] = {}
         self.no_thumb: set[int] = set()
+        # GET /api/photos/{id}/full (F1): the photos asked for, and answers before the picture
+        self.fulls: list[int] = []
+        self.full_plan: dict[int, list[tuple[int, Json]]] = {}
+        self.holding_full = False  # the pictures are given only on release_full()
+        self.held_full: list[Route] = []
         self.job: Json | None = None
         self.sent: list[tuple[str, Json]] = []  # marks: ("mark" or "keep {set}", body)
         self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, instead
@@ -157,6 +162,7 @@ class CopyWorld:
         page.route(re.compile(r"/api/libraries/\d+/soft\?"), self._soft)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
+        page.route(re.compile(r"/api/photos/\d+/full$"), self._full)
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
         page.route("**/api/photos/mark", self._mark)
         page.route(re.compile(r"/api/copy-sets/\d+/keep$"), self._keep)
@@ -267,6 +273,40 @@ class CopyWorld:
         else:
             jpeg = picture(self._seed(photo), 600, 400)
             route.fulfill(body=jpeg, content_type="image/jpeg")
+
+    def _full(self, route: Route) -> None:
+        """routes_read.full: a made-up picture of 3000 x 2000, sent as the server sends it; 404
+        for a photo it doesn't know, 422 for an id out of range."""
+        photo = int(route.request.url.split("/")[-2])
+        if photo < 1:
+            route.fulfill(status=422, json=INVALID)
+            return
+        if self._find(photo) is None:
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        self.fulls.append(photo)
+        plan = self.full_plan.get(photo)
+        if plan:
+            status, answer = plan.pop(0)
+            route.fulfill(status=status, json=answer)
+        elif self.holding_full:
+            self.held_full.append(route)
+        else:
+            self._give_full(route)
+
+    def _give_full(self, route: Route) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        route.fulfill(
+            body=picture(self._seed(photo), 3000, 2000),
+            content_type="image/jpeg",
+            headers={"Cache-Control": "private, no-cache"},
+        )
+
+    def release_full(self) -> None:
+        """The full-size pictures held so far are given."""
+        self.holding_full = False
+        while self.held_full:
+            self._give_full(self.held_full.pop(0))
 
     # --- Marks, as culler/server/routes_decide.py makes them ---------------------------------
 

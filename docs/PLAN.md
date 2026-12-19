@@ -81,7 +81,7 @@ Split into reviewable steps; each needs its own approval.
 - [x] 6c-1. Copies and Every photo, per `docs/DESIGN.md` §8, with paged loading (pages of 120). Screenshots approved by the user 2026-12-18; merged.
 - [x] 6c-2 with 6f. Holding area (list batches, Put them back) together with the removal dialogs as specified in `docs/SAFETY.md`, worded per `docs/DESIGN.md` §9. Screenshots approved by the user 2026-12-18; merged.
 - [x] 6c-3. Soft and Keepers (soft rule B: MISS 0.4, ALONE_FLOOR 3.0, LOST 0.05). Screenshots approved by the user 2026-12-19; merged.
-- [ ] 6d (next). Full screen and compare (1–4 photos, synced 100% zoom and pan)
+- [x] 6d. Full screen and compare (1–4 photos, synced 100% zoom and pan). Screenshots approved by the user 2026-12-19; merged.
 - [ ] 6e. Keyboard: P, X, U, 1–5, A, Space, C, S, arrows; live-region announcements
 - [x] 6f. Removal dialogs: built with 6c-2 above; merged 2026-12-18.
 - [x] Paged loading for 50k+ items (done in 6c-1); reduced motion respected

@@ -77,7 +77,7 @@ class PhotoWorld(CopyWorld):
     """CopyWorld, without copies, with each library's photos: GET /photos, /photo-filters and
     /api/photos/{id} as the server answers them, refusals too (see test_every_photo_real.py).
     Marks change the photos, and the library's `photos`, `keep` and `set_aside` are counted
-    from them."""
+    from them. GET /api/photos/{id}/full is CopyWorld's, for these photos."""
 
     def __init__(self, page: Page, *libraries: tuple[Json, list[Json]]) -> None:
         super().__init__(page, *[(row, []) for row, _ in libraries])

@@ -377,12 +377,18 @@ def test_good_responses_have_the_safe_headers(probe: Probe) -> None:
     assert response.headers["cache-control"] == "no-store"
 
 
-def test_a_route_can_choose_its_own_caching(probe: Probe) -> None:
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_route_can_choose_its_own_caching(probe: Probe, streamed: bool) -> None:
     from fastapi import Response
+    from fastapi.responses import StreamingResponse
+
+    headers = {"Cache-Control": "private, no-cache"}
 
     @probe.app.get("/api/picture")
     def picture() -> Response:
-        return Response(b"x", headers={"Cache-Control": "private, no-cache"})
+        if streamed:  # as a full-size picture is answered
+            return StreamingResponse(iter([b"x", b"y"]), headers=headers)
+        return Response(b"x", headers=headers)
 
     response = probe.client.get("/api/picture")
     assert response.headers.get_list("cache-control") == ["private, no-cache"]
