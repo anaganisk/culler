@@ -260,6 +260,7 @@ export function openHolding({
     if (!settled() || page?.next == null) return;
     cursors = [...cursors, page.next];
     chosen = null;
+    dropChosen = false; // a put back's own load, overtaken, mustn't drop a later choice
     loadPage(++turn, countLine);
   }
 
@@ -267,6 +268,7 @@ export function openHolding({
     if (!settled() || cursors.length < 2) return;
     cursors = cursors.slice(0, -1);
     chosen = null;
+    dropChosen = false;
     loadPage(++turn, countLine);
   }
 
@@ -275,6 +277,7 @@ export function openHolding({
     shown = id; // pressed at once; the page on screen stays until the new one is there
     cursors = [null];
     chosen = null;
+    dropChosen = false;
     loadPage(++turn);
   }
 

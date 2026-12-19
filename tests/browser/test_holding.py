@@ -813,6 +813,41 @@ def test_a_put_back_that_didnt_happen_drops_the_chosen_photo(page: Page) -> None
     assert world.posted("put-back")[-1] == {"photo_ids": [2043]}
 
 
+def test_a_put_back_overtaken_by_another_batch_keeps_a_later_choice(page: Page) -> None:
+    """F4: the put back's loads of the batches are answered after another batch was chosen, so
+    they don't count. A photo chosen on that batch afterwards stays through the next reload."""
+    world = open_holding(
+        page,
+        wedding_copy(
+            [
+                a_batch(12, NEWEST, held_photos(312, 2001, size=1_000_000)),
+                a_batch(20, OLDER, held_photos(5, 7001, size=1_000_000)),
+            ]
+        ),
+    )
+    holding = re.compile(r"/api/libraries/\d+/holding$")
+    held: list[Route] = []
+    page.route(holding, held.append)
+    page.locator("#tile-2042").click()
+    _put_this_back(page).click()
+    expect(toast_of(page)).to_have_text("Put back DSCF2042")
+    until(page, lambda: len(held) == 2)
+    _row_button(page, 1).click()
+    expect(page.locator("#tile-7001")).to_be_visible()
+    page.unroute(holding, held.append)
+    for route in held:
+        route.fallback()
+
+    page.locator("#tile-7001").click()
+    expect(_chosen_line(page).locator(".chosen-name")).to_have_text("DSCF7001")
+    batch = world.batches[WEDDING][1]
+    batch["photos"] = [p for p in batch["photos"] if p["id"] != 7005]
+    _reload_after_a_job(page, world, 5)
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}4 of 4")
+    expect(_chosen_line(page).locator(".chosen-name")).to_have_text("DSCF7001")
+    expect(page.locator("#tile-7001")).to_have_attribute("aria-pressed", "true")
+
+
 # --- States ------------------------------------------------------------------------------
 
 
