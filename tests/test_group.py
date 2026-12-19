@@ -17,6 +17,7 @@ from culler.catalog.db import Catalog
 from culler.group.copies import copy_sets, load_photo_facts
 from culler.group.stacks import GroupReport, group_library
 from culler.scan.scanner import add_library, scan_library
+from tests.bench import limit
 from tests.fixtures import assert_in_temp
 from tests.fixtures import images as im
 from tests.fixtures.library import Manifest
@@ -365,7 +366,8 @@ def test_group_20k_under_15s(tmp_path: Path) -> None:
     elapsed = time.perf_counter() - t
     print(f"\ngroup_library on 20,000 photos: {elapsed:.2f} s ({report})")
     assert report.bursts >= 2000
-    assert elapsed < 15.0
+    print(f"limit {limit(15.0):.1f}s")
+    assert elapsed < limit(15.0)
     cat.close()
 
 
