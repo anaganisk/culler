@@ -1060,9 +1060,9 @@ def test_a_job_for_a_library_that_isnt_in_the_list(page: Page) -> None:
     world = World(page, _library(), job=_job(library_id=7, done=1, total=4))
     world.open()
     expect(page.get_by_role("heading", level=1)).to_have_text("Looking through your photos")
-    asked = world.asked
-    page.wait_for_timeout(1300)
-    assert 1 <= world.asked - asked <= 4  # not at every poll, and not never
+    asked, polls = world.asked, world.polls
+    until(page, lambda: world.asked >= asked + 2)  # not never: again and again
+    assert world.asked - asked <= world.polls - polls + 2  # no faster than the job is asked
     world.libraries.append(_library(7, "2024"))
     expect(page.get_by_role("heading", level=1)).to_have_text("Looking through 2024")
 

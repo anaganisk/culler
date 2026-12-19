@@ -735,7 +735,7 @@ def test_folders_show_that_they_open(page: Page) -> None:
     background = "(button) => getComputedStyle(button).backgroundColor"
     assert folder.evaluate(background) == "rgba(0, 0, 0, 0)"
     folder.hover()
-    page.wait_for_timeout(50)
+    until(page, lambda: folder.evaluate("(button) => button.getAnimations().length") == 0)
     bg = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg')")
     assert folder.evaluate(background) == _rgb(bg)
     shoot(page, "picker-hover")
