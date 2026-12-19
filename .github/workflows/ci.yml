@@ -37,7 +37,8 @@ jobs:
       - name: "Benchmarks (Phase 1: 20k-file rescan < 5 s)"
         run: uv run pytest -m slow -s
         env:
-          CULLER_BENCH_SLACK: "3"
+          # Windows runners are ~7x slower on file-heavy work (NTFS + Defender)
+          CULLER_BENCH_SLACK: ${{ runner.os == 'Windows' && '10' || '3' }}
 
   browser:
     name: browser / ${{ matrix.os }}
