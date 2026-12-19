@@ -8,10 +8,11 @@ const SHOTS = 4; // photos on each of Home's large cards (U14)
  * Every library as GET /api/libraries has it, plus `piles`, how many of those have something
  * `left` to decide, `bytes_back`, the size of its extra copies, `copies_left`, how many of its
  * copy sets have a copy without a mark, `soft` and `soft_left`, how many of its photos look
- * soft and how many of those have no mark (S6), and `shots`: for "copies",
- * "burst" and "lookalikes", the photo Culler keeps or our pick of each of the first sets and
- * piles, as {id, name}, only those with a thumbnail. A library that isn't sorted has none of
- * these: its piles and copies aren't final, and Home doesn't count them (U12).
+ * soft and how many of those have no mark (S6), and `shots`: for "copies", "burst" and
+ * "lookalikes", the photo Culler keeps or our pick of each of the first sets and piles, and for
+ * "soft" the first soft photos themselves (F7), as {id, name}, only those with a thumbnail. A
+ * library that isn't sorted has none of these: its piles and copies aren't final, and Home
+ * doesn't count them (U12).
  */
 export async function loadLibraries() {
   const { libraries } = await get("/api/libraries", LIMIT);
@@ -26,7 +27,7 @@ export async function loadLibraries() {
         get(`${here}/piles?kind=burst&limit=${SHOTS}`, LIMIT),
         get(`${here}/piles?kind=lookalikes&limit=${SHOTS}`, LIMIT),
         get(`${here}/copies?limit=${SHOTS}`, LIMIT),
-        get(`${here}/soft?limit=1`, LIMIT),
+        get(`${here}/soft?limit=${SHOTS}`, LIMIT),
       ]);
       return {
         ...library,
@@ -40,6 +41,7 @@ export async function loadLibraries() {
           burst: bursts.piles.map((pile) => shot(pile.photos, pile.pick_photo_id)),
           lookalikes: lookalikes.piles.map((pile) => shot(pile.photos, pile.pick_photo_id)),
           copies: copies.sets.map((set) => shot(set.photos, set.keeper_photo_id)),
+          soft: soft.soft.map((photo) => shot([photo], photo.id)),
         },
       };
     }),

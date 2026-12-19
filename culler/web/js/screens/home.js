@@ -64,6 +64,14 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
         ["pile of photos that look nearly the same", "piles of photos that look nearly the same"],
         ["go-lookalikes", "#/bursts"],
       ),
+      countCard(
+        "Soft",
+        sum("soft"),
+        known,
+        shots("soft"),
+        ["photo that looks soft", "photos that look soft"],
+        ["go-soft", "#/soft"],
+      ),
     ),
     list,
     el(

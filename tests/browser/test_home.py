@@ -16,6 +16,7 @@ from culler.server import errors, jobs
 from tests.browser.helpers import (
     card_titled,
     css_of,
+    focus_by_keyboard,
     listen,
     only_failed_requests,
     round_trip,
@@ -53,6 +54,9 @@ SHOTS: Final = {
     "burst": _shots(200, "DSC_0100.JPG", "DSC_0200.JPG", "DSC_0300.JPG", "DSC_0400.JPG"),
     "lookalikes": _shots(300, "Beach.jpg", "Beach 2.jpg"),
 }
+# The first soft photos, for a library that has some (`soft`): Home shows four (F7).
+SOFT_SHOTS: Final = _shots(400, "IMG_5001.JPG", "IMG_5002.JPG", "IMG_5003.JPG", "IMG_5004.JPG",
+                           "IMG_5005.JPG")  # fmt: skip
 
 
 def _library(library_id: int = 1, name: str = "Wedding copy", **changes: object) -> Json:
@@ -173,13 +177,14 @@ class World:
         *_, library_id, what = path.split("/")
         asked = dict(part.split("=") for part in query.split("&"))
         [row] = [row for row in self.libraries if row["id"] == int(library_id)]
-        if what == "soft":  # none shown here: only the counts
+        kind = asked.get("kind", what if what == "soft" else "copies")
+        shots = row["shots"].get(kind, [])[: int(asked["limit"])]
+        if what == "soft":
             total = row.get("soft", 0)
             left = row.get("soft_left", total)
-            route.fulfill(json={"soft": [], "next": None, "total": total, "left": left})
+            soft = [_photo(photo, name) for photo, name in shots]
+            route.fulfill(json={"soft": soft, "next": None, "total": total, "left": left})
             return
-        kind = asked.get("kind", "copies")
-        shots = row["shots"].get(kind, [])[: int(asked["limit"])]
         if what == "piles":
             piles = [
                 {
@@ -338,6 +343,56 @@ def test_home_for_one_of_each(page: Page) -> None:
         "1 KB",
     ):
         expect(page.locator("main").get_by_text(text, exact=True)).to_be_visible()
+
+
+SOFT: Final = "photos that look soft"
+
+
+@pytest.mark.parametrize(
+    ("libraries", "texts", "shot"),
+    [
+        ([_library(soft=310, shots={**SHOTS, "soft": SOFT_SHOTS})],
+         ["Soft", "310", SOFT, GO], "home-soft"),
+        ([_library(soft=1, shots={**SHOTS, "soft": SOFT_SHOTS[:1]})],
+         ["Soft", "1", "photo that looks soft", GO], "home-soft-one"),
+        ([_library()], ["Soft", "0", SOFT, SOON], "home-soft-none"),
+        ([_library(soft=310), _library(2, "2024", sorted=False, soft=9)],
+         ["Soft", "310", f"{SOFT}, so far", GO], None),
+        ([_library(sorted=False, soft=310), _library(2, "2024", sorted=False, soft=9)],
+         ["Soft", NOT_KNOWN, SOON], None),
+    ],
+)  # fmt: skip
+def test_the_soft_card(page: Page, libraries: list[Json], texts: list[str], shot: str) -> None:
+    """F5: every soft photo of the sorted libraries, decided or not, as the other cards count
+    (U12). It leads to the Soft screen when there is one."""
+    World(page, *libraries).open()
+    card = _card(page, "Soft")
+    assert _texts(card) == texts
+    links = card.get_by_role("link", name=GO)
+    if GO in texts:
+        expect(links).to_have_attribute("href", "#/soft")
+        expect(links).to_have_attribute("id", "go-soft")
+    else:
+        expect(links).to_have_count(0)
+    if NOT_KNOWN in texts:
+        expect(card.locator(".big")).to_have_count(0)
+    if shot:
+        _all_shown(card, page)
+        shoot(page, shot)
+
+
+def test_the_soft_link_by_keyboard(page: Page) -> None:
+    """The Soft card's link has the focus ring. Where it goes: test_soft.py
+    (`test_home_links_to_soft`), whose fake answers the Soft screen too."""
+    World(page, _library(soft=310, shots={**SHOTS, "soft": SOFT_SHOTS})).open()
+    link = _card(page, "Soft").get_by_role("link", name=GO)
+    focus_by_keyboard(page, link)
+    assert [_css(page, ":focus", f"outline-{name}") for name in ("width", "offset")] == [
+        "2px",
+        "2px",
+    ]
+    _all_shown(_card(page, "Soft"), page)
+    shoot(page, "home-soft-focus")
 
 
 def test_home_when_everything_is_decided(page: Page) -> None:
@@ -698,8 +753,9 @@ def _all_shown(card: Locator, page: Page) -> None:
 
 
 def test_photos_on_home(page: Page) -> None:
-    """One from each of the first piles or sets: our pick, or the copy Culler keeps."""
-    world = World(page, _library())
+    """One from each of the first piles or sets: our pick, or the copy Culler keeps. The first
+    soft photos themselves."""
+    world = World(page, _library(soft=310, shots={**SHOTS, "soft": SOFT_SHOTS}))
     world.open()
     copies = _card(page, "Copies")
     _all_shown(copies, page)
@@ -711,6 +767,12 @@ def test_photos_on_home(page: Page) -> None:
         name for _, name in SHOTS["burst"]
     ]
     assert [p["alt"] for p in _pictures(_card(page, "Lookalikes"))] == ["Beach.jpg", "Beach 2.jpg"]
+    soft = _card(page, "Soft")
+    _all_shown(soft, page)
+    assert _pictures(soft) == [
+        {"alt": name, "src": f"/api/photos/{photo}/thumb", "loading": "lazy", "shown": True}
+        for photo, name in SOFT_SHOTS[:4]
+    ]
     assert _texts(copies) == ["Copies", "124", "photos you have more than once", GO]
     expect(page.locator("main a img")).to_have_count(0)  # not links yet
     expect(page.locator("main img").first).not_to_have_attribute("style", re.compile("."))
@@ -719,41 +781,51 @@ def test_photos_on_home(page: Page) -> None:
         "libraries/1/copies?limit=4",
         "libraries/1/piles?kind=burst&limit=4",
         "libraries/1/piles?kind=lookalikes&limit=4",
-        "libraries/1/soft?limit=1",
+        "libraries/1/soft?limit=4",
     ]
     shoot(page, "home-photos")
 
 
+# Four photos on every card, and the longest lines (", so far").
+FULL: Final = {**SHOTS, "lookalikes": _shots(300, *"abcd"), "soft": SOFT_SHOTS}
+
+
 @pytest.mark.parametrize("width", [1440, 1024, 800])
 def test_where_the_photos_go(page: Page, width: int) -> None:
-    """At the right of the number when there is room, else under the text. 3:2, radius 9, on
-    the mat, with nothing over them."""
+    """F6: the four cards two by two from 900 px, one column below; the photos under the text.
+    3:2, radius 9, on the mat, with nothing over them. Home doesn't scroll at 1440 x 900."""
     page.set_viewport_size({"width": width, "height": 900})
-    World(page, _library()).open()
-    card = _card(page, "Copies")
-    _all_shown(card, page)
-    big = card.locator(".big").bounding_box()
-    line = card.get_by_text(GO).bounding_box()
-    shots = card.locator("img")
-    boxes = [shots.nth(n).bounding_box() for n in range(4)]
-    assert big and line and all(boxes)
-    first = boxes[0]
-    assert first is not None
-    if width == 1440:
-        assert first["x"] > big["x"] + big["width"]  # at the right of the number
-        assert first["y"] < line["y"] + line["height"]
-    else:
+    other = _library(2, "2024", sorted=False, waiting=1)
+    World(page, _library(soft=310, shots=FULL), other).open()
+    cards = [_card(page, title) for title in ("Copies", "Bursts", "Lookalikes", "Soft")]
+    places = [card.bounding_box() for card in cards]
+    assert all(places)
+    xs = sorted({round(box["x"]) for box in places if box})
+    ys = sorted({round(box["y"]) for box in places if box})
+    assert (len(xs), len(ys)) == ((1, 4) if width == 800 else (2, 2))
+    for card in cards:
+        _all_shown(card, page)
+        line = card.get_by_text(GO).bounding_box()
+        shots = card.locator("img")
+        boxes = [shots.nth(n).bounding_box() for n in range(4)]
+        assert line and all(boxes)
+        first = boxes[0]
+        assert first is not None
         assert first["y"] > line["y"] + line["height"]  # under the text
-    assert {round(b["y"]) for b in boxes if b} == {round(first["y"])}  # one row
-    for box in boxes:
-        assert box is not None
-        assert box["width"] / box["height"] == pytest.approx(1.5, abs=0.03)
+        assert {round(b["y"]) for b in boxes if b} == {round(first["y"])}  # one row
+        for box in boxes:
+            assert box is not None
+            assert box["width"] / box["height"] == pytest.approx(1.5, abs=0.03)
+    shots = cards[0].locator("img")
     frame = shots.first.locator("xpath=..")
     assert _css_of(frame, "border-radius") == "9px"
     mat = page.evaluate("getComputedStyle(document.body).getPropertyValue('--photo-mat')")
     assert _css_of(frame, "background-color") == _rgb(mat)
     assert _css_of(shots.first, "opacity") == "1"
     assert page.evaluate(STICKS_OUT) == []
+    if width == 1440:
+        assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
+        shoot(page, "home-four-photos")
 
 
 _css_of = css_of
@@ -1202,7 +1274,7 @@ def test_where_the_cards_go(page: Page, width: int, rows: list[list[str]]) -> No
     assert places[-1][2] == width - 22
     counts = page.locator(".hero > .card")
     tops = [(card.bounding_box() or {"y": 0})["y"] for card in counts.all()]
-    assert len(set(tops)) == (1 if width == 1024 else 3)
+    assert len(set(tops)) == (4 if width == 800 else 2)
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)

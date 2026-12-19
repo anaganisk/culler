@@ -239,8 +239,9 @@ class SoftWorld:
 
 
 def _of_libraries(asked: str) -> bool:
-    """libraries.js asks each sorted library for one, for its counts (S6); the screen never."""
-    return asked.partition("?")[2] == "limit=1"
+    """libraries.js asks each sorted library for four, for its counts (S6) and Home's small
+    photos (F7); the screen never asks without `left_only`."""
+    return asked.partition("?")[2] == "limit=4"
 
 
 def _world(page: Page) -> SoftWorld:
@@ -380,6 +381,17 @@ def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
     _nothing_sticks_out(page)
     fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
     assert page.evaluate(fits)
+
+
+def test_home_links_to_soft(page: Page) -> None:
+    """F5: the Soft card on Home goes to this screen when its number is shown and above 0."""
+    _world(page).open("home")
+    link = card_titled(page, "Soft").get_by_role("link", name="Go through them")
+    expect(link).to_have_attribute("href", "#/soft")
+    expect(link).to_have_attribute("id", "go-soft")
+    link.click()
+    expect(page).to_have_url(re.compile(r"#/soft$"))
+    expect(_title(page)).to_have_text(BURST)
 
 
 # --- Words -------------------------------------------------------------------------------

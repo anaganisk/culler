@@ -347,22 +347,27 @@ def test_mark_and_move_on(page: Page, problems: list[str]) -> None:
 
 LIBRARIES: Final = """async () => {
   const { loadLibraries } = await import("/app/js/libraries.js");
-  return (await loadLibraries()).map((one) => [one.id, one.soft, one.soft_left]);
+  return (await loadLibraries()).map((one) => [one.id, one.soft, one.soft_left, one.shots]);
 }"""
 
 
 def test_libraries_count_soft_photos(page: Page) -> None:
-    """S6: a sorted library is asked for one soft photo, for its counts; one that isn't sorted
-    has none and isn't asked."""
+    """S6 and F7: a sorted library is asked for four soft photos, for its counts and Home's
+    small photos (those with a thumbnail); one that isn't sorted has none and isn't asked."""
     ready(page)
     asked: list[str] = []
     rows = [{"id": 1, "sorted": True}, {"id": 2, "sorted": False}]
     empty = {"next": None, "total": 0, "left": 0}
+    soft = [
+        {"id": 41, "name": "a.jpg", "has_thumb": True, "place": 1},
+        {"id": 42, "name": "b.jpg", "has_thumb": False, "place": 2},
+        {"id": 43, "name": "c.jpg", "has_thumb": True, "place": 3},
+    ]
 
     def group(route: Any) -> None:
         asked.append(route.request.url.split("/api/")[1])
         if "/soft?" in route.request.url:
-            route.fulfill(json={"soft": [], "next": 9, "total": 12, "left": 5})
+            route.fulfill(json={"soft": soft, "next": 9, "total": 12, "left": 5})
         elif "/copies?" in route.request.url:
             route.fulfill(json={"sets": [], **empty, "bytes_back": 0})
         else:
@@ -370,12 +375,18 @@ def test_libraries_count_soft_photos(page: Page) -> None:
 
     page.route("**/api/libraries", lambda route: route.fulfill(json={"libraries": rows}))
     page.route(re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?"), group)
-    assert page.evaluate(LIBRARIES) == [[1, 12, 5], [2, 0, 0]]
+    shown = {
+        "burst": [],
+        "lookalikes": [],
+        "copies": [],
+        "soft": [{"id": 41, "name": "a.jpg"}, {"id": 43, "name": "c.jpg"}],
+    }
+    assert page.evaluate(LIBRARIES) == [[1, 12, 5, shown], [2, 0, 0, {}]]
     assert sorted(asked) == [
         "libraries/1/copies?limit=4",
         "libraries/1/piles?kind=burst&limit=4",
         "libraries/1/piles?kind=lookalikes&limit=4",
-        "libraries/1/soft?limit=1",
+        "libraries/1/soft?limit=4",
     ]
 
 
