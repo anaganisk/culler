@@ -66,6 +66,7 @@ def _photo(photo_id: int, name: str, taken: str | None = None, **changes: object
         "name": name,
         "folder": "2024/Wedding",
         "mark": "none",
+        "rating": 0,
         "taken_at": taken,
         "camera": "Fujifilm X-T5",
         "width": 6240,

@@ -56,6 +56,7 @@ def _copy(
         "name": name,
         "folder": folder,
         "mark": mark,
+        "rating": 0,
         "taken_at": f"{DAY} 07:42:13.250",
         "camera": "Fujifilm X-T5",
         "width": 6240,

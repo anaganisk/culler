@@ -57,6 +57,7 @@ def _photo(
         "name": name,
         "folder": "2024/11",
         "mark": mark,
+        "rating": 0,
         "taken_at": taken,
         "camera": "Fujifilm X-T5",
         "width": 6240,

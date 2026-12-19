@@ -44,6 +44,7 @@ def _photo(photo_id: int, **changes: object) -> Json:
         "name": f"DSCF{photo_id:04d}.JPG",
         "folder": "2024/Wedding",
         "mark": "none",
+        "rating": 0,
         "taken_at": (START + timedelta(seconds=photo_id)).strftime("%Y-%m-%d %H:%M:%S.250"),
         "camera": "FUJIFILM X-T5",
         "width": 6240,
@@ -203,9 +204,11 @@ class PhotoWorld(CopyWorld):
         months: dict[str, int] = {}
         cameras: dict[str, int] = {}
         no_time = no_camera = 0
+        ratings = dict.fromkeys(range(6), 0)
         for photo in self.photos[library_id]:
             if show != "all" and photo["mark"] != show:
                 continue
+            ratings[photo["rating"]] += 1
             month = _month(photo)
             if month:
                 months[month] = months.get(month, 0) + 1
@@ -226,6 +229,7 @@ class PhotoWorld(CopyWorld):
                     for c, n in sorted(cameras.items(), key=lambda item: (-item[1], item[0]))
                 ],
                 "no_camera": no_camera,
+                "ratings": [{"rating": r, "count": n} for r, n in ratings.items()],
             },
         )
 
