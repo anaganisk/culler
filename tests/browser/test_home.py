@@ -32,7 +32,7 @@ pytestmark = pytest.mark.browser
 Json = dict[str, Any]
 BUSY: Final = "Culler is busy with something else. You can go on when it's done."
 NOT_KNOWN: Final = "Not known yet. Culler hasn't finished looking."
-SOON: Final = "You can go through them here soon."
+NONE: Final = "None found."
 GO: Final = "Go through them"
 STOPPING: Final = "Stopping. Culler finishes what it has started first."
 RECOVERY_FAILED: Final = (
@@ -355,11 +355,11 @@ SOFT: Final = "photos that look soft"
          ["Soft", "310", SOFT, GO], "home-soft"),
         ([_library(soft=1, shots={**SHOTS, "soft": SOFT_SHOTS[:1]})],
          ["Soft", "1", "photo that looks soft", GO], "home-soft-one"),
-        ([_library()], ["Soft", "0", SOFT, SOON], "home-soft-none"),
+        ([_library()], ["Soft", "0", SOFT, NONE], "home-soft-none"),
         ([_library(soft=310), _library(2, "2024", sorted=False, soft=9)],
          ["Soft", "310", f"{SOFT}, so far", GO], None),
         ([_library(sorted=False, soft=310), _library(2, "2024", sorted=False, soft=9)],
-         ["Soft", NOT_KNOWN, SOON], None),
+         ["Soft", NOT_KNOWN], None),
     ],
 )  # fmt: skip
 def test_the_soft_card(page: Page, libraries: list[Json], texts: list[str], shot: str) -> None:
@@ -432,8 +432,11 @@ def test_the_hill(
 
 def test_home_without_piles_or_copies(page: Page) -> None:
     World(page, _empty(photos=1240)).open()
-    for title in ("Copies", "Bursts", "Lookalikes"):
+    for title in ("Copies", "Bursts", "Lookalikes", "Soft"):
         assert _texts(_card(page, title))[1] == "0"
+        assert _texts(_card(page, title))[-1] == NONE  # muted, not a link
+        expect(_card(page, title).locator(".note")).to_have_text(NONE)
+        expect(_card(page, title).get_by_role("link")).to_have_count(0)
     assert _texts(_card(page, "No piles to go through")) == [
         "No piles to go through",
         "Culler found no bursts or lookalikes.",
@@ -480,7 +483,7 @@ def test_after_the_first_update_was_stopped(page: Page) -> None:
     stopped = _job("stopped", result={"scan": {}, "analyse": {}, "group": None})
     World(page, _never(photos=1240, last_scan=1.5, waiting=960), job=stopped).open()
     for title in ("Copies", "Bursts", "Lookalikes"):
-        assert _texts(_card(page, title)) == [title, NOT_KNOWN, SOON]
+        assert _texts(_card(page, title)) == [title, NOT_KNOWN]
     assert _texts(_card(page, "Space you'll get back"))[1:] == [NOT_KNOWN]
     assert _texts(_card(page, "No piles yet"))[1:] == [
         "Culler puts them together once it has looked at every file."
@@ -520,7 +523,7 @@ def test_no_library_is_sorted_yet(page: Page) -> None:
     """Whatever an earlier update found, nothing is final while the copies aren't known."""
     World(page, _library(sorted=False), _library(2, "2024", sorted=False)).open()
     for title in ("Copies", "Bursts", "Lookalikes"):
-        assert _texts(_card(page, title)) == [title, NOT_KNOWN, SOON]
+        assert _texts(_card(page, title)) == [title, NOT_KNOWN]
     assert _texts(_card(page, "Space you'll get back"))[1:] == [NOT_KNOWN]
     assert _texts(_card(page, "No piles yet"))[0] == "No piles yet"
     assert _texts(_card(page, "Libraries"))[1:] == [
@@ -1275,6 +1278,9 @@ def test_where_the_cards_go(page: Page, width: int, rows: list[list[str]]) -> No
     counts = page.locator(".hero > .card")
     tops = [(card.bounding_box() or {"y": 0})["y"] for card in counts.all()]
     assert len(set(tops)) == (4 if width == 800 else 2)
+    # Top-aligned: the titles of a row line up, photos or not (Soft has none here).
+    titles = [(card.locator("h2").bounding_box() or {"y": 0})["y"] for card in counts.all()]
+    assert len({round(y) for y in titles}) == len(set(tops))
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)

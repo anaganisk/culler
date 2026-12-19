@@ -7,7 +7,7 @@ import { oneAtATime } from "../ui.js";
 
 const NOT_KNOWN = "Not known yet. Culler hasn't finished looking.";
 const BUSY = "Culler is busy with something else. You can go on when it's done.";
-const SOON = "You can go through them here soon.";
+const NONE = "None found."; // a final 0: nothing to go through
 const SHOTS = 4; // photos on each large card, at most (U14)
 /** Said and shown when finishing a move that was cut short failed as Culler started. */
 export const RECOVERY_FAILED =
@@ -105,11 +105,8 @@ function countCard(title, n, known, photos, [one, many], link) {
       el("h2", {}, title),
       shown && el("p", { class: "big" }, number(n)),
       el("p", {}, shown ? `${n === 1 ? one : many}${soFar(known)}` : NOT_KNOWN),
-      el(
-        "p",
-        { class: "note" },
-        goes ? el("a", { href, id }, "Go through them") : SOON,
-      ),
+      goes && el("p", { class: "note" }, el("a", { href, id }, "Go through them")),
+      shown && n === 0 && el("p", { class: "note" }, NONE),
     ),
     pictures.length > 0 && el("ul", { class: "shots" }, ...pictures.map(thumbnail)),
   );

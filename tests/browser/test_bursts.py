@@ -1203,7 +1203,8 @@ def test_home_links_to_bursts(page: Page) -> None:
         expect(link).to_have_attribute("href", "#/bursts")
     copies = _card(page, "Copies")
     expect(copies.get_by_role("link")).to_have_count(0)
-    expect(copies).to_contain_text("You can go through them here soon.")
+    expect(copies).to_contain_text("None found.")
+    expect(copies.locator(".note")).to_have_text("None found.")
     _card(page, "Bursts").get_by_role("link", name="Go through them").click()
     expect(_title(page)).to_have_text("Burst of 3 at 7:42am")
 

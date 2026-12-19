@@ -406,7 +406,7 @@ p {
 .count {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start; /* top-aligned, so the titles of a row line up */
   gap: var(--gap-4);
 }
 
