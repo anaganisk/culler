@@ -95,6 +95,7 @@
 
   /* size */
   --w-dialog: 560px;
+  --w-thumb-small: 72px;    /* Compare's chooser thumbnails, in a row */
 
   /* motion */
   --t-mark: 150ms;

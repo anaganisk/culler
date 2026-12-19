@@ -227,6 +227,15 @@ Every photo's grid fixed to the kept photos of one library. The grid `span-7 row
 - **None kept.** "No photos kept yet." (muted, as Every photo's empty words), "Photos you keep on Bursts, Copies, Soft or Every photo come here." and the link "Go through bursts".
 - **Keys and nav.** P and X as Every photo. Nav pill "Keepers 312 photos" (the kept photos of the library shown).
 
+### Full screen and compare (as built in Phase 6d, sketches Z, AA and AB approved 19 Dec 2026; screenshots approved 19 Dec 2026)
+
+- Opened by a "Full screen" pill in each big photo's reason row (Bursts, Copies, Soft) and in Every photo's and Keepers' selected card, or by a mouse click on a screen's big picture; "Compare" after it on Bursts (two or more shots) and on Soft (a photo in a pile). A modal that fills the window: "Full screen" with one photo, "Compare {n} photos" with more. Escape or Close closes it and the focus goes back to the button that opened it.
+- From 1280 px the panels take 10 of 12 columns and a slim strip 2; below 1280 px the strip is one row under the panels, with "Esc closes." instead of the long help. The strip is `--card` with a 1 px `--line` on the photos' side and scrolls inside itself if it must; the panels never scroll.
+- Panels edge to edge on `--photo-mat`, no radius or padding (§5's 12 px is for a photo inside a card), parted by a 2 px `--card` line: 2 or 3 side by side (one column below 900 px), 4 as 2 × 2. "Our pick" top left, the mark top right, a small `--card` pill with the photo's short name bottom left (hidden from screen readers: the strip says it).
+- §8's table says "synced zoom at 100%": the viewer opens at Fit and goes to 100% (one photo pixel per screen pixel, drawn again when the window moves to a screen with another pixel ratio) with "100%" (a toggle with a check, as Show sharp areas) or a click on the point to look at; a click at 100% goes back to Fit. At 100% every panel shows the same place of its photo, and a drag, scroll or the arrow keys (Shift for a bigger step) move them all.
+- The strip: [Close], where it is and the screen's title, [100%], then one line per photo (the file's full name without its extension in bold, the screen's caption and mark, "6,240 × 4,160 pixels"), "Loading full size…" while the full picture comes, "Full size isn't available. {why}" if it can't, "Culler has no picture of this photo." when there is none to show, and on Bursts with more shots than panels "Photos to compare" (thumbnail toggles, 2 a row, in one row of `--w-thumb-small` thumbnails below 1280 px; up to 4 at a time).
+- Look only: nothing is marked or moved from the viewer. Its keys beyond Escape and the arrows at 100% come with 6e.
+
 ### Choosing a folder (approved 17 Dec 2026, "One list")
 
 A dialog, because a web page can't open the computer's own folder window and get the real path back.

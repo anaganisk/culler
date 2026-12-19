@@ -1932,7 +1932,7 @@ a.btn {
 
   .viewer-choices {
     grid-template-columns: none;
-    grid-auto-columns: 72px;
+    grid-auto-columns: var(--w-thumb-small);
     grid-auto-flow: column;
   }
 }
