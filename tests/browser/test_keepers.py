@@ -133,7 +133,10 @@ def test_the_keepers_layout(page: Page) -> None:
             assert above[3] < below[1]
         assert _scrolls_inside(page)
         assert page.evaluate(FITS) and page.evaluate(STICKS_OUT) == []
-        assert width < 1000 or _bar_is_one_row(page)
+        # As Every photo's layout test: one row at 1440 and 1024. At 800 the bar wraps on
+        # both screens, so neither asks it there.
+        if width == 1024:
+            assert _bar_is_one_row(page)
 
 
 def test_the_cards_are_sections_with_headings(page: Page) -> None:
@@ -236,6 +239,11 @@ def test_the_keepers_states(page: Page) -> None:
     assert texts_of(grid) == ["Keepers", "Wedding copy", NONE_KEPT, COME_HERE, "Go through bursts"]
     link = grid.get_by_role("link", name="Go through bursts")
     expect(link).to_have_attribute("href", "#/bursts")
+    # A neutral link, not the Holding area's set-aside one, with the same look.
+    expect(link).not_to_have_class(re.compile(r"set-aside"))
+    ink = page.evaluate("getComputedStyle(document.body).color")
+    assert (css_of(link, "color"), css_of(link, "fontWeight")) == (ink, "700")
+    assert css_of(link, "alignSelf") != "auto"  # Chromium names flex-start "flow-start"
     expect(_tiles(page)).to_have_count(0)
     expect(_count_line(page)).to_have_count(0)
     assert texts_of(card_titled(page, "Selected photo")) == ["Selected photo", CHOOSE]

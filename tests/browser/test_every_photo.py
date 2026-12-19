@@ -84,7 +84,6 @@ class PhotoWorld(CopyWorld):
         self.photos = {row["id"]: photos for row, photos in libraries}
         self.listed: list[str] = []  # the pages asked for, as "{library}?{query}"
         self.details: list[int] = []  # the photos asked for one by one
-        self.filters_asked: list[int] = []
         self.filter_queries: list[str] = []  # the filters asked for, as "{library}?{query}"
         # A photo's files, by id (GET /api/photos/{id}); one JPEG of 24 MB if not here
         self.files: dict[int, list[Json]] = {}
@@ -94,6 +93,11 @@ class PhotoWorld(CopyWorld):
         page.route(re.compile(r"/api/libraries/\d+/photos(\?|$)"), self._page)
         page.route(re.compile(r"/api/libraries/\d+/photo-filters(\?|$)"), self._filters)
         page.route(re.compile(r"/api/photos/\d+$"), self._photo)
+
+    @property
+    def filters_asked(self) -> list[int]:
+        """The libraries whose filters were asked for, in order."""
+        return [int(asked.partition("?")[0]) for asked in self.filter_queries]
 
     def open(self, screen: str = "photos") -> None:
         self.page.goto(f"/#/{screen}")
@@ -195,7 +199,6 @@ class PhotoWorld(CopyWorld):
         library_id = self._library_of(route)
         if library_id is None:
             return
-        self.filters_asked.append(library_id)
         self.filter_queries.append(f"{library_id}?{url.query}")
         months: dict[str, int] = {}
         cameras: dict[str, int] = {}

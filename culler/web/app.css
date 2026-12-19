@@ -1124,12 +1124,14 @@ p {
 }
 
 .set-aside-link,
+.plain-link,
 .lines a {
   color: var(--ink);
   font-weight: 700;
 }
 
-.set-aside-link {
+.set-aside-link,
+.plain-link {
   align-self: flex-start;
 }
 

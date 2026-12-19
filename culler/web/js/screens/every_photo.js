@@ -66,7 +66,7 @@ const KEEPERS = {
   empty: () => [
     el("p", { class: "note nothing" }, "No photos kept yet."),
     el("p", { class: "note" }, "Photos you keep on Bursts, Copies, Soft or Every photo come here."),
-    el("a", { class: "set-aside-link", href: "#/bursts" }, "Go through bursts"),
+    el("a", { class: "plain-link", href: "#/bursts" }, "Go through bursts"),
   ],
   note: () =>
     el(
