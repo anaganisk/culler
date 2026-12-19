@@ -200,6 +200,30 @@ Where set-aside photos are moved, looked at, put back and sent to the Trash: the
 - **Needs a look (H13, sketch R).** Each notice's words, one paragraph each, in the server's order; the card only with notices.
 - **Decided states (sketch S).** Bursts' and Copies' decided states have "Go to the Holding area" after "Go through them again" when a sorted library has photos set aside. Home's "move cut short" line links "Holding area" here.
 
+### Soft (as built in Phase 6c-3, sketches T to V approved 18 Dec 2026; screenshots awaiting the user's approval)
+
+One soft photo at a time, with its sharp areas on. Bursts' grid: the photo `span-7 rows-3`; title, Why it looks soft and Decide `span-5` on the right; Over the hill (`span-7`) and Up next (`span-5`) below. At 1440 × 900 the page doesn't scroll; 900 to 1279 px and below 900 px as Bursts (the decide card sticks to the bottom below 900).
+
+- **Which photos (S1, S5).** A photo is soft when, in a pile, it is what Bursts captions "Blurry, probably a miss" (never our pick), or, on its own, it has little sharp detail anywhere without having lost its bright or dark parts. The sorted libraries in the order added, each one's soft photos in id order, "12 of 310" across them, decided or not. The screen opens at the first without a mark; Next photo goes to the next one left and wraps; Back as in Bursts; "Go through them again" walks every one until the screen is left. Each request asks for two.
+- **Title card (sketch T).** "12 of 310" and the day ("Saturday, 1 Jun") top right, the title "Soft next to the rest of its burst", "Soft next to its lookalikes" or "Soft all over", the line "Have a look, then keep it anyway or set it aside.", then Back and Next photo.
+- **The photo.** As Bursts' big photo (thumbnail, then preview, never dimmed); no "Our pick" pill, "Kept" or "Set aside" top right once decided. Reason line: bold name, then "is blurry, probably a miss." or "has little sharp detail anywhere.". Show sharp areas as Bursts (B9), on when the screen opens; S and the button toggle it while the screen is open.
+- **Why it looks soft (sketch U).** In a pile: the sharpest's thumbnail (alt "{stem}, the sharpest", not a button) and "{stem}, the sharpest of its burst, has far more sharp detail. This one is probably a miss." ("of its lookalikes" for lookalikes); alone: "Culler found little sharp detail anywhere in it. A clear sky, fog, a dark scene or a blur you meant can look like this too.". With sharp areas on and shown: "The boxes show its sharpest parts." in `--muted`.
+- **Decide (S8).** No primary button: "Keep anyway" (P) and "Set aside" (X, set-aside text), then "Nothing is deleted until you say so.". Either marks the photo on show, toasts "Kept DSCF2041" / "Set aside DSCF2041", and the next one slides in. Marks only.
+- **Bottom row.** Over the hill counting soft photos ("1,240 soft photos to go."); Up next: the next soft photo's thumbnail and "DSCF3002, in 2024/Trip", or "Nothing after this one.".
+- **Keys and nav.** "Shortcuts: **P** keep anyway, **X** set aside, **S** sharp areas" from 1280 px, "**P** keep · **X** set aside · **S** sharp" below, only with a photo on screen. Nav pill "Soft 58 left".
+- **States (sketch V).** "Not known yet", "No soft photos" ("Culler found no photos that look soft." and Go to Home), "Every soft photo is decided" ("310 soft photos decided. Nothing is deleted until you say so.", Go through them again, and Go to the Holding area when a sorted library has photos set aside).
+
+### Keepers (as built in Phase 6c-3, sketches W and X approved 18 Dec 2026; screenshots awaiting the user's approval)
+
+Every photo's grid fixed to the kept photos of one library. The grid `span-7 rows-3`, the selected photo `span-5 rows-3`; below, Filters (`span-7`) beside "Using Lightroom or another editor?" (`span-5`) from 1280 px, all full width below.
+
+- **Pages (S9).** As Every photo (C8, C9): one library at a time, 120 a page in the order taken, "Photos 1–120 of 312", Previous page and Next page. Heading "Keepers" and the library's name. Each tile has the check; a photo set aside here turns 55% and struck through in place and stays until the page or a filter changes.
+- **Selected photo.** As Every photo (sketch I): the picture with its mark pill, name, folder, the B7 lines, Keep (P) and Set aside (X), "Nothing is deleted until you say so.".
+- **Filters.** Library (only with more than one), When and Camera, their counts of kept photos only; no Show select. Nothing to show: "No photos match these filters.".
+- **The note (sketch X).** "Using Lightroom or another editor?" and "Culler keeps your marks in its own catalog for now. Lightroom, Capture One and darktable can't see them until Culler writes XMP files, which comes in a later version.". §8's "Ratings and labels, XMP status" and "Export to Lightroom note" wait for 6e and Phase 8.
+- **None kept.** "No photos kept yet." (muted, as Every photo's empty words), "Photos you keep on Bursts, Copies, Soft or Every photo come here." and the link "Go through bursts".
+- **Keys and nav.** P and X as Every photo. Nav pill "Keepers 312 photos" (the kept photos of the library shown).
+
 ### Choosing a folder (approved 17 Dec 2026, "One list")
 
 A dialog, because a web page can't open the computer's own folder window and get the real path back.

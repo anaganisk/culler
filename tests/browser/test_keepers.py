@@ -35,6 +35,9 @@ from tests.browser.test_every_photo import (
     _photo,
     _queries,
     _scrolls_inside,
+    _settled,
+    _tab_to,
+    _tiles_from_the_top,
 )
 from tests.browser.test_shell import STICKS_OUT
 
@@ -340,3 +343,61 @@ def test_keepers_filters(page: Page) -> None:
     until(page, lambda: len(_filter_queries(world)) >= 2)
     assert {query["library"] for query in _filter_queries(world)} == {"1", "2"}
     assert all(query["show"] == "keep" for query in _filter_queries(world))
+
+
+# --- Screenshots -------------------------------------------------------------------------
+
+
+def test_screenshots_of_keepers(page: Page, problems: list[str]) -> None:
+    """Every state of the screen, with the focus on a control reached with Tab. With
+    CULLER_SHOTS set: 6 states, light and dark, 1440 and 1024 px wide."""
+    world = PhotoWorld(page, _wedding())
+    _open(page, world)
+    _settled(page)
+    _tab_to(page, _tile(page, FIRST + 1))
+    _tiles_from_the_top(page)
+    shoot(page, "keepers-page")
+
+    _tile(page, FIRST + 3).click()
+    page.keyboard.press("x")
+    expect(_tile(page, FIRST + 3)).to_have_attribute("aria-label", "DSCF2045, set aside")
+    expect(page.locator(".toast")).to_have_count(0, timeout=10_000)
+    _settled(page)
+    selected = card_titled(page, "Selected photo")
+    _tab_to(page, selected.get_by_role("button", name="Keep", exact=True))
+    _tiles_from_the_top(page)
+    shoot(page, "keepers-set-aside")
+
+    world = _filter_world(page)
+    page.reload()
+    expect(_grid(page).locator(".nothing")).to_have_text(NONE_KEPT)
+    _settled(page)
+    _tab_to(page, _grid(page).get_by_role("link", name="Go through bursts"))
+    shoot(page, "keepers-none")
+
+    page.get_by_label("Library", exact=True).select_option(label="Wedding copy")
+    page.get_by_label("When", exact=True).select_option(label="June 2024 (78)")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}78 of 78")
+    _settled(page)
+    _tab_to(page, page.get_by_label("When", exact=True))
+    _tiles_from_the_top(page)
+    shoot(page, "keepers-filters")
+
+    page.get_by_label("When", exact=True).select_option(label="July 2024 (6)")
+    page.get_by_label("Camera", exact=True).select_option(label="FUJIFILM X-T5 (79)")
+    expect(_grid(page).locator(".nothing")).to_have_text(NOTHING)
+    _settled(page)
+    _tab_to(page, page.get_by_label("Camera", exact=True))
+    shoot(page, "keepers-no-match")
+
+    first, second = a_library(1, "2023"), a_library(2, "Wedding copy")
+    world.libraries = [first, second]
+    trip = [_photo(n, mark="keep", folder="Trip") for n in range(7001, 7011)]
+    world.photos = {1: trip, 2: _wedding()[1]}
+    page.reload()
+    page.get_by_label("Library", exact=True).select_option(label="2023")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}10 of 10")
+    _settled(page)
+    _tab_to(page, page.get_by_label("Library", exact=True))
+    shoot(page, "keepers-two-libraries")
+    assert problems == []

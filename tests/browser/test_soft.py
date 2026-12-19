@@ -24,6 +24,7 @@ from tests.browser.helpers import (
     until,
 )
 from tests.browser.shots import shoot
+from tests.browser.test_bursts import _tab_to
 from tests.browser.test_shell import STICKS_OUT
 
 pytestmark = pytest.mark.browser
@@ -921,3 +922,102 @@ def test_decide_card_hit_targets(page: Page) -> None:
     expect(decide.locator(".reassure")).to_have_text(REASSURE)
     lowest = max(b.bounding_box()["y"] for b in buttons.all())  # type: ignore[index]
     assert decide.locator(".reassure").bounding_box()["y"] > lowest  # type: ignore[index]
+
+
+# --- Screenshots -------------------------------------------------------------------------
+
+
+def _settled(page: Page, photo_id: int | None) -> None:
+    """The photo's preview and every small picture are in, the sharp areas drawn if on, the
+    toast gone and nothing moves any more."""
+    if photo_id is not None:
+        expect(_big(page)).to_have_attribute("src", f"/api/photos/{photo_id}/preview")
+        if _sharp(page).get_attribute("aria-pressed") == "true":
+            expect(_cells(page)).to_have_count(24)
+    loaded = """() => [...document.querySelectorAll("main img")]
+      .every((img) => img.complete && img.naturalWidth > 0)"""
+    until(page, lambda: bool(page.evaluate(loaded)))
+    expect(_toast(page)).to_have_count(0, timeout=10_000)
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+
+
+def test_screenshots_of_soft(page: Page, problems: list[str]) -> None:
+    """Every state of the screen, with the focus on a control reached with Tab. With
+    CULLER_SHOTS set: 9 states, light and dark, 1440 and 1024 px wide."""
+    world = _world(page)
+    world.open()
+    _settled(page, 2041)
+    _tab_to(page, page.get_by_role("button", name="Keep anyway"))
+    shoot(page, "soft-pile")
+
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(LOOKALIKES)
+    _settled(page, 3002)  # two presses within half a second are one (U10)
+    _press(page, "Next photo")
+    expect(_title(page)).to_have_text(ALONE)
+    _settled(page, 4100)
+    _tab_to(page, page.get_by_role("button", name="Set aside"))
+    shoot(page, "soft-alone")
+
+    _press(page, "Back")
+    _settled(page, 3002)
+    _press(page, "Back")
+    expect(_title(page)).to_have_text(BURST)
+    page.keyboard.press("s")
+    expect(_sharp(page)).to_have_attribute("aria-pressed", "false")
+    _settled(page, 2041)
+    _tab_to(page, _sharp(page))
+    shoot(page, "soft-sharp-off")
+
+    page.keyboard.press("s")
+    page.get_by_role("button", name="Keep anyway").click()
+    expect(_meta(page).first).to_have_text("13 of 310")
+    _press(page, "Back")
+    expect(page.locator("main .pile-photo .pill-mark")).to_have_text("Kept")
+    _settled(page, 2041)
+    _tab_to(page, page.get_by_role("button", name="Next photo"))
+    shoot(page, "soft-kept")
+
+    reference = _reference_world()  # nothing marked since
+    world.libraries = [row for row, _ in reference]
+    world.soft = {row["id"]: soft for row, soft in reference}
+    world.tiles[2041] = None
+    page.reload()
+    expect(_reason(page)).to_have_text(f"DSCF2041 {MISS} {NO_AREAS}")
+    _settled(page, 2041)
+    _tab_to(page, _sharp(page))
+    shoot(page, "soft-no-sharp-areas")
+
+    world.libraries = [a_library(1, "2023", sorted=False)]
+    world.soft = {1: [_plain(1)]}
+    page.reload()
+    expect(_title(page)).to_have_text("Not known yet")
+    _settled(page, None)
+    _tab_to(page, page.get_by_role("link", name="Go to Home"))
+    shoot(page, "soft-not-known")
+
+    world.libraries = [a_library(1, "2023")]
+    world.soft = {1: []}
+    page.reload()
+    expect(_title(page)).to_have_text("No soft photos")
+    _settled(page, None)
+    _tab_to(page, page.get_by_role("link", name="Go to Home"))
+    shoot(page, "soft-none")
+
+    world.libraries = [a_library(1, "2023", keep=1094, set_aside=603)]
+    world.soft = {1: [_plain(n, decided=True) for n in range(1, 311)]}
+    page.reload()
+    expect(_title(page)).to_have_text("Every soft photo is decided")
+    _settled(page, None)
+    _tab_to(page, page.locator("main").get_by_role("link", name="Go to the Holding area"))
+    shoot(page, "soft-all-decided")
+
+    world.libraries = [a_library(1, "2023")]
+    world.soft = {1: [_plain(n) for n in range(1, 1241)]}
+    page.reload()
+    pill = page.locator("nav [aria-current=page]")
+    expect(pill).to_have_accessible_name("Soft 1,240 left")
+    _settled(page, 1)
+    _tab_to(page, pill)
+    shoot(page, "soft-top-bar")
+    assert problems == []
