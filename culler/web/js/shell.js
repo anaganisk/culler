@@ -97,39 +97,64 @@ export function setScreen(...cards) {
     waiting = cards; // only the last drawing counts
     return;
   }
-  waiting = null;
-  clearTimeout(flushTimer);
+  drop();
   putIn(cards);
+}
+
+/**
+ * Runs `draw`, a screen's drawing, now; or, while a control on the screen is held down, once
+ * the press is over (only the last one asked for). A screen that keeps nodes from one drawing
+ * to the next (a list of tiles, the big picture) draws this way: built during the press, its
+ * new cards would take those nodes off the screen.
+ */
+export function drawWhenFree(draw) {
+  if (pressing) {
+    waiting = draw;
+    return;
+  }
+  drop();
+  draw();
 }
 
 // While a control on the screen is held down, a new drawing waits. The browser clicks only if
 // the press ends on the element it began on: a drawing put in between would take that element
 // away, and the click with it (DECISIONS 2026-12-19). The press is over at pointerup; a mouse's
 // click comes in the same task, so the drawing goes in a task later, and after a tap it waits
-// for the click (TAP_AT_MOST at most). A press the browser gives up on, a key pressed meanwhile,
-// or the window losing the focus ends it too; and one whose end never comes holds nothing back
-// for longer than HOLD_AT_MOST.
+// for the click (TAP_AT_MOST at most). A press the browser gives up on, a key pressed meanwhile
+// (not a modifier, not a repeat), or the window losing the focus ends it too; and one whose end
+// never comes holds nothing back for longer than HOLD_AT_MOST. A drawing held for a screen
+// that has gone (a link was pressed) is dropped.
 
 const HOLD_AT_MOST = 1500; // ms
 const TAP_AT_MOST = 300; // ms, for the click of a tap
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 let pressing = false;
-let waiting = null; // the cards drawn during the press, the last ones
+let waiting = null; // what was drawn during the press, the last: cards, or a drawing to run
+let address = ""; // location.hash when the press began
 let flushTimer = 0;
 let deadline = 0;
 
+function drop() {
+  waiting = null;
+  clearTimeout(flushTimer);
+}
+
 function pressStarted(event) {
-  if (!grid.contains(event.target)) return;
+  if (event.button !== 0 || !grid.contains(event.target)) return;
   clearTimeout(flushTimer); // what is held waits for this press too
   if (pressing) return; // the end of the last one never came: its deadline stands
   pressing = true;
+  address = location.hash;
   deadline = setTimeout(pressEnded, HOLD_AT_MOST);
 }
 
 function pressEnded(event) {
   if (!pressing) return;
+  if (event?.type === "keydown" && (event.repeat || MODIFIERS.has(event.key))) return;
   pressing = false;
   clearTimeout(deadline);
   if (!waiting) return;
+  window.removeEventListener("click", afterTap, true);
   if (event?.type === "pointerup" && event.pointerType !== "mouse") {
     // A finger's click may come a moment after it lifts: the drawing waits for it.
     flushTimer = setTimeout(flush, TAP_AT_MOST);
@@ -147,14 +172,19 @@ function afterTap() {
 
 function flush() {
   if (pressing) return; // a new press: its end puts them in
-  const cards = waiting;
+  const held = waiting;
   waiting = null;
-  if (!cards) return;
+  window.removeEventListener("click", afterTap, true);
+  if (!held || location.hash !== address) return; // another screen now
+  if (typeof held === "function") {
+    held();
+    return;
+  }
   // The screen kept scroll places on the cards it had, which are going.
   const places = [...grid.querySelectorAll("*")]
     .filter((node) => node.scrollTop > 0)
     .map((node) => [node, node.scrollTop, sameAs(node)]);
-  putIn(cards);
+  putIn(held);
   for (const [node, top, find] of places) {
     const there = node.isConnected ? node : find();
     if (there) there.scrollTop = top;
@@ -176,6 +206,7 @@ for (const name of ["pointerup", "pointercancel", "dragstart", "keydown"]) {
 }
 window.addEventListener("blur", (event) => event.target === window && pressEnded());
 document.addEventListener("visibilitychange", pressEnded);
+window.addEventListener("hashchange", drop, true); // before the new screen draws
 
 function putIn(cards) {
   const focused = document.activeElement;

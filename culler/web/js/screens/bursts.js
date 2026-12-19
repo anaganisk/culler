@@ -11,6 +11,7 @@ import { announce } from "../live.js";
 import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { openSharpView } from "../sharp_view.js";
+import { drawWhenFree } from "../shell.js";
 import { count, number } from "../text.js";
 import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
@@ -273,7 +274,12 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   // --- Drawing ---------------------------------------------------------------------------
 
+  /** Draws the screen, once no control on it is held down (shell.js). */
   function draw() {
+    drawWhenFree(drawNow);
+  }
+
+  function drawNow() {
     if (closed) return;
     moves.fresh(); // less motion may have been asked for since
     showKeys(state === "pile"); // with no pile on screen the keys have nothing to do

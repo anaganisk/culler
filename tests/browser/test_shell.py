@@ -14,7 +14,7 @@ import pytest
 from playwright.sync_api import Browser, Error, Page, Request, expect
 
 from tests.browser.conftest import new_tab, shell_only
-from tests.browser.helpers import until
+from tests.browser.helpers import round_trip, until
 from tests.browser.shots import SCHEMES, shoot
 
 pytestmark = pytest.mark.browser
@@ -966,13 +966,71 @@ def test_a_press_given_up_lets_the_redraw_in(page: Page, how: str) -> None:
 
 
 def test_a_press_that_never_ends_holds_nothing_back_for_long(page: Page) -> None:
-    """A press whose end never comes (lost by the browser): the screen isn't frozen."""
+    """A press whose end never comes (lost by the browser): after 1.5 s the screen isn't held
+    back any more."""
+    page.clock.install()
     _press_screen(page)
     _down_on_go(page)
     page.evaluate("window.draw('B')")
-    expect(page.locator("main h1")).to_have_text("Screen B")  # within a couple of seconds
+    page.clock.run_for(1400)
+    assert page.locator("main h1").text_content() == "Screen A"
+    page.clock.run_for(200)
+    expect(page.locator("main h1")).to_have_text("Screen B")
     page.mouse.up()
     assert _pressed(page) == []
+
+
+def test_only_the_main_button_holds_the_screen(page: Page) -> None:
+    """A right click opens a menu, not a press of the button: the drawing goes in at once."""
+    _press_screen(page)
+    box = page.locator("#go").bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down(button="right")
+    page.evaluate("window.draw('B')")
+    assert page.locator("main h1").text_content() == "Screen B"
+    page.mouse.up(button="right")
+
+
+@pytest.mark.parametrize("key", ["Shift", "Alt", "repeat"])  # Control-click is a menu on a Mac
+def test_a_modifier_or_a_held_key_doesnt_end_the_press(page: Page, key: str) -> None:
+    """Shift held for a shift-click, or a key that was down already and repeats: still the same
+    press, and the click lands. The page's clock runs only when told, so a drawing let in by
+    the key would be in after run_for."""
+    page.clock.install()
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    if key == "repeat":
+        page.evaluate(
+            "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', repeat: true }))"
+        )
+    else:
+        page.keyboard.down(key)
+    page.clock.run_for(100)
+    assert page.locator("main h1").text_content() == "Screen A"
+    page.mouse.up()
+    if key != "repeat":
+        page.keyboard.up(key)
+    page.clock.run_for(100)
+    expect(page.locator("main h1")).to_have_text("Screen B")
+    assert _pressed(page) == ["A"]
+
+
+def test_a_link_pressed_while_the_screen_draws_again(page: Page) -> None:
+    """A link on the screen opens another screen: what was drawn for the old one during the
+    press is dropped, never shown under the new one's name."""
+    _press_screen(page)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      document.getElementById("go").replaceWith(el("a", { id: "go", href: "#/soft" }, "Soft"));
+    }""")
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    page.mouse.up()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Soft")
+    round_trip(page)
+    assert "Screen B" not in page.evaluate("window.shown")
 
 
 def test_after_a_press_the_focus_and_the_scroll_stay(page: Page) -> None:

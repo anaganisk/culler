@@ -18,7 +18,7 @@ import { openHolding } from "./screens/holding.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
 import { problem } from "./screens/problem.js";
 import { openSoft } from "./screens/soft.js";
-import { renderShell, setActive, setHints, setScreen } from "./shell.js";
+import { drawWhenFree, renderShell, setActive, setHints, setScreen } from "./shell.js";
 import { count, number } from "./text.js";
 
 let screen = "home"; // the name in the address
@@ -176,7 +176,7 @@ function show(what, cards) {
   opened?.close();
   opened = null;
   setHints();
-  setScreen(...cards());
+  drawWhenFree(() => setScreen(...cards())); // built when no control is held down
 }
 
 /** Bursts, Copies, Soft, Keepers, the Holding area and Every photo draw themselves, as their
