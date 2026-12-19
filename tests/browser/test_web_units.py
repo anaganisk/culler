@@ -660,6 +660,9 @@ def _picture() -> bytes:
 
 MOTION: Final = """async () => {
   const { openMotion } = await import("/app/js/motion.js");
+  // A long motion, so that it is still running whenever a slow runner gets to look at it: the
+  // 240 ms of --t-next can be over by then, and the animation gone (that is right).
+  document.documentElement.style.setProperty("--t-next", "60000ms");
   const moves = openMotion();
   const card = document.createElement("div");
   document.querySelector("main").append(card);
@@ -687,7 +690,10 @@ MOTION: Final = """async () => {
   const again = performance.now();
   moves.inMotion(card, "slide-in", again, "--t-next"); // another one, on the same card
   await frame();
-  return [left, kept, along(again)];
+  const result = [left, kept, along(again)];
+  card.remove();
+  document.documentElement.style.removeProperty("--t-next");
+  return result;
 }"""
 
 
