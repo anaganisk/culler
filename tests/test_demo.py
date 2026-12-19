@@ -26,7 +26,18 @@ import pytest
 from PIL import Image
 from PIL.ExifTags import IFD, Base
 
-from scripts.demo import app, credits, fetch, frames, library, logo, manifest, verify
+from scripts.demo import (
+    DemoError,
+    app,
+    credits,
+    encode,
+    fetch,
+    frames,
+    library,
+    logo,
+    manifest,
+    verify,
+)
 from scripts.demo.manifest import Hero, Manifest, Photo
 
 
@@ -652,3 +663,133 @@ def test_credits_cover_the_manifest() -> None:
     for p in m.photos:
         assert f"([on Pexels]({p.page}))" in text
     assert text.count("([on Pexels](") == len(m.photos)
+
+
+# --- encode (Task 4, D15) --------------------------------------------------------------------
+
+HERO_START = encode.GifSettings(fps=15, colours=256, width=1280)
+
+
+def test_ladder_order() -> None:
+    assert encode.ladder(HERO_START, 960) == [
+        encode.GifSettings(15, 256, 1280),
+        encode.GifSettings(12, 256, 1280),
+        encode.GifSettings(12, 128, 1280),
+        encode.GifSettings(12, 128, 960),
+    ]
+
+
+def test_ladder_exhausted_names_file(tmp_path: Path) -> None:
+    out = tmp_path / "hero-light.gif"
+    out.write_bytes(b"the old file")
+    cap = 1000
+    calls: list[list[str]] = []
+
+    def too_big(args: list[str]) -> None:
+        calls.append(args)
+        Path(args[-1]).write_bytes(b"x" * (cap + 1))
+
+    with pytest.raises(DemoError) as caught:
+        encode.make_gif(tmp_path / "frames", out, cap, HERO_START, 960, frames=True, run=too_big)
+    message = str(caught.value)
+    assert str(out) in message
+    assert str(cap + 1) in message and str(cap) in message
+    assert len(calls) == 4  # every rung tried, in order
+    assert out.read_bytes() == b"the old file"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hero-light.gif"]  # no .part left
+
+
+def test_make_gif_stops_at_the_first_rung_that_fits(tmp_path: Path) -> None:
+    out = tmp_path / "hero-dark.gif"
+    cap = 1000
+    sizes = iter([cap + 5, cap - 5])
+
+    def shrinking(args: list[str]) -> None:
+        Path(args[-1]).write_bytes(b"x" * next(sizes))
+
+    used = encode.make_gif(tmp_path, out, cap, HERO_START, 960, frames=True, run=shrinking)
+    assert used == encode.GifSettings(12, 256, 1280)
+    assert out.stat().st_size == cap - 5
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["hero-dark.gif"]
+
+
+def test_gif_args_palette(tmp_path: Path) -> None:
+    src = tmp_path / "hero-light"
+    out = tmp_path / "hero-light.gif.part"
+    args = encode.gif_args(src, out, HERO_START, frames=True)
+    joined = " ".join(args)
+    assert "palettegen=max_colors=256" in joined
+    assert "paletteuse" in joined
+    assert "fps=15" in joined and "scale=1280:-1" in joined
+    assert args[args.index("-loop") + 1] == "0"
+    assert args[args.index("-framerate") + 1] == "30"
+    assert args[args.index("-i") + 1] == str(src / "%04d.png")
+    assert args[-1] == str(out)
+    video = encode.gif_args(tmp_path / "clip.webm", out, HERO_START, frames=False)
+    assert "-framerate" not in video
+    assert video[video.index("-i") + 1] == str(tmp_path / "clip.webm")
+
+
+def test_mp4_args(tmp_path: Path) -> None:
+    src = tmp_path / "hero-light"
+    out = tmp_path / "hero-light.mp4.part"
+    args = encode.mp4_args(src, out, 23, 1281, frames=True)
+    assert args[args.index("-c:v") + 1] == "libx264"
+    assert args[args.index("-crf") + 1] == "23"
+    assert args[args.index("-pix_fmt") + 1] == "yuv420p"
+    assert args[args.index("-movflags") + 1] == "+faststart"
+    assert "-an" in args
+    assert "scale=1280:-2" in " ".join(args)  # even width and height
+    assert args[args.index("-i") + 1] == str(src / "%04d.png")
+    assert args[-1] == str(out)
+
+
+def test_make_mp4_climbs_the_crf_ladder(tmp_path: Path) -> None:
+    out = tmp_path / "hero-light.mp4"
+    crfs: list[str] = []
+
+    def runner(args: list[str]) -> None:
+        crf = args[args.index("-crf") + 1]
+        crfs.append(crf)
+        Path(args[-1]).write_bytes(b"x" * (50 if crf == "28" else 200))
+
+    assert encode.make_mp4(tmp_path, out, 1280, frames=True, cap=100, run=runner) == 28
+    assert crfs == ["23", "26", "28"]
+    assert out.stat().st_size == 50
+
+
+def test_missing_ffmpeg_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(DemoError) as caught:
+        encode.ffmpeg()
+    assert str(caught.value) == (
+        "ffmpeg is needed to make the GIFs and MP4s. Install it (macOS: `brew install ffmpeg`)"
+        " and run this step again."
+    )
+
+
+def test_check_duration_bounds(tmp_path: Path) -> None:
+    clip = tmp_path / "hero-light.gif"
+    encode.check_duration(clip, 5.0, 7.0, probe=lambda p: 6.4)
+    encode.check_duration(clip, 5.0, 7.0, probe=lambda p: 5.0)
+    for bad in (4.9, 7.1):
+
+        def probe(p: Path, seconds: float = bad) -> float:
+            return seconds
+
+        with pytest.raises(DemoError) as caught:
+            encode.check_duration(clip, 5.0, 7.0, probe=probe)
+        assert str(clip) in str(caught.value)
+
+
+def test_hero_uses_tokens_only() -> None:
+    """The hero's colours, type and radii come from tokens.css (docs/CONTRIBUTING.md §4): no hex value
+    and no px font size typed in its stylesheet or script."""
+    folder = Path(__file__).resolve().parent.parent / "scripts" / "demo"
+    css = (folder / "hero.css").read_text(encoding="utf-8")
+    js = (folder / "hero.js").read_text(encoding="utf-8")
+    for text in (css, js):
+        assert not re.search(r"#[0-9a-fA-F]{3,8}\b", text)
+        assert not re.search(r"font-size:\s*\d", text)
+    html = (folder / "hero.html").read_text(encoding="utf-8")
+    assert "../../culler/web/tokens.css" in html
