@@ -158,7 +158,7 @@ def test_full_screen_from_every_photo(page: Page) -> None:
     assert _near(img["left"], 0) and _near(img["top"], 50), img
     strip = _viewer(page).locator(".viewer-strip")
     expect(strip.locator("h2")).to_have_text("DSCF0001.JPG")
-    expect(_line(page)).to_contain_text("0001")
+    expect(_line(page).locator("b")).to_have_text("DSCF0001")
     expect(_line(page)).to_contain_text("6,240 \N{MULTIPLICATION SIGN} 4,160 pixels")
     expect(strip.get_by_role("button", name="Close")).to_be_visible()
     expect(strip).to_contain_text(LONG_HELP)
@@ -264,7 +264,6 @@ def test_click_to_zoom_where_clicked(page: Page) -> None:
     assert _near(fx, 0.25, 0.01) and _near(fy, 0.25, 0.01), (fx, fy)
     assert world.fulls == [1]
 
-    page.wait_for_timeout(600)
     mx, my = _middle(page)
     page.mouse.click(mx, my)
     expect(_zoom(page)).to_have_attribute("aria-pressed", "false")
@@ -420,7 +419,6 @@ def test_the_viewer_sends_nothing(page: Page) -> None:
     page.mouse.wheel(30, 30)
     for key in ("ArrowLeft", "Shift+ArrowUp", "p", "x"):
         page.keyboard.press(key)
-    page.wait_for_timeout(600)
     _zoom(page).click()
     _zoom(page).click()
     _viewer(page).get_by_role("button", name="Close").click()
@@ -539,7 +537,7 @@ def test_names_with_html_in_them(page: Page) -> None:
     _every_photo(page, odd)
     _open_from_selected(page)
     expect(_viewer(page).locator(".viewer-strip h2")).to_have_text(f"{HTML}.JPG")
-    expect(_line(page).locator("b")).to_have_text(HTML)
+    expect(_line(page).locator("b")).to_have_text(HTML)  # the stem: no extension
     expect(_img(page)).to_have_attribute("alt", f"{HTML}.JPG")
     expect(_viewer(page).locator("i, b b, img[src='x']")).to_have_count(0)
     page.keyboard.press("Escape")
@@ -556,3 +554,22 @@ def test_names_with_html_in_them(page: Page) -> None:
     expect(_viewer(page).locator(".viewer-strip h2")).to_have_text(f"Two copies of {HTML}")
     expect(_img(page)).to_have_attribute("alt", f"{HTML}.JPG in {HTML}, our pick")
     expect(_viewer(page).locator("i, b b, img[src='x']")).to_have_count(0)
+
+
+def test_a_double_click_opens_it_and_no_more(page: Page) -> None:
+    """One press, one action: a double click on a big picture opens Full screen at Fit; the
+    second click does not go on to 100%."""
+    _copies(page)
+    page.locator("main .pile-photo .photo-frame").dblclick()
+    expect(_viewer(page)).to_be_visible()
+    round_trip(page)
+    expect(_zoom(page)).to_have_attribute("aria-pressed", "false")
+    page.keyboard.press("Escape")
+    expect(_viewer(page)).to_have_count(0)
+
+    page.goto("about:blank")  # a fresh page for the other screen's made-up server
+    _every_photo(page)
+    page.locator("main .selected-photo .photo-frame").dblclick()
+    expect(_viewer(page)).to_be_visible()
+    round_trip(page)
+    expect(_zoom(page)).to_have_attribute("aria-pressed", "false")

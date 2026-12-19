@@ -6,7 +6,7 @@
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
 import { askForPicture } from "./previews.js";
-import { check, markPill, shortNames } from "./screens/pile_cards.js";
+import { check, markPill, shortNames, stem } from "./screens/pile_cards.js";
 import { number } from "./text.js";
 import { fitBox, fullBox, panBy, pointAt } from "./zoom.js";
 
@@ -51,6 +51,7 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
   const opener = document.activeElement;
   let view = { zoom: "fit", x: 0.5, y: 0.5 };
   let drag = null; // {id, panel, startX, startY, x, y}: a pointer held down on a panel
+  let pressed = null; // the panel a pointer went down and up on without moving: a click
   let closed = false;
 
   const panels = shown.map((photo) => makePanel(photo, captions(photo), alt(photo)));
@@ -135,7 +136,7 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
     const line = el(
       "p",
       { class: "viewer-line" },
-      el("b", {}, names.get(photo.id)),
+      el("b", {}, stem(photo.name)),
       caption.text &&
         el(
           "span",
@@ -367,7 +368,14 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
       if (drag?.id !== event.pointerId) return;
       const moved = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
       drag = null;
-      if (moved < CLICK) clicked(panel, event);
+      pressed = moved < CLICK ? panel : null;
+    });
+    // One press, one action: the later clicks of a double click do nothing, such as the one
+    // that lands here after the first opened the viewer from a screen's big picture.
+    frame.addEventListener("click", (event) => {
+      const mine = pressed === panel;
+      pressed = null;
+      if (mine && event.detail <= 1) clicked(panel, event);
     });
     frame.addEventListener("pointercancel", () => (drag = null));
     frame.addEventListener(
