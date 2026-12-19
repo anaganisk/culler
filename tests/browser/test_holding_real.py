@@ -178,14 +178,15 @@ def _seen_running(page: Page, kind: str = "move") -> None:
 
 @pytest.mark.parametrize("seen", [False, True], ids=["move-unseen", "move-seen-running"])
 def test_a_press_outlasts_a_redraw(culler: tuple[App, str], seen: bool) -> None:
-    """A redraw that lands while Put them back is held down doesn't swallow the click (the
-    Linux CI flake, DECISIONS 2026-12-19). After a move, the counts come back a moment after
-    the batch is shown, and the screen draws again with them: here they are held until the
-    button is down, and the draw comes in the same task as the new count on the pill. They are
-    held at their last step, answered already, so the press waits on no server: a press is held
-    back for 1.5 s at most (HOLD_AT_MOST), less than a slow runner may take to answer.
-    `seen`: the page saw the move run. Its end, which the screen hears from the dialog, turns
-    the new batch's buttons on without waiting for the counts (G12)."""
+    """A redraw that lands while Put them back is held down doesn't swallow the click (the Linux CI
+    flake, DECISIONS 2026-12-19; on Windows CI the button was off instead, G12). After a move,
+    the counts come back a moment after the batch is shown, and the screen draws again with
+    them: here they are held until the button is down, and the draw comes in the same task as
+    the new count on the pill. They are held at their last step, answered already, so the press
+    waits on no server: a press is held back for 1.5 s at most (HOLD_AT_MOST), less than a slow
+    runner may take to answer.
+    `seen`: the page saw the move run. Its end, which the screen hears from the dialog, turns the
+    new batch's buttons on without waiting for the counts (G12)."""
     app, _ = culler
     page = app.page
     if seen:
