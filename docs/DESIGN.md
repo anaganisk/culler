@@ -66,7 +66,7 @@ Contrast: all text pairs pass WCAG AA (4.5:1). `--set-aside` and `--keep-text` o
 ## 6. Layout
 
 ### Top bar (every screen)
-Height ~56 px, `--card` with bottom border. Left: logo (ink dot with a sun crescent, "Culler" 19/900). Middle: nav pills (Home, Bursts, Copies, Soft, Keepers, Holding area, Every photo; Every photo added in 6c-1, sketch L, approved 18 Dec 2026, address `#/photos`); the active pill is filled `--ink` with the remaining count ("58 left"; on Every photo the photos of the library shown, "52,310 photos"). Below 1360 px the pills sit closer (6 × 8 padding) and the active pill shows its name only, the count staying in its accessible name, so the bar stays one row with seven pills. Right: shortcut hints for the current screen.
+Height ~56 px, `--card` with bottom border. Left: logo (ink dot with a sun crescent, "Culler" 19/900). Middle: nav pills (Home, Bursts, Copies, Soft, Keepers, Holding area, Every photo; Every photo added in 6c-1, sketch L, approved 18 Dec 2026, address `#/photos`); the active pill is filled `--ink` with the remaining count ("58 left"; on Every photo the photos of the library shown, "52,310 photos"). Below 1400 px the pills sit closer (6 × 8 padding) and the active pill shows its name only, the count staying in its accessible name, so the bar stays one row with seven pills. Right: shortcut hints for the current screen.
 
 ### Bento grid
 12 columns, `repeat(12, minmax(0,1fr))`, auto rows, 14 px gap, fills the window height. Reference layout (Bursts, ≥1280 px wide):

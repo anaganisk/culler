@@ -436,7 +436,13 @@ class _Jobs:
         self.page = page
         self.waiting: list[Route] = []
         self.asked = 0
+        self.failed = 0  # requests that broke off (abort), as the page has seen them
+        page.on("requestfailed", self._broke)
         page.route("**/api/job", self._ask)
+
+    def _broke(self, request: Request) -> None:
+        if request.url.endswith("/api/job"):
+            self.failed += 1
 
     def _ask(self, route: Route) -> None:
         self.asked += 1
@@ -630,6 +636,7 @@ def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
     page.clock.run_for(500)
     until(page, lambda: len(server.waiting) == 1)
     server.waiting.pop().abort()  # Culler itself still answers
+    until(page, lambda: server.failed == 1)  # the page has handled it before the clock moves
     round_trip(page)
     page.clock.run_for(500)
     server.answer(_job("done", done=2))
