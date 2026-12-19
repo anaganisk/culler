@@ -3,11 +3,58 @@
 // asked for again every second, ten times at most; a file that can't be read gets its reason.
 // `askForPicture` does the asking, for any picture: the viewer's full-size ones too.
 
-import { ApiError, get, LIMIT } from "./api.js";
+import { ApiError, get, LIMIT, pageIsLost } from "./api.js";
 import { el } from "./dom.js";
 
 const AGAIN = 1000; // ms, before a preview that was refused as busy is asked for again
 const TRIES = 10; // times a preview is asked for, at most
+
+// As api.js words them, for the answers `explain` reads itself.
+const NO_ANSWER = "Culler didn't answer. Try again.";
+const UNEXPECTED = "Something went wrong in Culler. Try again.";
+
+/**
+ * Why a picture failed: the same request again, as `get` asks it, but a picture is not read.
+ * It stops at the headers when the answer is an image (a full picture may be tens of MB), and
+ * reads only the words of anything else. Resolves to the JSON of a 2xx answer, else throws an
+ * ApiError as `get` does. Without an answer at all, or once the page is lost, `get` itself asks,
+ * so that a Culler that is gone is noticed as everywhere else.
+ */
+async function explain(url, limit) {
+  if (pageIsLost()) return get(url, limit);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), limit);
+  try {
+    let response;
+    try {
+      response = await fetch(url, {
+        mode: "same-origin",
+        redirect: "error",
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error.name === "AbortError") throw new ApiError(0, "no_answer", NO_ANSWER);
+      return get(url, limit);
+    }
+    if ((response.headers.get("Content-Type") ?? "").startsWith("image/")) {
+      controller.abort(); // the picture itself is not wanted here
+      throw new ApiError(response.status, "unexpected", UNEXPECTED);
+    }
+    let answer;
+    try {
+      answer = JSON.parse(await response.text());
+    } catch (error) {
+      if (error.name === "AbortError") throw new ApiError(0, "no_answer", NO_ANSWER);
+      answer = undefined;
+    }
+    if (response.ok && answer !== undefined) return answer;
+    const { code, message } = answer?.error ?? {};
+    if (!code || !message) throw new ApiError(response.status, "unexpected", UNEXPECTED);
+    throw new ApiError(response.status, code, message);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const thumbUrl = (id) => `/api/photos/${id}/thumb`;
 const previewUrl = (id) => `/api/photos/${id}/preview`;
@@ -17,12 +64,13 @@ const previewUrl = (id) => `/api/photos/${id}/preview`;
  * is busy with pictures it is asked for again every second, `tries` times at most. `onShown()`
  * once the browser has it; else `onFailed(status, code, message)`, with the server's words. A
  * picture the browser can't show is a failure too, even when it came with status 200 (a full
- * picture cut short, its drive unplugged). Returns the cancel: after it nothing is asked for and
+ * picture cut short, its drive unplugged). `limit`: ms to wait for the answer that says why.
+ * Returns the cancel: after it nothing is asked for and
  * neither is called.
  */
 export function askForPicture(
   url,
-  { onShown = () => {}, onFailed = () => {}, tries = TRIES } = {},
+  { onShown = () => {}, onFailed = () => {}, tries = TRIES, limit = LIMIT } = {},
 ) {
   let cancelled = false;
   let asked = 0;
@@ -42,7 +90,7 @@ export function askForPicture(
   /** A picture says nothing of why it failed: the same request does. */
   async function why() {
     try {
-      await get(url, LIMIT);
+      await explain(url, limit);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (cancelled) return;

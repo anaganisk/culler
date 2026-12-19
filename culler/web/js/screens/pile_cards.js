@@ -49,15 +49,17 @@ function states(photo, pick) {
 }
 
 /**
- * B4's caption under a shot, as the shots card draws it: `text` is the note Culler gave it, ""
- * without one; `kind` how it looks: the user's mark first ("kept", "set-aside"), then "pick"
- * for our pick, else "note".
+ * B4's caption under a shot, and how the shots card draws it: `text` is the note Culler gave it
+ * ("" without one), `kind` "pick" for our pick, else "note", and `mark` the user's own: "kept",
+ * "set-aside" or null.
  */
 export function captionOf(photo, pile) {
-  const text = photo.note ?? "";
-  if (photo.mark === "set_aside") return { text, kind: "set-aside" };
-  if (photo.mark === "keep") return { text, kind: "kept" };
-  return { text, kind: photo.id === pile.pick_photo_id ? "pick" : "note" };
+  const marks = { keep: "kept", set_aside: "set-aside" };
+  return {
+    text: photo.note ?? "",
+    kind: photo.id === pile.pick_photo_id ? "pick" : "note",
+    mark: marks[photo.mark] ?? null,
+  };
 }
 
 /** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
@@ -244,12 +246,7 @@ export function shotsCard({ pile, shown, onChoose }) {
   const names = shortNames(pile.photos);
   const shots = pile.photos.map((photo) => {
     const caption = captionOf(photo, pile);
-    const look = [
-      "pile-shot",
-      photo.id === pile.pick_photo_id && "pick",
-      photo.mark === "keep" && "kept",
-      photo.mark === "set_aside" && "set-aside",
-    ];
+    const look = ["pile-shot", caption.kind === "pick" && "pick", caption.mark];
     const button = el(
       "button",
       {
@@ -268,7 +265,7 @@ export function shotsCard({ pile, shown, onChoose }) {
         "span",
         { class: "pile-shot-frame" },
         thumbnail(photo, ""),
-        photo.mark === "keep" && el("span", { class: "shot-badge" }, check()),
+        caption.mark === "kept" && el("span", { class: "shot-badge" }, check()),
       ),
       el("span", { class: "pile-shot-bar" }),
       el("span", { class: "pile-shot-name" }, names.get(photo.id)),

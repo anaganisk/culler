@@ -1077,13 +1077,89 @@ def test_ask_for_picture_retries_a_busy_picture(page: Page, problems: list[str])
     only_failed_requests(problems)
 
 
+READS: Final = """() => {
+  window.reads = 0;
+  for (const name of ["text", "json", "arrayBuffer", "blob"]) {
+    const own = Response.prototype[name];
+    Response.prototype[name] = function (...args) {
+      if (this.url.includes("/full")) window.reads += 1; // the page asks for more
+      return own.apply(this, args);
+    };
+  }
+}"""
+
+
+def test_why_a_picture_failed_stops_at_an_image(page: Page, problems: list[str]) -> None:
+    """The request that says why reads the words of an error, but never a picture: an answer
+    that is an image stops at its headers (a full picture may be tens of MB)."""
+    ready(page)
+    asked: list[str] = []
+
+    def answer(route: Any) -> None:
+        asked.append(route.request.resource_type)
+        photo = int(route.request.url.split("/")[-2])
+        if photo == 6:  # a picture the browser can't show, every time
+            route.fulfill(body=_picture()[:40] + bytes(2_000_000), content_type="image/jpeg")
+        else:
+            damaged = {"error": {"code": "unreadable", "message": "It is damaged."}}
+            route.fulfill(status=422, json=damaged)
+
+    page.route("**/api/photos/*/full", answer)
+    page.evaluate(READS)
+    page.evaluate(ASK, ["/api/photos/6/full", None])
+    until(page, lambda: page.evaluate("window.heard") != [])
+    [[said, status, code, _]] = page.evaluate("window.heard")
+    assert (said, status, code) == ("failed", 200, "unexpected")
+    assert asked == ["image", "fetch", "image", "fetch"]
+    assert page.evaluate("window.reads") == 0  # neither picture was read by the request
+
+    page.evaluate(ASK, ["/api/photos/7/full", None])
+    until(page, lambda: page.evaluate("window.heard") != [])
+    assert page.evaluate("window.heard") == [["failed", 422, "unreadable", "It is damaged."]]
+    assert page.evaluate("window.reads") == 1  # the words of the error
+    only_failed_requests(problems)
+
+
+ASK_WITHIN: Final = """async ([url, limit]) => {
+  const { askForPicture } = await import("/app/js/previews.js");
+  window.heard = [];
+  const began = performance.now();
+  askForPicture(url, {
+    limit,
+    onShown: () => window.heard.push(["shown"]),
+    onFailed: (status, code) => window.heard.push([status, code, performance.now() - began]),
+  });
+}"""
+
+
+def test_why_a_picture_failed_waits_as_long_as_asked(page: Page, problems: list[str]) -> None:
+    """`limit`: the request that says why gives up after that long without an answer."""
+    ready(page)
+    held: list[Any] = []
+
+    def answer(route: Any) -> None:
+        if route.request.resource_type == "fetch":
+            held.append(route)  # no answer
+        else:
+            route.fulfill(status=503, json={"error": {"code": "busy_pictures", "message": "B."}})
+
+    page.route("**/api/photos/*/full", answer)
+    page.evaluate(ASK_WITHIN, ["/api/photos/8/full", 300])
+    until(page, lambda: page.evaluate("window.heard") != [])
+    [[status, code, waited]] = page.evaluate("window.heard")
+    assert (status, code) == (0, "no_answer")
+    assert 250 <= waited < 5000, waited
+    assert len(held) == 1
+    problems.clear()  # the 503 and the request given up
+
+
 CAPTION: Final = """async ([photo, pile]) =>
   (await import("/app/js/screens/pile_cards.js")).captionOf(photo, pile)"""
 
 
 def test_caption_of(page: Page) -> None:
-    """B4's caption under a shot, and how it is drawn: our pick, a plain note, or the user's
-    mark, which comes first, as in the shots card."""
+    """B4's caption under a shot, and how the shots card draws it: our pick or a plain note,
+    and the user's mark beside either."""
     ready(page)
     pile = {"pick_photo_id": 1}
 
@@ -1091,7 +1167,7 @@ def test_caption_of(page: Page) -> None:
         photo = {"id": photo_id, "name": f"DSCF{photo_id}.JPG", "note": note, "mark": mark}
         return page.evaluate(CAPTION, [photo, pile])
 
-    assert caption(1, "Our pick") == {"text": "Our pick", "kind": "pick"}
+    assert caption(1, "Our pick") == {"text": "Our pick", "kind": "pick", "mark": None}
     for note in [
         "Just as sharp",
         "A hair softer",
@@ -1102,9 +1178,17 @@ def test_caption_of(page: Page) -> None:
         "Sharpest",
         "Culler couldn't open it",
     ]:
-        assert caption(2, note) == {"text": note, "kind": "note"}
-    assert caption(2, "Softer", "keep") == {"text": "Softer", "kind": "kept"}
-    assert caption(2, "Softer", "set_aside") == {"text": "Softer", "kind": "set-aside"}
-    assert caption(1, "Our pick", "keep") == {"text": "Our pick", "kind": "kept"}
-    assert caption(1, "Our pick", "set_aside") == {"text": "Our pick", "kind": "set-aside"}
-    assert caption(2, None) == {"text": "", "kind": "note"}
+        assert caption(2, note) == {"text": note, "kind": "note", "mark": None}
+    assert caption(2, "Softer", "keep") == {"text": "Softer", "kind": "note", "mark": "kept"}
+    assert caption(2, "Softer", "set_aside") == {
+        "text": "Softer",
+        "kind": "note",
+        "mark": "set-aside",
+    }
+    assert caption(1, "Our pick", "keep") == {"text": "Our pick", "kind": "pick", "mark": "kept"}
+    assert caption(1, "Our pick", "set_aside") == {
+        "text": "Our pick",
+        "kind": "pick",
+        "mark": "set-aside",
+    }
+    assert caption(2, None) == {"text": "", "kind": "note", "mark": None}
