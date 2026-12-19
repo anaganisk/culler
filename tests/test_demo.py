@@ -5,13 +5,16 @@ No network, no ffmpeg, no browser and no `culler` process, so these run everywhe
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
 import io
 import itertools
 import json
+import re
 import shutil
 import tempfile
+import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, time
@@ -23,7 +26,7 @@ import pytest
 from PIL import Image
 from PIL.ExifTags import IFD, Base
 
-from scripts.demo import app, fetch, frames, library, manifest, verify
+from scripts.demo import app, credits, fetch, frames, library, logo, manifest, verify
 from scripts.demo.manifest import Hero, Manifest, Photo
 
 
@@ -517,3 +520,135 @@ def test_guard_refuses_outside_temp(tmp_path: Path) -> None:
     with pytest.raises(app.NotTemp):
         app.child_env(Path.home() / "culler-demo")
     app.assert_temp(tmp_path)  # allowed: pytest's own temp folder
+
+
+# --- the logo and CREDITS.md (D10, D11) --------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parent.parent
+TOKENS = ROOT / "culler" / "web" / "tokens.css"
+FONT = ROOT / "culler" / "web" / "fonts" / "NunitoSans.woff2"
+SVG = "{http://www.w3.org/2000/svg}"
+
+
+def test_read_tokens() -> None:
+    tokens = logo.read_tokens(TOKENS.read_text(encoding="utf-8"))
+    assert set(tokens) == {"light", "dark"}
+    assert tokens["light"]["--ink"] != tokens["dark"]["--ink"]
+    assert tokens["light"]["--ink"].startswith("#")
+    assert tokens["light"]["--sun"].startswith("#")
+    assert tokens["dark"]["--sun"] == tokens["light"]["--sun"]
+
+
+def test_read_tokens_ignores_comments() -> None:
+    css = (
+        ':root,\n[data-theme="light"] { --ink: #111111; /* x: y */ --sun: #222222; }\n'
+        '[data-theme="dark"] { --ink: #eeeeee; --sun: #222222; }'
+    )
+    assert logo.read_tokens(css) == {
+        "light": {"--ink": "#111111", "--sun": "#222222"},
+        "dark": {"--ink": "#eeeeee", "--sun": "#222222"},
+    }
+
+
+def _logo() -> str:
+    return logo.render_logo(TOKENS, FONT)
+
+
+def test_logo_is_self_contained() -> None:
+    svg = _logo()
+    root = ET.fromstring(svg)
+    assert root.tag == f"{SVG}svg"
+    assert "data:font/woff2;base64," in svg
+    # The font licence in <metadata> quotes web addresses as text; nothing else may.
+    drawn = re.sub(r"<metadata>.*?</metadata>", "", svg, flags=re.S)
+    assert "<metadata>" in svg and "<metadata>" not in drawn
+    assert "http" not in drawn.replace("http://www.w3.org/2000/svg", "")
+    assert "<image" not in svg
+    assert "@import" not in svg
+    assert "href" not in svg.replace("url(#", "")
+
+
+def test_logo_embeds_the_bundled_font() -> None:
+    svg = _logo()
+    encoded = svg.split("data:font/woff2;base64,", 1)[1].split(")", 1)[0].strip("'\"")
+    assert base64.b64decode(encoded) == FONT.read_bytes()
+
+
+def test_logo_colours_come_from_tokens() -> None:
+    svg = _logo()
+    tokens = logo.read_tokens(TOKENS.read_text(encoding="utf-8"))
+    style = "".join(e.text or "" for e in ET.fromstring(svg).iter(f"{SVG}style"))
+    light, _, dark = style.partition("prefers-color-scheme: dark")
+    assert dark, "no dark rule"
+    assert f"fill: {tokens['light']['--ink']}" in light
+    assert f"fill: {tokens['light']['--sun']}" in light
+    assert f"fill: {tokens['dark']['--ink']}" in dark
+    assert tokens["light"]["--ink"] not in dark
+    hexes = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", svg))
+    allowed = {tokens["light"]["--ink"], tokens["dark"]["--ink"], tokens["light"]["--sun"]}
+    assert hexes <= allowed
+
+
+def test_logo_says_culler() -> None:
+    root = ET.fromstring(_logo())
+    texts = ["".join(t.itertext()).strip() for t in root.iter(f"{SVG}text")]
+    assert texts == ["Culler"]
+    assert root.get("aria-label") == "Culler"
+    assert root.findtext(f"{SVG}title") == "Culler"
+
+
+def test_logo_carries_the_font_licence() -> None:
+    root = ET.fromstring(_logo())
+    meta = "".join(root.find(f"{SVG}metadata").itertext())  # type: ignore[union-attr]
+    licence = (FONT.parent / "OFL.txt").read_text(encoding="utf-8")
+    assert licence.strip() in meta
+    assert "Copyright 2016 The Nunito Sans Project Authors" in meta
+
+
+def _credit_photo(pid: int, photographer: str, alt: str) -> Photo:
+    return dataclasses.replace(
+        _photo(pid),
+        photographer=photographer,
+        photographer_url=f"https://www.pexels.com/@{photographer.split()[0].lower()}/",
+        alt=alt,
+    )
+
+
+def test_credits_lists_every_photographer() -> None:
+    m = manifest.load()
+    small = dataclasses.replace(
+        m,
+        photos=(
+            _credit_photo(3, "Zoe Ray", "A gull over waves"),
+            _credit_photo(1, "anna Bell", "A red door"),
+            _credit_photo(2, "Ben Cole", "Lemons on a plate"),
+        ),
+    )
+    text = credits.render_credits(small)
+    lines = text.splitlines()
+    assert lines[0] == "# Demo photos"
+    photo_lines = [ln for ln in lines if "([on Pexels](" in ln]
+    assert photo_lines == [
+        "- A red door, by [anna Bell](https://www.pexels.com/@anna/)"
+        " ([on Pexels](https://www.pexels.com/photo/test-1/))",
+        "- Lemons on a plate, by [Ben Cole](https://www.pexels.com/@ben/)"
+        " ([on Pexels](https://www.pexels.com/photo/test-2/))",
+        "- A gull over waves, by [Zoe Ray](https://www.pexels.com/@zoe/)"
+        " ([on Pexels](https://www.pexels.com/photo/test-3/))",
+    ]
+    flat = " ".join(lines)
+    assert "Pexels licence" in flat
+    assert "not made by" in flat and "not owned by" in flat
+    assert "not in this repository" in flat
+    assert lines[-1].startswith("The logo and the hero use Nunito Sans")
+    assert "SIL Open Font License" in lines[-1]
+    assert "culler/web/fonts/OFL.txt" in lines[-1]
+    assert text.endswith("\n")
+
+
+def test_credits_cover_the_manifest() -> None:
+    m = manifest.load()
+    text = credits.render_credits(m)
+    for p in m.photos:
+        assert f"([on Pexels]({p.page}))" in text
+    assert text.count("([on Pexels](") == len(m.photos)

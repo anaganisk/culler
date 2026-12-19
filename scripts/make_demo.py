@@ -4,6 +4,8 @@
     uv run python scripts/make_demo.py fetch --record   # also write their sha256 into the manifest
     uv run python scripts/make_demo.py sheet            # a contact sheet of the picks, for review
     uv run python scripts/make_demo.py library [--keep] # build the demo library, check it in Culler
+    uv run python scripts/make_demo.py logo             # write docs/images/logo.svg
+    uv run python scripts/make_demo.py credits          # write docs/images/CREDITS.md
 
 The photos go to the git-ignored .cache/demo/ and are never committed. The script lowers its
 own priority so it runs gently next to other work.
@@ -19,10 +21,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from scripts.demo import credits as credits_step  # noqa: E402
 from scripts.demo import fetch as fetch_step  # noqa: E402
+from scripts.demo import logo as logo_step  # noqa: E402
 from scripts.demo import manifest, verify  # noqa: E402
 
 SHEET = ROOT / ".cache" / "demo" / "contact-sheet.png"
+IMAGES = ROOT / "docs" / "images"
+TOKENS = ROOT / "culler" / "web" / "tokens.css"
+FONT = ROOT / "culler" / "web" / "fonts" / "NunitoSans.woff2"
+
+
+def write_logo() -> Path:
+    out = IMAGES / "logo.svg"
+    out.write_text(logo_step.render_logo(TOKENS, FONT), encoding="utf-8", newline="\n")
+    return out
+
+
+def write_credits() -> Path:
+    out = IMAGES / "CREDITS.md"
+    out.write_text(credits_step.render_credits(manifest.load()), encoding="utf-8", newline="\n")
+    return out
+
+
+def _logo(args: argparse.Namespace) -> int:
+    print(write_logo())
+    return 0
+
+
+def _credits(args: argparse.Namespace) -> int:
+    print(write_credits())
+    return 0
 
 
 def _fetch(args: argparse.Namespace) -> int:
@@ -78,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     p_library = steps.add_parser("library", help="build the demo library and check it in Culler")
     p_library.add_argument("--keep", action="store_true", help="keep it and print its path")
     p_library.set_defaults(run=_library)
+    steps.add_parser("logo", help="write docs/images/logo.svg").set_defaults(run=_logo)
+    steps.add_parser("credits", help="write docs/images/CREDITS.md").set_defaults(run=_credits)
     args = parser.parse_args(argv)
     code: int = args.run(args)
     return code
