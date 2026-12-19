@@ -59,7 +59,7 @@ select = [
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow and not raw_samples and not browser"]
 markers = [
-    "slow: long benchmarks, not run in default CI",
+    "slow: long benchmarks (`pytest -m slow`); CI runs them with a slack factor",
     "browser: the page in a real browser (run `playwright install chromium` first)",
     "raw_samples: real RAW files from raw.pixls.us (run scripts/fetch_raw_samples.py first)",
 ]

@@ -436,7 +436,13 @@ class _Jobs:
         self.page = page
         self.waiting: list[Route] = []
         self.asked = 0
+        self.failed = 0  # requests that broke off (abort), as the page has seen them
+        page.on("requestfailed", self._broke)
         page.route("**/api/job", self._ask)
+
+    def _broke(self, request: Request) -> None:
+        if request.url.endswith("/api/job"):
+            self.failed += 1
 
     def _ask(self, route: Route) -> None:
         self.asked += 1
@@ -630,6 +636,7 @@ def test_a_failed_poll_is_not_the_end(page: Page, problems: list[str]) -> None:
     page.clock.run_for(500)
     until(page, lambda: len(server.waiting) == 1)
     server.waiting.pop().abort()  # Culler itself still answers
+    until(page, lambda: server.failed == 1)  # the page has handled it before the clock moves
     round_trip(page)
     page.clock.run_for(500)
     server.answer(_job("done", done=2))
@@ -869,6 +876,33 @@ def test_a_double_click_is_one_press(page: Page, times: int, counted: bool) -> N
     page.wait_for_timeout(600)
     _clicks(page, keep, 1, counted=True)  # later: a press of its own
     until(page, lambda: len(marks) == 3)
+
+
+def test_a_click_that_never_reached_the_page_is_not_half_a_double(page: Page) -> None:
+    """A click stopped before it reached anything (as Playwright does when what is under the
+    pointer changed just then, before it clicks again) isn't the first of a double click: the
+    next quick click on the same spot is a press of its own. Two quick real clicks still count
+    as one (test_a_double_click_is_one_press)."""
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "toast")
+    page.evaluate("""() => {
+      const stopFirst = (event) => {
+        window.removeEventListener("click", stopFirst, true);
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      };
+      window.addEventListener("click", stopFirst, true);
+    }""")
+    keep = page.get_by_role("button", name="Keep")
+    _clicks(page, keep, 1, counted=True)  # stopped on its way
+    round_trip(page)
+    assert marks == []
+    _clicks(page, keep, 1, counted=True)  # 0 ms later, the same spot
+    until(page, lambda: len(marks) == 1)
+    _clicks(page, keep, 1, counted=False)  # and a quick real one after it is one press with it
+    round_trip(page)
+    assert len(marks) == 1
 
 
 def test_a_slow_double_click_is_one_press_too(page: Page) -> None:

@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Error, Page, Request, expect
+from playwright.sync_api import Browser, Error, Page, Request, expect
 
-from tests.browser.conftest import shell_only
+from tests.browser.conftest import new_tab, shell_only
+from tests.browser.helpers import round_trip, until
 from tests.browser.shots import SCHEMES, shoot
 
 pytestmark = pytest.mark.browser
@@ -277,10 +278,10 @@ ONE_ROW: Final = """() => {
 }"""
 
 
-@pytest.mark.parametrize("width", [1440, 1360, 1359, 1300, 1280, 1279, 1024])
+@pytest.mark.parametrize("width", [1440, 1400, 1399, 1360, 1300, 1280, 1279, 1024])
 def test_the_top_bar_is_one_row_on_every_screen(page: Page, width: int) -> None:
     """User's choice (18 Dec): the top bar is one row, now with Every photo in it too. Below
-    1360 px the active pill shows no count, and pills are closer (ruling, 18 Dec)."""
+    1400 px the active pill shows no count, and pills are closer (ruling, 18 Dec)."""
     _open(page, width=width)
     for name in SCREENS:
         count = "52,310 photos" if name == "photos" else "52,310 left"
@@ -294,14 +295,15 @@ def test_the_top_bar_is_one_row_on_every_screen(page: Page, width: int) -> None:
 
 @pytest.mark.parametrize(("width", "seen", "padding"), [
     (1440, "Bursts 58 left", "6px 13px"),
-    (1360, "Bursts 58 left", "6px 13px"),
-    (1359, "Bursts", "6px 8px"),
+    (1400, "Bursts 58 left", "6px 13px"),
+    (1399, "Bursts", "6px 8px"),
+    (1360, "Bursts", "6px 8px"),
     (1280, "Bursts", "6px 8px"),
     (1279, "Bursts", "6px 8px"),
     (1024, "Bursts", "6px 8px"),
 ])  # fmt: skip
-def test_the_count_on_the_pill_below_1360(page: Page, width: int, seen: str, padding: str) -> None:
-    """Below 1360 px the count is only hidden from sight: the pill's name stays the same."""
+def test_the_count_on_the_pill_below_1400(page: Page, width: int, seen: str, padding: str) -> None:
+    """Below 1400 px the count is only hidden from sight: the pill's name stays the same."""
     _open(page, width=width)
     page.evaluate(LONGEST_BAR, ["bursts", "58 left"])
     active = page.locator(".nav-pill[aria-current=page]")
@@ -860,6 +862,221 @@ def test_drawing_again_leaves_the_focus_elsewhere_alone(page: Page) -> None:
     link.press("Enter")
     expect(page.get_by_role("heading", level=1)).to_have_text("Soft")
     expect(link).to_be_focused()
+
+
+# --- A redraw while a control is held down ---------------------------------------------------
+
+# A screen of one card: its heading, a button that says which drawing it is and notes each
+# press of it, and a list that scrolls. `draw(label)` puts it on screen with setScreen; `shown`
+# has the heading of every drawing that was put in.
+PRESS: Final = """async () => {
+  const { el } = await import("/app/js/dom.js");
+  const { setScreen } = await import("/app/js/shell.js");
+  window.pressed = [];
+  window.shown = [];
+  window.draw = (label) => {
+    const lines = Array.from({ length: 40 }, (_, i) => el("p", {}, `Line ${i}`));
+    const list = el("div", { class: "press-list" }, ...lines);
+    list.style.height = "60px";
+    list.style.overflow = "auto";
+    const go = el("button", { id: "go", type: "button" }, `Go ${label}`);
+    go.onclick = () => window.pressed.push(label);
+    setScreen(el("section", { class: "card" }, el("h1", {}, `Screen ${label}`), go, list));
+  };
+  new MutationObserver(() => window.shown.push(document.querySelector("main h1")?.textContent))
+    .observe(document.querySelector("main"), { childList: true });
+  window.draw("A");
+}"""
+
+
+def _press_screen(page: Page) -> None:
+    _open(page)
+    page.evaluate(PRESS)
+    expect(page.locator("main h1")).to_have_text("Screen A")
+
+
+def _down_on_go(page: Page) -> None:
+    box = page.locator("#go").bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+
+
+def _pressed(page: Page) -> list[str]:
+    return list(page.evaluate("window.pressed"))
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_a_redraw_during_a_press_keeps_the_click(page: Page, motion: Any) -> None:
+    """The cards drawn while the mouse is down wait until it is up and the click has landed on
+    the button pressed; only the last of them is put in."""
+    page.emulate_media(reduced_motion=motion)
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("() => { window.draw('B'); window.draw('C'); }")
+    expect(page.locator("main h1")).to_have_text("Screen A")  # still: the press is on
+    page.mouse.up()
+    expect(page.locator("main h1")).to_have_text("Screen C")
+    assert _pressed(page) == ["A"]
+    assert "Screen B" not in page.evaluate("window.shown")
+
+
+def test_without_a_press_a_redraw_is_at_once(page: Page) -> None:
+    _press_screen(page)
+    assert page.evaluate("() => { window.draw('B'); return document.querySelector('main h1')"
+                         ".textContent; }") == "Screen B"  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["click", "Enter", " "])
+def test_a_redraw_from_the_click_itself_is_at_once(page: Page, how: str) -> None:
+    """The press is over when the button acts: what it draws is there straight after, for the
+    mouse and the keyboard alike."""
+    _press_screen(page)
+    page.evaluate("""() => {
+      document.getElementById("go").onclick = () => {
+        window.draw("B");
+        window.straight = document.querySelector("main h1").textContent;
+      };
+    }""")
+    if how == "click":
+        page.locator("#go").click()
+    else:
+        page.locator("#go").press(how)
+    assert page.evaluate("window.straight") == "Screen B"
+
+
+@pytest.mark.parametrize("how", ["pointercancel", "outside", "Escape"])
+def test_a_press_given_up_lets_the_redraw_in(page: Page, how: str) -> None:
+    """Cancelled by the browser, let go of outside the screen, or a key pressed meanwhile: the
+    cards come in, and nothing was pressed."""
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    if how == "pointercancel":
+        page.evaluate("window.dispatchEvent(new PointerEvent('pointercancel'))")
+    elif how == "outside":
+        page.mouse.move(5, 5)  # the top bar
+        page.mouse.up()
+    else:
+        page.keyboard.press(how)
+    expect(page.locator("main h1")).to_have_text("Screen B")
+    if how != "outside":
+        page.mouse.up()
+    assert _pressed(page) == []
+
+
+def test_a_press_that_never_ends_holds_nothing_back_for_long(page: Page) -> None:
+    """A press whose end never comes (lost by the browser): after 1.5 s the screen isn't held
+    back any more."""
+    page.clock.install()
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    page.clock.run_for(1400)
+    assert page.locator("main h1").text_content() == "Screen A"
+    page.clock.run_for(200)
+    expect(page.locator("main h1")).to_have_text("Screen B")
+    page.mouse.up()
+    assert _pressed(page) == []
+
+
+def test_only_the_main_button_holds_the_screen(page: Page) -> None:
+    """A right click opens a menu, not a press of the button: the drawing goes in at once."""
+    _press_screen(page)
+    box = page.locator("#go").bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down(button="right")
+    page.evaluate("window.draw('B')")
+    assert page.locator("main h1").text_content() == "Screen B"
+    page.mouse.up(button="right")
+
+
+@pytest.mark.parametrize("key", ["Shift", "Alt", "repeat"])  # Control-click is a menu on a Mac
+def test_a_modifier_or_a_held_key_doesnt_end_the_press(page: Page, key: str) -> None:
+    """Shift held for a shift-click, or a key that was down already and repeats: still the same
+    press, and the click lands. The page's clock runs only when told, so a drawing let in by
+    the key would be in after run_for."""
+    page.clock.install()
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    if key == "repeat":
+        page.evaluate(
+            "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', repeat: true }))"
+        )
+    else:
+        page.keyboard.down(key)
+    page.clock.run_for(100)
+    assert page.locator("main h1").text_content() == "Screen A"
+    page.mouse.up()
+    if key != "repeat":
+        page.keyboard.up(key)
+    page.clock.run_for(100)
+    expect(page.locator("main h1")).to_have_text("Screen B")
+    assert _pressed(page) == ["A"]
+
+
+def test_a_link_pressed_while_the_screen_draws_again(page: Page) -> None:
+    """A link on the screen opens another screen: what was drawn for the old one during the
+    press is dropped, never shown under the new one's name."""
+    _press_screen(page)
+    page.evaluate("""async () => {
+      const { el } = await import("/app/js/dom.js");
+      document.getElementById("go").replaceWith(el("a", { id: "go", href: "#/soft" }, "Soft"));
+    }""")
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    page.mouse.up()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Soft")
+    round_trip(page)
+    assert "Screen B" not in page.evaluate("window.shown")
+
+
+def test_after_a_press_the_focus_and_the_scroll_stay(page: Page) -> None:
+    """As setScreen keeps them: the button pressed has the focus, and its new self with the same
+    id gets it; a list scrolled down is as far down in the cards that take its place."""
+    _press_screen(page)
+    page.evaluate("document.querySelector('.press-list').scrollTop = 40")
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    page.mouse.up()
+    expect(page.locator("main h1")).to_have_text("Screen B")
+    assert _focused(page) == "Go B"
+    assert page.evaluate("document.querySelector('.press-list').scrollTop") == 40
+    assert _pressed(page) == ["A"]
+
+
+def test_a_tap_outlasts_a_redraw(chromium: Browser, culler_app: str, problems: list[str]) -> None:
+    """On a touch screen too: the finger is down, the screen draws again, the tap still acts.
+    The drawing comes as the finger lands, so the tap is quick even on a slow computer (a long
+    one would be a long press, with no click)."""
+    with new_tab(chromium, culler_app, problems, touch=True) as tab:
+        shell_only(tab)
+        _press_screen(tab)
+        tab.evaluate(
+            "window.addEventListener('touchstart', () => window.draw('B'), { once: true })"
+        )
+        box = tab.locator("#go").bounding_box()
+        assert box is not None
+        point = [{"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}]
+        touch = tab.context.new_cdp_session(tab)
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": point})
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        expect(tab.locator("main h1")).to_have_text("Screen B")
+        until(tab, lambda: _pressed(tab) == ["A"])
+    assert problems == []
+
+
+def test_another_screen_during_a_press_comes_in_after_it(page: Page) -> None:
+    """The address changes while the mouse is down, with no click (Back, or the mouse's back
+    button): the new screen's drawing waits for the press, then comes in."""
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    page.evaluate("location.hash = '#/soft'")
+    page.mouse.up()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Soft")
 
 
 # --- Making elements -----------------------------------------------------------------------

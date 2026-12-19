@@ -18,7 +18,14 @@ import { openHolding } from "./screens/holding.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
 import { problem } from "./screens/problem.js";
 import { openSoft } from "./screens/soft.js";
-import { renderShell, setActive, setHints, setScreen } from "./shell.js";
+import {
+  drawWhenFree,
+  onHeldDropped,
+  renderShell,
+  setActive,
+  setHints,
+  setScreen,
+} from "./shell.js";
 import { count, number } from "./text.js";
 
 let screen = "home"; // the name in the address
@@ -176,7 +183,7 @@ function show(what, cards) {
   opened?.close();
   opened = null;
   setHints();
-  setScreen(...cards());
+  drawWhenFree(() => setScreen(...cards())); // built when no control is held down
 }
 
 /** Bursts, Copies, Soft, Keepers, the Holding area and Every photo draw themselves, as their
@@ -206,7 +213,11 @@ function showOwn(name) {
 
 function choose() {
   openFolderPicker({
-    onAdded: () => {
+    onAdded: (job) => {
+      // The update is shown at once: the next answer about the job may come after the libraries.
+      // The new address comes a moment later (hashchange), so the screen is Home already.
+      screen = "home";
+      if (job) onJob(job);
       go("home");
       refresh();
     },
@@ -218,6 +229,7 @@ function look({ id }) {
 }
 
 renderShell(document.getElementById("app"));
+onHeldDropped(() => (shown = null)); // what was dropped was never shown: draw again
 const stopRoutes = onRoute((name) => {
   screen = name;
   setActive(name);

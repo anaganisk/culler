@@ -12,6 +12,7 @@ import { onKeys } from "../keys.js";
 import { announce } from "../live.js";
 import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
+import { drawWhenFree } from "../shell.js";
 import { count, number } from "../text.js";
 import { toast } from "../ui.js";
 import { pager, pageWords, paintTile, photoTile } from "./grid_cards.js";
@@ -387,7 +388,12 @@ export function openPhotoGrid({
 
   // --- Drawing -----------------------------------------------------------------------------
 
+  /** Draws the screen, once no control on it is held down (shell.js). */
   function draw() {
+    drawWhenFree(drawNow);
+  }
+
+  function drawNow() {
     if (closed) return;
     moves.fresh(); // less motion may have been asked for since
     showKeys(state === "page" && selected !== null);

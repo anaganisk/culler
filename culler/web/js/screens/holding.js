@@ -9,6 +9,7 @@ import { ApiError, get, LIMIT, post } from "../api.js";
 import { el } from "../dom.js";
 import { runJob } from "../job.js";
 import { announce } from "../live.js";
+import { drawWhenFree } from "../shell.js";
 import { count } from "../text.js";
 import { oneAtATime, toast } from "../ui.js";
 import { pageWords, paintTile, photoTile } from "./grid_cards.js";
@@ -412,7 +413,12 @@ export function openHolding({
 
   // --- Drawing -----------------------------------------------------------------------------
 
+  /** Draws the screen, once no control on it is held down (shell.js). */
   function draw() {
+    drawWhenFree(drawNow);
+  }
+
+  function drawNow() {
     if (closed) return;
     if (state === "problem") {
       render(problem({ message: failure.message, onRetry: retry }));

@@ -1314,3 +1314,27 @@ def test_tab_reaches_every_button(page: Page) -> None:
     assert reached == ["go-copies", "go-bursts", "go-lookalikes", "look-1", "look-2", "add"]
     page.locator("#look-1").focus()
     shoot(page, "home-focus")
+
+
+def test_home_shown_again_during_a_press(page: Page) -> None:
+    """go("home") with Home open sends a hashchange with the same address (router.js). New
+    libraries drawn while the mouse is down wait for the press; showing Home again meanwhile
+    doesn't drop them, and they come in once it is over."""
+    world = World(page, _library())
+    world.open()
+    expect(page.locator("main")).to_contain_text("Wedding copy")
+    world.libraries = [_library(name="Holiday")]
+    box = page.locator("main h1").first.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    asked = world.asked
+    go_home = "async () => (await import('/app/js/router.js')).go('home')"
+    page.evaluate(go_home)  # the libraries again: Home's new drawing waits
+    until(page, lambda: world.asked > asked)
+    round_trip(page)
+    expect(page.locator("main")).to_contain_text("Wedding copy")
+    page.evaluate(go_home)  # Home again, the same address
+    round_trip(page)
+    page.mouse.up()
+    expect(page.locator("main")).to_contain_text("Holiday")

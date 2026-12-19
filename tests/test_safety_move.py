@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -123,19 +123,72 @@ def plan_used(lib: Lib, plan_id: str) -> bool:
     return row[0] is not None
 
 
+_EXTENDED = "\\\\?\\"
+_EXTENDED_UNC = _EXTENDED + "UNC\\"
+
+
+def _plain_str(s: str) -> str:
+    """`s` without Windows' extended-length prefix: `\\\\?\\UNC\\` gives `\\\\server\\...`,
+    `\\\\?\\` gives `C:\\...`. Anything else comes back as it was."""
+    if s.startswith(_EXTENDED_UNC):
+        return "\\\\" + s[len(_EXTENDED_UNC) :]
+    if s.startswith(_EXTENDED):
+        return s[len(_EXTENDED) :]
+    return s
+
+
+def plain(p: Path) -> Path:
+    """The path as the tests name it. The product renames through `extended()`, which on
+    Windows adds the extended-length prefix; the hooks compare with plain paths."""
+    s = str(p)
+    out = _plain_str(s)
+    return p if out == s else Path(out)
+
+
 def patch_rename(
     monkeypatch: pytest.MonkeyPatch, hook: Callable[[Path], BaseException | None]
 ) -> None:
-    """Make Path.rename raise `hook(src)` when it returns an exception."""
+    """Make Path.rename raise `hook(src)` when it returns an exception. The hook sees
+    `src` as a plain path (G1); the real rename still gets the original paths."""
     real = Path.rename
 
     def fake(self: Path, target: str | os.PathLike[str]) -> Path:
-        exc = hook(self)
+        exc = hook(plain(self))
         if exc is not None:
             raise exc
         return real(self, target)
 
     monkeypatch.setattr(Path, "rename", fake)
+
+
+def test_plain_strips_the_extended_prefix() -> None:
+    """G1, on Windows path strings so it runs on every OS."""
+    assert _plain_str(str(PureWindowsPath("\\\\?\\C:\\a b\\x.jpg"))) == "C:\\a b\\x.jpg"
+    assert _plain_str("\\\\?\\UNC\\nas\\share\\x.jpg") == "\\\\nas\\share\\x.jpg"
+    assert _plain_str("C:\\x.jpg") == "C:\\x.jpg"
+    assert _plain_str("/tmp/a b/x.jpg") == "/tmp/a b/x.jpg"
+    assert PureWindowsPath(_plain_str("\\\\?\\C:\\a b\\x.jpg")) == PureWindowsPath("C:/a b/x.jpg")
+
+
+def test_patch_rename_fires_on_a_real_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the product's rename stops reaching the hook as a plain path, every fault test
+    would pass without its fault. This one fails instead."""
+    assert_in_temp(tmp_path)
+    a, b = tmp_path / "a b" / "x.jpg", tmp_path / "held" / "x.jpg"
+    a.parent.mkdir()
+    a.write_bytes(b"x")
+    seen: list[Path] = []
+
+    def hook(src: Path) -> BaseException | None:
+        seen.append(src)
+        return KeyboardInterrupt() if src == a else None
+
+    patch_rename(monkeypatch, hook)
+    with pytest.raises(KeyboardInterrupt):
+        move.move_no_clobber(a, b)
+    monkeypatch.undo()
+    assert seen == [a]
+    assert a.read_bytes() == b"x" and not b.exists()
 
 
 def symlink_or_skip(link: Path, target: Path, is_dir: bool = False) -> None:

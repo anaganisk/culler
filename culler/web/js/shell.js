@@ -63,7 +63,7 @@ export function setActive(name, countText) {
   active.setAttribute("aria-current", "page");
   if (countText) {
     active.append(" ", el("span", { class: "nav-count" }, countText));
-    // Below 1360 px the count isn't shown; the name says it all the same.
+    // Below 1400 px the count isn't shown; the name says it all the same.
     active.ariaLabel = `${SCREENS.get(name)} ${countText}`;
   }
   if (name === openScreen) return;
@@ -89,9 +89,142 @@ export function setHints(...keys) {
 /**
  * Shows these cards instead of the ones before. The control with the focus keeps it, if it is
  * still there afterwards: the same element, or a new one with the same id. A card that is on
- * screen already, in its place, stays there untouched: a list open in it stays open.
+ * screen already, in its place, stays there untouched: a list open in it stays open. While a
+ * control on the screen is held down they wait (see below).
  */
 export function setScreen(...cards) {
+  if (pressing) {
+    waiting = cards; // only the last drawing counts
+    return;
+  }
+  drop();
+  putIn(cards);
+}
+
+/**
+ * Runs `draw`, a screen's drawing, now; or, while a control on the screen is held down, once
+ * the press is over (only the last one asked for). A screen that keeps nodes from one drawing
+ * to the next (a list of tiles, the big picture) draws this way: built during the press, its
+ * new cards would take those nodes off the screen.
+ */
+export function drawWhenFree(draw) {
+  if (pressing) {
+    waiting = draw;
+    return;
+  }
+  drop();
+  draw();
+}
+
+// While a control on the screen is held down, a new drawing waits. The browser clicks only if
+// the press ends on the element it began on: a drawing put in between would take that element
+// away, and the click with it (DECISIONS 2026-12-19). The press is over at pointerup; a mouse's
+// click comes in the same task, so the drawing goes in a task later, and after a tap it waits
+// for the click (TAP_AT_MOST at most). A press the browser gives up on, a key pressed meanwhile
+// (not a modifier, not a repeat), or the window losing the focus ends it too; and one whose end
+// never comes holds nothing back for longer than HOLD_AT_MOST. A drawing held for a screen
+// that has gone (a link was pressed) is dropped.
+
+const HOLD_AT_MOST = 1500; // ms
+const TAP_AT_MOST = 300; // ms, for the click of a tap
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
+let pressing = false;
+let waiting = null; // what was drawn during the press, the last: cards, or a drawing to run
+let address = location.hash; // the address of the screen drawn for: kept up on each change
+let onDropped = () => {}; // told when a drawing held for another screen is dropped
+let flushTimer = 0;
+let deadline = 0;
+
+function drop() {
+  waiting = null;
+  clearTimeout(flushTimer);
+}
+
+function pressStarted(event) {
+  if (event.button !== 0 || !grid.contains(event.target)) return;
+  clearTimeout(flushTimer); // what is held waits for this press too
+  if (pressing) return; // the end of the last one never came: its deadline stands
+  pressing = true;
+  deadline = setTimeout(pressEnded, HOLD_AT_MOST);
+}
+
+function pressEnded(event) {
+  if (!pressing) return;
+  if (event?.type === "keydown" && (event.repeat || MODIFIERS.has(event.key))) return;
+  pressing = false;
+  clearTimeout(deadline);
+  if (!waiting) return;
+  window.removeEventListener("click", afterTap, true);
+  if (event?.type === "pointerup" && event.pointerType !== "mouse") {
+    // A finger's click may come a moment after it lifts: the drawing waits for it.
+    flushTimer = setTimeout(flush, TAP_AT_MOST);
+    window.addEventListener("click", afterTap, { capture: true, once: true });
+  } else {
+    flushTimer = setTimeout(flush, 0); // after the click, which comes in the same task
+  }
+}
+
+function afterTap() {
+  if (pressing || !waiting) return;
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(flush, 0);
+}
+
+function flush() {
+  if (pressing) return; // a new press: its end puts them in
+  const held = waiting;
+  waiting = null;
+  window.removeEventListener("click", afterTap, true);
+  if (!held || location.hash !== address) return; // another screen now
+  if (typeof held === "function") {
+    held();
+    return;
+  }
+  // The screen kept scroll places on the cards it had, which are going.
+  const places = [...grid.querySelectorAll("*")]
+    .filter((node) => node.scrollTop > 0)
+    .map((node) => [node, node.scrollTop, sameAs(node)]);
+  putIn(held);
+  for (const [node, top, find] of places) {
+    const there = node.isConnected ? node : find();
+    if (there) there.scrollTop = top;
+  }
+}
+
+/** How to find the element that takes `node`'s place: the same id, else the same class at the
+ * same place among those with that class. */
+function sameAs(node) {
+  if (node.id) return () => document.getElementById(node.id);
+  const alike = (one) => one.className === node.className;
+  const at = [...grid.querySelectorAll("*")].filter(alike).indexOf(node);
+  return () => [...grid.querySelectorAll("*")].filter(alike)[at] ?? null;
+}
+
+window.addEventListener("pointerdown", pressStarted, true);
+for (const name of ["pointerup", "pointercancel", "dragstart", "keydown"]) {
+  window.addEventListener(name, pressEnded, true);
+}
+window.addEventListener("blur", (event) => event.target === window && pressEnded());
+document.addEventListener("visibilitychange", pressEnded);
+// Before the new screen draws. go() sends one for the screen open, with the same address: then
+// what waits is still that screen's.
+window.addEventListener("hashchange", newAddress, true);
+
+function newAddress() {
+  if (location.hash === address) return;
+  address = location.hash;
+  if (!waiting) return;
+  drop();
+  onDropped();
+}
+
+/** `handler` is called when a drawing held for the screen before is dropped: what main.js
+ * remembers as shown wasn't. */
+export function onHeldDropped(handler) {
+  onDropped = handler;
+}
+
+function putIn(cards) {
   const focused = document.activeElement;
   const wasInside = grid.contains(focused);
   const staying = new Set(cards);

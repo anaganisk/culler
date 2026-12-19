@@ -6,13 +6,14 @@ import os
 import re
 import shutil
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Browser, Locator, Page, Route, expect
+from playwright.sync_api import Browser, Locator, Page, Response, Route, expect
 
 from culler.paths import LibraryUnreachable
 from culler.server import folders, guard, jobs
@@ -33,6 +34,7 @@ pytestmark = pytest.mark.browser
 FIRST_RUN: Final = "Start with a folder of photos"
 SLOW: Final = 60_000  # ms: an update, on a busy computer
 NOT_KNOWN: Final = "Not known yet. Culler hasn't finished looking."
+RUNNING: Final = ("running", "stopping")
 
 # `culler`, but an update only looks for files once the file `gate` is there.
 GATED_CULLER: Final = """
@@ -108,8 +110,15 @@ class App:
     def use(self, *names: str) -> None:
         self.pick(*names).get_by_role("button", name="Use this folder").click()
 
-    def home_is_there(self) -> None:
+    def home_is_there(self, ended: str = "done") -> None:
+        """Home, and the job that was running has ended as `ended`. Home alone doesn't say the
+        update is over: the page may draw it before it hears of the job."""
         expect(_card(self.page, "Libraries")).to_be_visible(timeout=SLOW)
+        deadline = time.monotonic() + SLOW / 1000
+        while (job := self.get("/api/job")["job"]) is None or job["state"] in RUNNING:
+            assert time.monotonic() < deadline, f"the job never ended: {job}"
+            round_trip(self.page)
+        assert job["state"] == ended, job
 
 
 @pytest.fixture
@@ -205,6 +214,50 @@ def test_from_first_run_to_home(app: App, synthetic_library: Manifest, gate: Pat
         expect(card.locator("img")).to_have_count(min(many, 4))
         _all_shown(card, page)
     shoot(page, "home-real")
+
+
+@pytest.mark.parametrize("app", ["gated"], indirect=True, ids=[""])
+def test_no_home_before_the_update(app: App, gate: Path) -> None:
+    """The page knows of the update it started at once: Home doesn't show for a moment, with
+    every count at 0, when the libraries answer before the job does (B1)."""
+    page = app.page
+    _photos(app.home / "Trips")
+    app.open()
+    heading = page.get_by_role("heading", level=1)
+    expect(heading).to_have_text(FIRST_RUN)
+    shoot(page, "first-run")
+    page.evaluate("""() => {
+      window.titles = new Set();
+      new MutationObserver(() => { window.titles.add(document.querySelector("h1").textContent); })
+        .observe(document.body, { childList: true, subtree: true });
+    }""")
+    dialog = app.pick("Trips")
+    held: list[Route] = []  # every answer about the job waits until the libraries have answered
+    let_go = False
+
+    def hold(route: Route) -> None:
+        if let_go:
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route("**/api/job", hold)
+
+    def libraries(response: Response) -> bool:
+        return response.request.method == "GET" and response.url.endswith("/api/libraries")
+
+    with page.expect_response(libraries):
+        dialog.get_by_role("button", name="Use this folder").click()
+    expect(heading).not_to_have_text(FIRST_RUN)
+    let_go = True
+    for route in held:
+        route.continue_()
+    expect(heading).to_have_text("Finding your photos")
+    shoot(page, "finding-your-photos")
+    gate.touch()
+    app.home_is_there()
+    titles = page.evaluate("[...window.titles]")
+    assert "Home" not in titles[: titles.index("Finding your photos")], titles
 
 
 def test_with_the_keyboard_only(app: App) -> None:
@@ -410,7 +463,7 @@ def test_stopped_while_copies_are_compared(
             expect(page.locator("main")).to_contain_text("of 2 files that may be copies")
             said = _listen(page)
             page.get_by_role("button", name="Stop").click()
-            app.home_is_there()
+            app.home_is_there(ended="stopped")
             until(page, lambda: said()[-1:] == ["Stopped."])
             copies, libraries = _card(page, "Copies"), _card(page, "Libraries")
             assert _texts(copies)[1] == NOT_KNOWN

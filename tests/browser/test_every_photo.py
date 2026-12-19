@@ -1007,3 +1007,51 @@ def test_screenshots_of_every_photo(page: Page, problems: list[str]) -> None:
     _tiles_from_the_top(page)
     shoot(page, "nav-every-photo")
     assert problems == []
+
+
+# The details of a photo, once the screen has had them: a flag set after the code that waited
+# for them has run (it draws in the same task).
+DETAILS_HEARD: Final = """() => {
+  window.heard = [];
+  const fetchFirst = window.fetch;
+  window.fetch = async (...asked) => {
+    const answer = await fetchFirst(...asked);
+    const found = String(asked[0]).match(/\\/api\\/photos\\/(\\d+)$/);
+    if (found) {
+      const text = answer.text.bind(answer);
+      answer.text = async () => {
+        const value = await text();
+        setTimeout(() => window.heard.push(Number(found[1])));
+        return value;
+      };
+    }
+    return answer;
+  };
+}"""
+
+
+def test_a_tile_pressed_while_the_screen_draws_again(page: Page) -> None:
+    """The tiles are kept from one drawing to the next. A drawing that comes while a tile is
+    held down doesn't take them off the screen: the tile pressed is chosen, it has the focus,
+    and the list is as far down as it was."""
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), _many(300)))
+    world.open()
+    page.evaluate(DETAILS_HEARD)
+    tiles = page.locator("main .photo-tiles")
+    tiles.evaluate("(list) => { list.scrollTop = 200; }")
+    world.holding = {"details"}
+    _tile(page, 30).click()  # its details wait
+    until(page, lambda: bool(world.held))
+    top = tiles.evaluate("(list) => list.scrollTop")
+    assert top > 0
+    box = _tile(page, 31).bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    world.release()  # 30's details come: the screen draws again
+    until(page, lambda: 30 in page.evaluate("window.heard"))
+    assert _tiles(page).count() == PAGE  # still on screen, now
+    page.mouse.up()
+    expect(_tile(page, 31)).to_have_attribute("aria-pressed", "true")
+    expect(_tile(page, 31)).to_be_focused()
+    assert tiles.evaluate("(list) => list.scrollTop") == top

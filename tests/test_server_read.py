@@ -624,6 +624,8 @@ def test_the_drives_of_a_mac(
     for name in ("disk B", "disk a", ".disk hidden", "com.apple.TimeMachine.localsnapshots"):
         (mounts / name).mkdir()
     (mounts / "left over").mkdir()  # from a disk that was pulled out
+    if os.name == "nt":
+        pytest.skip("macOS volume links can't point at / on Windows")
     symlink_or_skip(mounts / "Macintosh HD", Path("/"), is_dir=True)
     assert _found(empty) == [
         ("Macintosh HD", "/"),

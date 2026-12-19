@@ -14,8 +14,9 @@ const NO_DRIVES = "Culler can't list the drives of this computer. Try again.";
 
 /**
  * Opens the dialog at the home folder. "Use this folder" adds the one that is open as a library
- * and starts looking through it. Then the dialog closes and `onAdded` is called. If Culler
- * can't start now, the folder is added all the same, and a toast says why it has to wait.
+ * and starts looking through it. Then the dialog closes and `onAdded` is called with the job
+ * that was started. If Culler can't start now, the folder is added all the same, a toast says
+ * why it has to wait, and `onAdded` gets null.
  */
 export function openFolderPicker({ onAdded }) {
   let here = null; // what is on screen, as GET /api/folders answered; null for the drives
@@ -134,15 +135,16 @@ export function openFolderPicker({ onAdded }) {
       say(asRefusal(error).message);
       return;
     }
+    let job = null;
     let refusal = null;
     try {
-      await startJob(`/api/libraries/${added.id}/update`);
+      job = await startJob(`/api/libraries/${added.id}/update`);
     } catch (error) {
       refusal = asRefusal(error);
     }
     closeDialog();
     if (refusal) toast(`Added ${folderName(chosen)}. ${refusal.message}`);
-    onAdded();
+    onAdded(job);
   }
 }
 

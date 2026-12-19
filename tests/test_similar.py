@@ -8,6 +8,7 @@ import time
 import pytest
 
 from culler.group.similar import lookalike_pairs
+from tests.bench import limit
 
 
 def _brute(ids: list[int], hashes: list[int], max_distance: int) -> list[tuple[int, int, int]]:
@@ -110,4 +111,5 @@ def test_20k_under_budget() -> None:
     lookalike_pairs(ids, hashes)
     elapsed = time.perf_counter() - start
     print(f"\n20k lookalike search: {elapsed:.2f}s")
-    assert elapsed < 5.0
+    print(f"limit {limit(5.0):.1f}s")
+    assert elapsed < limit(5.0)

@@ -24,6 +24,7 @@ from culler.catalog.marks import KEEP, NONE, SET_ASIDE, set_flag
 from culler.group.notes import Measures, pile_notes
 from culler.scan.pairing import role_of
 from culler.scan.scanner import add_library, scan_library
+from tests.bench import limit as time_limit
 from tests.fixtures import assert_in_temp
 from tests.fixtures.images import encode_heic, encode_jpeg, fake_raw, resize, scene
 from tests.fixtures.library import build_stub_library
@@ -1386,7 +1387,8 @@ def test_a_batch_of_10k_is_quick_to_browse(tmp_path: Path, catalog: Catalog) -> 
     page = browse.batch_photos_page(conn, 1, limit=1)
     assert page.total >= 10_000
     print("\n10k held: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
-    assert max(times.values()) < 0.5
+    print(f"limit {time_limit(0.5) * 1000:.0f} ms")
+    assert max(times.values()) < time_limit(0.5)
 
 
 @pytest.mark.slow
@@ -1453,7 +1455,8 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "libraries": _seconds(lambda: browse.libraries(conn)),
     }
     print("\n20k photos: " + ", ".join(f"{k} {v * 1000:.0f} ms" for k, v in times.items()))
-    assert max(times.values()) < 0.5
+    print(f"limit {time_limit(0.5) * 1000:.0f} ms")
+    assert max(times.values()) < time_limit(0.5)
 
 
 def test_a_page_of_piles_reads_files_and_analysis_once(rows: Rows) -> None:

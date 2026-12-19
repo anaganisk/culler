@@ -14,6 +14,9 @@ const isButton = (target) => target instanceof Element && target.closest("button
 // Before anything else on the page sees them.
 window.addEventListener("keydown", onKey, true);
 window.addEventListener("click", onClick, true);
+// A click is remembered once it has reached the page: one stopped on its way (as a test tool
+// does when what is under the pointer changed, before it clicks again) is no half of a double.
+window.addEventListener("click", remember);
 // Not every browser says on the click itself what made it.
 window.addEventListener("pointerdown", (event) => (pointer = event.pointerType), true);
 
@@ -29,8 +32,13 @@ function onClick(event) {
   const near = Math.hypot(x - last.x, y - last.y) <= reach;
   // A mouse counts the clicks. A touch screen may call every tap the first.
   const again = detail > 1 || (near && at - last.at < DOUBLE);
-  last = { at, x, y };
   if (!again || !isButton(event.target)) return;
+  remember(event); // stopped here, it still counts as a click of the double
   event.preventDefault();
   event.stopImmediatePropagation();
+}
+
+function remember(event) {
+  if (event.detail === 0) return;
+  last = { at: event.timeStamp, x: event.clientX, y: event.clientY };
 }
