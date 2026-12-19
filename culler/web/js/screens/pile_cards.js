@@ -48,6 +48,18 @@ function states(photo, pick) {
   return state.filter(Boolean);
 }
 
+/**
+ * B4's caption under a shot, as the shots card draws it: `text` is the note Culler gave it, ""
+ * without one; `kind` how it looks: the user's mark first ("kept", "set-aside"), then "pick"
+ * for our pick, else "note".
+ */
+export function captionOf(photo, pile) {
+  const text = photo.note ?? "";
+  if (photo.mark === "set_aside") return { text, kind: "set-aside" };
+  if (photo.mark === "keep") return { text, kind: "kept" };
+  return { text, kind: photo.id === pile.pick_photo_id ? "pick" : "note" };
+}
+
 /** "DSCF2042, our pick", "DSCF2043, set aside": the file and its state, for a picture. */
 export function altText(photo, pick) {
   return [stem(photo.name), ...states(photo, pick)].join(", ");
@@ -231,6 +243,7 @@ export function titleCard({ place, total, words, onBack, onNext }) {
 export function shotsCard({ pile, shown, onChoose }) {
   const names = shortNames(pile.photos);
   const shots = pile.photos.map((photo) => {
+    const caption = captionOf(photo, pile);
     const look = [
       "pile-shot",
       photo.id === pile.pick_photo_id && "pick",
@@ -245,7 +258,7 @@ export function shotsCard({ pile, shown, onChoose }) {
         type: "button",
         // One name, said once: the picture inside has none of its own (alt="").
         "aria-label": buttonName(
-          [names.get(photo.id), photo.note],
+          [names.get(photo.id), caption.text],
           [stem(photo.name), ...states(photo, pile.pick_photo_id)],
         ),
         "aria-pressed": String(photo.id === shown),
@@ -259,7 +272,7 @@ export function shotsCard({ pile, shown, onChoose }) {
       ),
       el("span", { class: "pile-shot-bar" }),
       el("span", { class: "pile-shot-name" }, names.get(photo.id)),
-      el("span", { class: "pile-shot-note" }, photo.note),
+      el("span", { class: "pile-shot-note" }, caption.text),
     );
     return el("li", {}, button);
   });

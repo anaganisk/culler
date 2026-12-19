@@ -908,3 +908,203 @@ def test_run_job_gives_up_when_another_job_took_over(page: Page) -> None:
     page.route(re.compile(r"/api/job$"), job)
     assert page.evaluate(RUN_JOB_OR_STUCK) == {**started, "state": "lost", "result": None}
     assert asked[:2] == [7, 8]
+
+
+# --- The viewer's arithmetic, its pictures and its captions (6d) -----------------------------
+
+ZOOM: Final = """async ([name, args]) => (await import("/app/js/zoom.js"))[name](...args)"""
+
+
+def zoom(page: Page, name: str, *args: Any) -> Any:
+    return page.evaluate(ZOOM, [name, list(args)])
+
+
+def _near(box: dict[str, float], **expected: float) -> None:
+    assert box.keys() >= expected.keys()
+    for key, value in expected.items():
+        assert box[key] == pytest.approx(value, abs=1e-6), (key, box)
+
+
+def test_fit_box(page: Page) -> None:
+    """The whole photo, as large as the panel lets it be, in the middle (`contain`)."""
+    ready(page)
+    landscape, portrait = {"w": 6000, "h": 4000}, {"w": 4000, "h": 6000}
+    box = zoom(page, "fitBox", landscape, {"w": 400, "h": 800})
+    _near(box, left=0, top=800 / 2 - 400 / 3, width=400, height=800 / 3)
+    box = zoom(page, "fitBox", portrait, {"w": 900, "h": 600})
+    _near(box, left=250, top=0, width=400, height=600)
+    box = zoom(page, "fitBox", {"w": 3000, "h": 2000}, {"w": 300, "h": 200})
+    _near(box, left=0, top=0, width=300, height=200)
+
+
+PHOTO: Final = {"w": 6000, "h": 4000}
+PANEL: Final = {"w": 1000, "h": 800}
+
+
+def test_full_box_is_one_pixel_per_device_pixel(page: Page) -> None:
+    ready(page)
+    middle = {"zoom": "full", "x": 0.5, "y": 0.5}
+    _near(zoom(page, "fullBox", PHOTO, PANEL, middle, 1), width=6000, height=4000)
+    _near(zoom(page, "fullBox", PHOTO, PANEL, middle, 2), width=3000, height=2000)
+
+
+def test_full_box_centres_the_view(page: Page) -> None:
+    """The view's point of the photo is in the middle of the panel."""
+    ready(page)
+    box = zoom(page, "fullBox", PHOTO, PANEL, {"zoom": "full", "x": 0.5, "y": 0.5}, 1)
+    _near(box, left=500 - 3000, top=400 - 2000)
+    box = zoom(page, "fullBox", PHOTO, PANEL, {"zoom": "full", "x": 0.25, "y": 0.75}, 1)
+    _near(box, left=500 - 1500, top=400 - 3000)
+    box = zoom(page, "fullBox", PHOTO, PANEL, {"zoom": "full", "x": 0.25, "y": 0.75}, 2)
+    _near(box, left=500 - 750, top=400 - 1500)
+
+
+def test_full_box_never_shows_mat_inside_the_photo(page: Page) -> None:
+    """At an edge the photo's edge meets the panel's; a photo smaller than its panel, on an
+    axis, is in the middle on that axis whatever the view."""
+    ready(page)
+    box = zoom(page, "fullBox", PHOTO, PANEL, {"zoom": "full", "x": 0, "y": 0}, 1)
+    _near(box, left=0, top=0)
+    box = zoom(page, "fullBox", PHOTO, PANEL, {"zoom": "full", "x": 1, "y": 1}, 1)
+    _near(box, left=1000 - 6000, top=800 - 4000)
+    small = {"w": 600, "h": 400}
+    for x, y in [(0, 0), (0.5, 0.5), (1, 1)]:
+        box = zoom(page, "fullBox", small, PANEL, {"zoom": "full", "x": x, "y": y}, 1)
+        _near(box, left=200, top=200, width=600, height=400)
+    wide = {"w": 2000, "h": 400}  # larger across, smaller down
+    box = zoom(page, "fullBox", wide, PANEL, {"zoom": "full", "x": 0.5, "y": 0}, 1)
+    _near(box, left=-500, top=200)
+
+
+def test_pan_moves_the_same_fraction(page: Page) -> None:
+    """One drag in the panel of the larger photo: one view for both, so the same place of each
+    is in the middle, each picture moved by its own scale."""
+    ready(page)
+    big, half = {"w": 6000, "h": 4000}, {"w": 3000, "h": 2000}
+    view = {"zoom": "full", "x": 0.5, "y": 0.5}
+    moved = zoom(page, "panBy", view, 600, -400, big, 1)
+    assert moved == pytest.approx({"zoom": "full", "x": 0.4, "y": 0.6})
+    for photo, scale in [(big, 1), (half, 0.5)]:
+        before = zoom(page, "fullBox", photo, PANEL, view, 1)
+        after = zoom(page, "fullBox", photo, PANEL, moved, 1)
+        assert after["left"] - before["left"] == pytest.approx(600 * scale)
+        assert after["top"] - before["top"] == pytest.approx(-400 * scale)
+    # On a screen of two device pixels to a CSS pixel, half the drag goes as far.
+    assert zoom(page, "panBy", view, 300, 0, big, 2)["x"] == pytest.approx(0.4)
+    # The view stays on the photo.
+    assert zoom(page, "panBy", view, -99999, 99999, big, 1) == {"zoom": "full", "x": 1, "y": 0}
+    assert zoom(page, "clampView", {"zoom": "full", "x": -0.2, "y": 1.5}) == {
+        "zoom": "full",
+        "x": 0,
+        "y": 1,
+    }
+    assert zoom(page, "clampView", {"zoom": "fit", "x": 0.3, "y": 0.7}) == pytest.approx(
+        {"zoom": "fit", "x": 0.3, "y": 0.7}
+    )
+
+
+def test_point_at(page: Page) -> None:
+    ready(page)
+    box = {"left": 100, "top": 50, "width": 400, "height": 200}
+    assert zoom(page, "pointAt", box, 300, 150) == pytest.approx({"x": 0.5, "y": 0.5})
+    assert zoom(page, "pointAt", box, 200, 100) == pytest.approx({"x": 0.25, "y": 0.25})
+    assert zoom(page, "pointAt", box, 0, 900) == pytest.approx({"x": 0, "y": 1})
+
+
+ASK: Final = """async ([url, tries]) => {
+  const { askForPicture } = await import("/app/js/previews.js");
+  window.heard = [];
+  window.cancel = askForPicture(url, {
+    onShown: () => window.heard.push(["shown"]),
+    onFailed: (status, code, message) => window.heard.push(["failed", status, code, message]),
+    ...(tries ? { tries } : {}),
+  });
+}"""
+
+
+def test_ask_for_picture_retries_a_busy_picture(page: Page, problems: list[str]) -> None:
+    """B6 for any picture: busy is asked again a second later; a file that can't be read gives
+    its reason; a picture the browser can't show (a stream cut short still comes as 200) is a
+    failure too; `tries` caps the asking; once cancelled nothing is asked for or heard."""
+    ready(page)
+    busy = (503, {"error": {"code": "busy_pictures", "message": "Busy."}})
+    damaged = (422, {"error": {"code": "unreadable", "message": "It is damaged."}})
+    asked: list[int] = []
+    plan: dict[int, list[tuple[int, Any]]] = {1: [busy, busy], 2: [damaged] * 2}
+
+    def answer(route: Any) -> None:
+        photo = int(route.request.url.split("/")[-2])
+        asked.append(photo)
+        if photo == 3:  # cut short: a JPEG that stops after its first bytes
+            route.fulfill(body=_picture()[:40], content_type="image/jpeg")
+        elif photo >= 4 or plan.get(photo):
+            status, body = plan[photo].pop(0) if plan.get(photo) else busy
+            route.fulfill(status=status, json=body)
+        else:
+            route.fulfill(body=_picture(), content_type="image/jpeg")
+
+    def heard() -> Any:
+        return page.evaluate("window.heard")
+
+    page.route("**/api/photos/*/full", answer)
+    page.evaluate(ASK, ["/api/photos/1/full", None])
+    until(page, lambda: heard() == [["shown"]])
+    assert asked == [1, 1, 1]  # the picture and why, then the picture again a second later
+
+    page.evaluate(ASK, ["/api/photos/2/full", None])
+    until(page, lambda: heard() != [])
+    assert heard() == [["failed", 422, "unreadable", "It is damaged."]]
+    assert asked.count(2) == 2
+
+    page.evaluate(ASK, ["/api/photos/3/full", None])
+    until(page, lambda: heard() != [])
+    [[said, status, *_]] = heard()
+    assert (said, status) == ("failed", 200)
+    assert asked.count(3) == 4  # a picture now, so asked once more: twice is no picture
+
+    page.evaluate(ASK, ["/api/photos/4/full", 2])
+    until(page, lambda: heard() != [])
+    assert heard() == [["failed", 503, "busy_pictures", "Busy."]]
+    assert asked.count(4) == 4  # two tries, each the picture and why
+
+    page.evaluate(ASK, ["/api/photos/5/full", None])
+    until(page, lambda: asked.count(5) == 2)  # the picture, and why: busy
+    page.wait_for_timeout(200)  # the answer is heard of, and the timer set
+    page.evaluate("window.cancel()")
+    page.wait_for_timeout(1500)  # past the second it would have waited
+    assert asked.count(5) == 2
+    assert heard() == []
+    only_failed_requests(problems)
+
+
+CAPTION: Final = """async ([photo, pile]) =>
+  (await import("/app/js/screens/pile_cards.js")).captionOf(photo, pile)"""
+
+
+def test_caption_of(page: Page) -> None:
+    """B4's caption under a shot, and how it is drawn: our pick, a plain note, or the user's
+    mark, which comes first, as in the shots card."""
+    ready(page)
+    pile = {"pick_photo_id": 1}
+
+    def caption(photo_id: int, note: str | None, mark: str = "none") -> Any:
+        photo = {"id": photo_id, "name": f"DSCF{photo_id}.JPG", "note": note, "mark": mark}
+        return page.evaluate(CAPTION, [photo, pile])
+
+    assert caption(1, "Our pick") == {"text": "Our pick", "kind": "pick"}
+    for note in [
+        "Just as sharp",
+        "A hair softer",
+        "Softer",
+        "Blurry, probably a miss",
+        "Bright parts lost",
+        "Dark parts lost",
+        "Sharpest",
+        "Culler couldn't open it",
+    ]:
+        assert caption(2, note) == {"text": note, "kind": "note"}
+    assert caption(2, "Softer", "keep") == {"text": "Softer", "kind": "kept"}
+    assert caption(2, "Softer", "set_aside") == {"text": "Softer", "kind": "set-aside"}
+    assert caption(1, "Our pick", "keep") == {"text": "Our pick", "kind": "kept"}
+    assert caption(1, "Our pick", "set_aside") == {"text": "Our pick", "kind": "set-aside"}
+    assert caption(2, None) == {"text": "", "kind": "note"}
