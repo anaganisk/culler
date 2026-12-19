@@ -51,6 +51,7 @@ export function openHolding({
   let page = null; // on screen: {photos, next, total, contents}
   let pageOf = null; // the id of the batch it is of
   let chosen = null; // the id of the tile chosen
+  let dropChosen = false; // a put back from here: the next load that counts drops `chosen`
   let state = null; // "holding" or "problem"; null until loaded
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads of the batches and pages: only the last one counts
@@ -122,10 +123,11 @@ export function openHolding({
 
   /**
    * The batches of the library shown, then the first page of the batch shown (H4). F4: the
-   * photo chosen stays if the same batch is shown after and its page still has it, unless
-   * `keepChosen` is false. A load may be answered after the choice: a job ended meanwhile.
+   * photo chosen stays if the same batch is shown after and its page, once it is in, still has
+   * it; a put back from here (`dropChosen`) drops it. A load may be answered after the choice:
+   * a job ended meanwhile.
    */
-  async function loadBatches({ keepChosen = true } = {}) {
+  async function loadBatches() {
     turn += 1;
     const mine = turn;
     const of = library;
@@ -145,7 +147,8 @@ export function openHolding({
     else if (!has(shown)) shown = batches[0]?.id ?? null;
     wanted = null;
     cursors = [null];
-    if (!keepChosen || shown !== before) chosen = null;
+    if (dropChosen || shown !== before) chosen = null;
+    dropChosen = false;
     await loadPage(mine);
   }
 
@@ -358,7 +361,8 @@ export function openHolding({
     else if (job?.state === "failed") toast(job.error ?? COULDNT_PUT_BACK);
     // "lost": another job ended it unseen; what loads again tells what happened.
     changed();
-    loadBatches({ keepChosen: false }); // a put back from here drops the photo chosen (F4)
+    dropChosen = true; // F4: whichever load comes last, a put back from here drops the choice
+    loadBatches();
     loadNotices();
   }
 

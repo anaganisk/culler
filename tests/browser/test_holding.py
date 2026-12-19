@@ -770,6 +770,49 @@ def test_a_reload_keeps_the_chosen_photo(page: Page) -> None:
     expect(_chosen_line(page)).to_have_count(0)
 
 
+def _put_back_with_a_later_load(page: Page, tile: str) -> None:
+    """Put this one back on `tile`. Its load of the batches waits until the load that the job's
+    end starts (the libraries, loaded again) is sent too: the later one is the one that counts."""
+    holding = re.compile(r"/api/libraries/\d+/holding$")
+    held: list[Route] = []
+    page.route(holding, held.append)
+    page.locator(tile).click()
+    _put_this_back(page).click()
+    until(page, lambda: len(held) == 2)
+    page.unroute(holding, held.append)
+    for route in held:
+        route.fallback()
+
+
+def test_a_put_back_that_didnt_happen_drops_the_chosen_photo(page: Page) -> None:
+    """F4: a put back from this tab drops the photo chosen, even when the photo stays on the
+    page (the job failed, or the photo wasn't put back) and a later load is the one that
+    counts."""
+    world = open_holding(
+        page, wedding_copy([a_batch(12, NEWEST, held_photos(312, 2001, size=1_000_000))])
+    )
+    asked = requests_from_now(page)
+    world.ending = {"state": "failed", "error": HTML}
+    _put_back_with_a_later_load(page, "#tile-2042")
+    expect(toast_of(page)).to_have_text(HTML)
+    until(page, lambda: len(batch_pages(asked())) >= 1)
+    expect(page.locator("#tile-2042")).to_have_attribute("aria-pressed", "false")
+    expect(_chosen_line(page)).to_have_count(0)
+    assert world.posted("put-back") == [{"photo_ids": [2042]}]
+
+    # Not put back: the server says why, the photo stays, the choice goes.
+    world.ending = None
+    world.stay = {2043: TAKEN}
+    _put_back_with_a_later_load(page, "#tile-2043")
+    after = _what_didnt_happen(page)
+    expect(after.locator("h2")).to_have_text("Culler didn't put any photos back")
+    after.get_by_role("button", name="Close").click()
+    until(page, lambda: len(batch_pages(asked())) >= 2)
+    expect(page.locator("#tile-2043")).to_have_attribute("aria-pressed", "false")
+    expect(_chosen_line(page)).to_have_count(0)
+    assert world.posted("put-back")[-1] == {"photo_ids": [2043]}
+
+
 # --- States ------------------------------------------------------------------------------
 
 
