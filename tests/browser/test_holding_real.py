@@ -197,6 +197,9 @@ def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
     box = button.bounding_box()
     assert box is not None
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    # Four per load, as loadLibraries (culler/web/js/libraries.js) sends them: one more would
+    # miss `answers` and go to the server during the press, and the flake would be back.
+    assert len(last) == 4 * len(held), [route.request.url for route in last]
     page.mouse.down()
     for route, answer in answers:
         route.fulfill(response=answer)
