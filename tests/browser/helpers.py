@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlparse
 
-from playwright.sync_api import Locator, Page, Request, expect
+from playwright.sync_api import Locator, Page, Request, Route, expect
 
+from culler.server import errors, guard
 from culler.server.jobs import JobRunner, JobStatus
 from tests.fixtures.images import encode_jpeg, scene
 
@@ -170,3 +171,38 @@ def focus_by_keyboard(page: Page, target: Locator) -> None:
     page.keyboard.press("Shift+Tab")
     page.keyboard.press("Tab")
     expect(target).to_be_focused()
+
+
+RATE_INVALID: Final = {"error": {"code": "invalid", "message": errors.INVALID}}
+RATE_NOT_FOUND: Final = {"error": {"code": "not_found", "message": "Culler can't find that."}}
+OLD_PAGE: Final = {"error": {"code": "old_page", "message": guard.OLD_PAGE}}
+
+
+def answer_rate(route: Route, find: Callable[[int], Json | None]) -> None:
+    """POST /api/photos/rate as the server answers it (routes_decide.rate): 403 without the
+    launch token, 422 for a body NewRating refuses, 404 with nothing changed if a photo isn't
+    there (`find` gives None), else every photo gets the stars and 200 {changed}."""
+    if "x-culler-token" not in route.request.headers:
+        route.fulfill(status=403, json=OLD_PAGE)
+        return
+    body: Json = route.request.post_data_json or {}
+    ids: Any = body.get("photo_ids")
+    good = (
+        set(body) == {"photo_ids", "rating"}
+        and type(body["rating"]) is int
+        and 0 <= body["rating"] <= 5
+        and isinstance(ids, list)
+        and 1 <= len(ids) <= 1_000
+        and all(type(one) is int and 1 <= one <= 2**63 - 1 for one in ids)
+    )
+    if not good:
+        route.fulfill(status=422, json=RATE_INVALID)
+        return
+    photos = [find(photo_id) for photo_id in ids]
+    if any(photo is None for photo in photos):
+        route.fulfill(status=404, json=RATE_NOT_FOUND)
+        return
+    for photo in photos:
+        assert photo is not None
+        photo["rating"] = body["rating"]
+    route.fulfill(json={"changed": len(ids)})

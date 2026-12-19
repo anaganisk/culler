@@ -15,6 +15,7 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.helpers import (
     a_library,
+    answer_rate,
     card_titled,
     listen,
     only_failed_requests,
@@ -30,8 +31,8 @@ from tests.browser.test_shell import STICKS_OUT
 pytestmark = pytest.mark.browser
 
 Json = dict[str, Any]
-HINTS: Final = "Shortcuts: P keep anyway, X set aside, S sharp areas"
-SHORT_HINTS: Final = "P keep · X set aside · S sharp"
+HINTS: Final = "Shortcuts: P keep anyway, X set aside, U clear, 1\N{EN DASH}5 stars, S sharp areas"
+SHORT_HINTS: Final = "P keep · X set aside · U clear · 1\N{EN DASH}5 stars · S sharp"
 LINE: Final = "Have a look, then keep it anyway or set it aside."
 BURST: Final = "Soft next to the rest of its burst"
 LOOKALIKES: Final = "Soft next to its lookalikes"
@@ -148,6 +149,7 @@ class SoftWorld:
         page.route(re.compile(r"/api/photos/\d+/full$"), self._full)
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
         page.route("**/api/photos/mark", self._mark)
+        page.route("**/api/photos/rate", self._rate)
 
     def open(self, screen: str = "soft") -> None:
         self.page.goto(f"/#/{screen}")
@@ -265,6 +267,15 @@ class SoftWorld:
             one["mark"] = body["mark"]
         route.fulfill(json={"changed": len(body["photo_ids"])})
 
+    def _rate(self, route: Route) -> None:
+        """Stars, as the server gives them (helpers.answer_rate); `refusals` first."""
+        self.sent.append(("/api/photos/rate", route.request.post_data_json or {}))
+        if self.refusals:
+            status, answer = self.refusals.pop(0)
+            route.fulfill(status=status, json=answer)
+            return
+        answer_rate(route, self._find)
+
 
 def _of_libraries(asked: str) -> bool:
     """libraries.js asks each sorted library for four, for its counts (S6) and Home's small
@@ -376,7 +387,7 @@ def test_the_soft_layout(page: Page) -> None:
     assert _bar_is_one_row(page)
 
     page.set_viewport_size({"width": 1024, "height": 768})
-    assert _hints_seen(page) == SHORT_HINTS
+    assert _hints_seen(page) == ""  # the shorter line doesn't fit one row: hidden (K15)
     assert _bar_is_one_row(page)
     photo, title, why, decide, progress, up_next = _boxes(page).values()
     assert (photo[0], photo[2]) == (22, 1002)
@@ -404,7 +415,7 @@ def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
     SoftWorld(page, (library, [_plain(n) for n in range(1, 1241)])).open()
     expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 1,240 left")
     page.set_viewport_size({"width": width, "height": 800})
-    assert _hints_seen(page) == (HINTS if width >= 1280 else SHORT_HINTS)
+    assert _hints_seen(page) == (HINTS if width >= 1280 else "")  # K15: hidden below 1280
     assert _bar_is_one_row(page)
     _nothing_sticks_out(page)
     fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
@@ -448,7 +459,9 @@ def test_the_first_soft_photo_and_its_words(page: Page) -> None:
     expect(why.locator("img")).to_have_attribute("src", "/api/photos/2042/thumb")
     expect(why.locator("button, a")).to_have_count(0)  # a picture, not a button
     decide = card_titled(page, "Decide")
-    expect(decide.get_by_role("button")).to_have_text(["Keep anyway", "Set aside"])
+    expect(decide.get_by_role("button")).to_have_text(
+        ["Keep anyway", "Set aside", "", "", "", "", "", "Clear mark"]
+    )
     expect(decide.locator("#keep-one")).to_have_text("Keep anyway")
     expect(decide.locator("#set-aside-one")).to_have_class(re.compile(r"\bbtn-set-aside\b"))
     expect(decide.locator(".btn-primary")).to_have_count(0)
@@ -459,7 +472,7 @@ def test_the_first_soft_photo_and_its_words(page: Page) -> None:
     ]
     expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 58 left")
     expect(page.locator(".hints-long")).to_have_text(HINTS)
-    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "S"])
+    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "U", "1\N{EN DASH}5", "S"])
     expect(page.locator(".hints-short")).to_have_text(SHORT_HINTS)
     # The first library has nothing left: it is asked, then the second.
     mine = [asked for asked in world.asked if not _of_libraries(asked)]
@@ -953,7 +966,7 @@ def test_decide_card_hit_targets(page: Page) -> None:
     _world(page).open()
     decide = card_titled(page, "Decide")
     buttons = decide.get_by_role("button")
-    expect(buttons).to_have_text(["Keep anyway", "Set aside"])
+    expect(buttons).to_have_text(["Keep anyway", "Set aside", "", "", "", "", "", "Clear mark"])
     expect(decide.locator(".btn-primary")).to_have_count(0)
     for button in buttons.all():
         box = button.bounding_box()

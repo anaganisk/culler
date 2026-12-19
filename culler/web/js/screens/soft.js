@@ -41,6 +41,7 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   let state = null; // "photo", "not known", "none", "done" or "problem"; null until loaded
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads: only the last one counts
+  let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
   let moving = false; // Back or Next photo is under way
   let slid = null; // performance.now() when the photo on screen began to slide in
   let closed = false;
@@ -63,16 +64,27 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     showing: () => state === "photo",
     item: () => current?.photo ?? null,
     photos: (item) => [item],
+    setPhotos: (item, [photo]) => (current = { ...current, photo }),
     shown: shownId,
+    show: () => {}, // U and the stars leave the photo on show (K11, K12)
+    marked: () => {},
+    settled: () => loaded === turn,
     reload: () => load(place),
     leaving: () => {
       const { from, to } = walk.next();
       return { from, target: to ?? place };
     },
     moveOn: (target, from) => move(target, { from, slide: true }),
+    redraw: () => draw(),
     changed,
   });
-  const stopKeys = onKeys({ p: keepAnyway, x: setAside, s: toggleSharp });
+  const stopKeys = onKeys({
+    p: keepAnyway,
+    x: setAside,
+    u: clearShown,
+    ...cards.starKeys(rateShown),
+    s: toggleSharp,
+  });
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Soft")]);
@@ -124,12 +136,14 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (mine !== turn || closed) return;
+      loaded = mine;
       state = "problem";
       failure = error;
       draw();
       return;
     }
     if (mine !== turn || closed) return;
+    loaded = mine;
     const before = current;
     if (!found) {
       current = null;
@@ -202,6 +216,21 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   /** S8: the photo on show is set aside, then the next one slides in. X does this. */
   function setAside() {
     return decisions.decide("set-aside-one", () => mark("set_aside"));
+  }
+
+  /** K11: the photo on show has no mark again, and stays on show. U and Clear mark do this;
+   * for a photo without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    if (state !== "photo" || current.photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the photo has no mark
+  }
+
+  /** K12: `n` stars for the photo on show, none if it has `n` already. 1 to 5 do this. */
+  function rateShown(n) {
+    return decisions.decide(`stars-${n}`, () => decisions.rateShown(n, cards.starsSaid));
   }
 
   /** "Kept DSCF2041", "Set aside DSCF2041" (B10). */
@@ -335,6 +364,13 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
         keep: keepAnyway,
         setAside,
         busy: decisions.busy(),
+        row: cards.starsRow({
+          rating: photo.rating,
+          onRate: rateShown,
+          onClear: clearShown,
+          hasMark: photo.mark !== "none",
+          busy: decisions.busy(),
+        }),
       }),
       progressCard({
         piles: sum("soft"),

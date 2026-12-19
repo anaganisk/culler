@@ -77,7 +77,14 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     },
     changed,
   });
-  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick, s: toggleSharp });
+  const stopKeys = onKeys({
+    p: keepShown,
+    x: setShownAside,
+    u: clearShown,
+    ...cards.starKeys(rateShown),
+    a: keepOurPick,
+    s: toggleSharp,
+  });
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Bursts")]);
@@ -218,6 +225,22 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   /** The shot on show is set aside, and the next one without a mark is shown. X does this. */
   function setShownAside() {
     return decisions.decide("set-aside-one", () => markShown("set_aside"));
+  }
+
+  /** K11: the shot on show has no mark again, and stays on show. U and Clear mark do this; for
+   * a shot without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    const photo = state === "pile" ? pile.pile.photos.find((one) => one.id === shown) : null;
+    if (!photo || photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the shot has no mark
+  }
+
+  /** K12: `n` stars for the shot on show, none if it has `n` already. 1 to 5 do this. */
+  function rateShown(n) {
+    return decisions.decide(`stars-${n}`, () => decisions.rateShown(n, cards.starsSaid));
   }
 
   /** Our pick is kept and the rest set aside, then the next pile slides in. A does this. */
@@ -380,6 +403,13 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
         keep: keepShown,
         setAside: setShownAside,
         busy: decisions.busy(),
+        row: cards.starsRow({
+          rating: photo.rating,
+          onRate: rateShown,
+          onClear: clearShown,
+          hasMark: photo.mark !== "none",
+          busy: decisions.busy(),
+        }),
       }),
       progressCard({
         piles: sum("piles"),
@@ -398,11 +428,17 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   }
 
   /**
-   * The same card while the pile and its marks and notes are the same, so the shots stay where
+   * The same card while the pile and its marks, stars and notes are the same, so the shots stay where
    * they were scrolled to and keep the pointer: only which one is on show changes.
    */
   function shotsCard(current) {
-    const look = current.photos.map(({ id, mark, note, has_thumb }) => [id, mark, note, has_thumb]);
+    const look = current.photos.map(({ id, mark, rating, note, has_thumb }) => [
+      id,
+      mark,
+      rating,
+      note,
+      has_thumb,
+    ]);
     const key = JSON.stringify([current.id, look]);
     if (shotsKept?.key !== key) {
       shotsKept = { key, card: cards.shotsCard({ pile: current, shown, onChoose: choose }) };

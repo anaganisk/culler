@@ -157,6 +157,15 @@ p {
   }
 }
 
+/* K15: a shorter line of five keys or more (Bursts and Soft, with U and 1–5 in them) doesn't
+   fit the bar in one row from 900 to 1279 px, so there it is hidden (the "Keys" pill shows the
+   keys). */
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .hints-short:has(> b:nth-of-type(5)) {
+    display: none;
+  }
+}
+
 /* From 900 to 1279 px closer gaps, so that at 1024 px the bar is one row with the shorter
    line. With much longer words in it, it wraps as it always did. */
 @media (min-width: 900px) and (max-width: 1279.98px) {
@@ -861,6 +870,67 @@ p {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--gap-10);
+}
+
+/* Sketch AC: the Stars row, under Keep and Set aside (above them on Every photo and Keepers).
+   Stars are --ink, not a decision colour, and never on the photo. */
+.stars-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-8);
+}
+
+.stars-label {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.stars {
+  display: flex;
+}
+
+.star {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--size-star);
+  min-height: var(--size-star);
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--r-pill);
+  color: var(--line-2);
+  cursor: pointer;
+  font-size: var(--fs-button);
+}
+
+.star.filled {
+  color: var(--ink);
+}
+
+.star-icon {
+  width: 1.5em;
+  height: 1.5em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.star.filled .star-icon {
+  fill: currentColor;
+}
+
+/* Clear mark at the right of the row; on Copies, alone. A small pill, 40 px tall all the same:
+   it is in a decision card (§11). */
+.stars-row .clear-mark {
+  min-height: var(--size-star);
+  margin-left: auto;
+}
+
+.viewer-stars {
+  color: var(--muted);
 }
 
 .about-lines {

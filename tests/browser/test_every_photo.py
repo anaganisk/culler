@@ -24,13 +24,14 @@ pytestmark = pytest.mark.browser
 
 Json = dict[str, Any]
 PAGE: Final = 120
-HINTS: Final = "Shortcuts: P keep, X set aside"
-SHORT_HINTS: Final = "P keep · X set aside"
+HINTS: Final = "Shortcuts: P keep, X set aside, U clear, 1\N{EN DASH}5 stars"
+SHORT_HINTS: Final = "P keep · X set aside · U clear · 1\N{EN DASH}5 stars"
 NOTHING: Final = "No photos match these filters."
 CHOOSE: Final = "Choose a photo to see it here."
 HTML: Final = "<img src=x onerror=\"console.error('run')\"><b>Anna & Ben</b>"
 MONTH: Final = re.compile(r"(\d{4}-(0[1-9]|1[0-2]))?")
 SHOWS: Final = {"all", "keep", "set_aside", "none"}
+STARS: Final = {"0", "1", "2", "3", "4", "5"}
 START: Final = datetime(2024, 6, 1, 7, 42, 13, 250_000)
 
 
@@ -72,6 +73,13 @@ def _order(photo: Json) -> tuple[bool, str, int]:
 def _month(photo: Json) -> str:
     """`YYYY-MM`, or "" without a time."""
     return "" if _order(photo)[0] else str(photo["taken_at"][:7])
+
+
+def _has_stars(photo: Json, stars: str | None) -> bool:
+    """The Stars filter (K4): "0" none, "1" to "5" at least that many, None any."""
+    if stars is None:
+        return True
+    return bool(photo["rating"] == 0 if stars == "0" else photo["rating"] >= int(stars))
 
 
 class PhotoWorld(CopyWorld):
@@ -150,6 +158,7 @@ class PhotoWorld(CopyWorld):
             and int(asked.get("after", "1")) >= 1
             and asked.get("limit", "200").isdigit()
             and 1 <= int(asked.get("limit", "200")) <= 500
+            and asked.get("stars", "0") in STARS
         )
         if not good:
             route.fulfill(status=422, json=INVALID)
@@ -174,6 +183,7 @@ class PhotoWorld(CopyWorld):
                 if (show == "all" or photo["mark"] == show)
                 and ("month" not in asked or _month(photo) == asked["month"])
                 and ("camera" not in asked or (photo["camera"] or "") == asked["camera"])
+                and _has_stars(photo, asked.get("stars"))
             ),
             key=_order,
         )

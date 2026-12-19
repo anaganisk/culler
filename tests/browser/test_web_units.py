@@ -411,7 +411,7 @@ def test_rate_shown(page: Page, problems: list[str]) -> None:
     words, and the same place again."""
     ready(page)
     sent: list[Any] = []
-    answers = [(200, {"changed": 1}), (200, {"changed": 1})]
+    answers: list[tuple[int, dict[str, Any]]] = [(200, {"changed": 1}), (200, {"changed": 1})]
     answers.append((404, {"error": {"code": "not_found", "message": "No."}}))
 
     def rate(route: Any) -> None:

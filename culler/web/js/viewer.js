@@ -7,7 +7,7 @@ import { UNEXPECTED } from "./api.js";
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
 import { askForPicture } from "./previews.js";
-import { check, markPill, shortNames, stem, thumbnail } from "./screens/pile_cards.js";
+import { check, markPill, shortNames, starWords, stem, thumbnail } from "./screens/pile_cards.js";
 import { count, number } from "./text.js";
 import { fitBox, fullBox, panBy, pointAt } from "./zoom.js";
 
@@ -206,6 +206,7 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
           { class: `viewer-caption${caption.kind === "pick" ? " pick" : ""}` },
           caption.text,
         ),
+      starWords(photo.rating) && el("span", { class: "viewer-stars" }, starWords(photo.rating)),
       caption.mark === "kept" && el("span", { class: "viewer-mark kept" }, check(), "Kept"),
       caption.mark === "set-aside" && el("span", { class: "viewer-mark set-aside" }, "Set aside"),
       sized &&

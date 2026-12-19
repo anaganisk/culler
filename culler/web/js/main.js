@@ -47,6 +47,8 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
       ["A", "keep our pick", "our pick"],
       ["S", "sharp areas", "sharp"],
     ],
@@ -57,6 +59,7 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
       ["A", "keep this copy", "this copy"],
     ],
     left: "copies_left",
@@ -66,6 +69,8 @@ const OWN = {
     keys: [
       ["P", "keep anyway", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
       ["S", "sharp areas", "sharp"],
     ],
     left: "soft_left",
@@ -75,6 +80,8 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
     ],
     left: null, // its pill has the kept photos of the library it shows, which it says itself
   },
@@ -88,6 +95,8 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
     ],
     left: null, // its pill has the photos of the library it shows, which it says itself
   },

@@ -91,11 +91,17 @@ function monthName(month) {
   return `${MONTHS[Number(n) - 1]} ${year}`;
 }
 
-/** ["kept"] or ["set aside"]: the user's mark, in words. */
+/** The Stars filter's words for `stars` (sketch AC): "5 stars", "4 stars or more", … */
+function starsChoice(stars) {
+  if (stars === 0) return "No stars";
+  if (stars === 5) return "5 stars";
+  return `${cards.starWords(stars)} or more`;
+}
+
+/** ["kept", "4 stars"]: the user's mark and stars, in words. */
 function states(photo) {
-  if (photo.mark === "keep") return ["kept"];
-  if (photo.mark === "set_aside") return ["set aside"];
-  return [];
+  const mark = { keep: "kept", set_aside: "set aside" }[photo.mark];
+  return [mark, cards.starWords(photo.rating)].filter(Boolean);
 }
 
 /** Every photo: every photo of the library shown, with the Show filter. */
@@ -128,7 +134,8 @@ export function openPhotoGrid({
   let library = null; // the id of the one shown
   let seen = null; // its id and last scan, when its page was loaded: a new scan loads it again
   let named = null; // the libraries' ids and names, as the cards show them
-  let filters = { month: null, camera: null, show: view.show ?? "all" }; // null: any; "": none
+  // null: any; "": none. `stars`: 0 none, 1 to 5 at least that many.
+  let filters = { month: null, camera: null, stars: null, show: view.show ?? "all" };
   let found = null; // GET /photo-filters for the library shown, once it is there
   let cursors = [null]; // the `after` of every page up to the one on screen; null for the first
   let page = null; // on screen: {photos, next, total}, the same object until it changes
@@ -166,7 +173,7 @@ export function openPhotoGrid({
     redraw: draw,
     changed,
   });
-  const stopKeys = onKeys({ p: keep, x: setAside });
+  const stopKeys = onKeys({ p: keep, x: setAside, u: clearShown, ...cards.starKeys(rateShown) });
 
   render([el("h1", { class: "visually-hidden" }, view.title)]);
 
@@ -214,6 +221,7 @@ export function openPhotoGrid({
     if (filters.show !== "all") query.set("show", filters.show);
     if (filters.month !== null) query.set("month", filters.month);
     if (filters.camera !== null) query.set("camera", filters.camera);
+    if (filters.stars !== null) query.set("stars", filters.stars);
     if (cursors.at(-1) !== null) query.set("after", cursors.at(-1));
     query.set("limit", PAGE);
     return `/api/libraries/${library}/photos?${query}`;
@@ -387,6 +395,22 @@ export function openPhotoGrid({
     return decisions.decide("set-aside-one", () => decisions.markShown("set_aside", words));
   }
 
+  /** K11: the selected photo has no mark again, and stays selected. U and Clear mark do this;
+   * for a photo without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    const photo = state === "page" ? page.photos.find((one) => one.id === selected) : null;
+    if (!photo || photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the photo has no mark
+  }
+
+  /** K12: `n` stars for the selected photo, none if it has `n` already. 1 to 5 do this. */
+  function rateShown(n) {
+    return decisions.decide(`stars-${n}`, () => decisions.rateShown(n, cards.starsSaid));
+  }
+
   // --- Drawing -----------------------------------------------------------------------------
 
   /** Draws the screen, once no control on it is held down (shell.js). */
@@ -438,7 +462,10 @@ export function openPhotoGrid({
 
   const nameOf = (id) => all.find((one) => one.id === id)?.name ?? "";
   const isFiltered = () =>
-    filters.month !== null || filters.camera !== null || filters.show !== (view.show ?? "all");
+    filters.month !== null ||
+    filters.camera !== null ||
+    filters.stars !== null ||
+    filters.show !== (view.show ?? "all");
 
   function gridCard() {
     const head = el(
@@ -506,6 +533,13 @@ export function openPhotoGrid({
         message && el("p", { class: "note" }, message),
       ),
       cards.aboutLines({ ...photo, files: details.get(photo.id)?.files }),
+      cards.starsRow({
+        rating: photo.rating,
+        onRate: rateShown,
+        onClear: clearShown,
+        hasMark: photo.mark !== "none",
+        busy: decisions.busy(),
+      }),
       el(
         "div",
         { class: "decide-pair" },
@@ -542,6 +576,7 @@ export function openPhotoGrid({
       ],
       ["when", "When", whenChoices(), filters.month, (month) => filter({ month })],
       ["camera", "Camera", cameraChoices(), filters.camera, (camera) => filter({ camera })],
+      ["stars", "Stars", starsChoices(), filters.stars, (stars) => filter({ stars })],
       view.show === null && ["show", "Show", SHOWS, filters.show, (show) => filter({ show })],
     ].filter(Boolean);
     const key = JSON.stringify(fields.map(([name, , list, value]) => [name, list, value]));
@@ -577,6 +612,18 @@ export function openPhotoGrid({
     const cameras = (found?.cameras ?? []).map(({ camera, count: n }) => words(camera, n));
     const none = found?.no_camera > 0 && words("", found.no_camera);
     return choices([null, "Any camera"], cameras, none, filters.camera, words);
+  }
+
+  /** Sketch AC: "5 stars", then "4 stars or more" down to "1 star or more", then "No stars",
+   * each with its count. */
+  function starsChoices() {
+    const words = (stars, n) => [stars, `${starsChoice(stars)} (${number(n)})`];
+    const counts = found?.ratings ?? [];
+    const atLeast = (stars) =>
+      counts.reduce((sum, { rating, count: n }) => (rating >= stars ? sum + n : sum), 0);
+    const some = found ? [5, 4, 3, 2, 1].map((stars) => words(stars, atLeast(stars))) : [];
+    const none = found && words(0, counts.find(({ rating }) => rating === 0)?.count ?? 0);
+    return choices([null, "Any stars"], some, none, filters.stars, words);
   }
 
   /** A native select with its label above it. Keys typed in it are its own (keys.js). */

@@ -73,7 +73,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     },
     changed,
   });
-  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepThisCopy });
+  const stopKeys = onKeys({ p: keepShown, x: setShownAside, u: clearShown, a: keepThisCopy });
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Copies")]);
@@ -211,6 +211,17 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   /** The copy on show is set aside, and the next one without a mark is shown. X does this. */
   function setShownAside() {
     return decisions.decide("set-aside-one", () => markShown("set_aside"));
+  }
+
+  /** K11: the copy on show has no mark again, and stays on show. U and Clear mark do this; for
+   * a copy without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    const photo = state === "set" ? current.set.photos.find((one) => one.id === shown) : null;
+    if (!photo || photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the copy has no mark
   }
 
   /** The copy on show is kept and the others set aside, then the next set slides in. A does
@@ -355,6 +366,12 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
         keep: keepShown,
         setAside: setShownAside,
         busy: decisions.busy(),
+        row: cards.starsRow({
+          onClear: clearShown,
+          hasMark: photo.mark !== "none",
+          stars: false, // copies are the same bytes: which file to keep is the decision there
+          busy: decisions.busy(),
+        }),
       }),
       copyCards.spaceCard({
         these,
