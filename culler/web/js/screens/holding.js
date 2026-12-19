@@ -120,8 +120,12 @@ export function openHolding({
 
   // --- Loading -----------------------------------------------------------------------------
 
-  /** The batches of the library shown, then the first page of the batch shown (H4). */
-  async function loadBatches() {
+  /**
+   * The batches of the library shown, then the first page of the batch shown (H4). F4: the
+   * photo chosen stays if the same batch is shown after and its page still has it, unless
+   * `keepChosen` is false. A load may be answered after the choice: a job ended meanwhile.
+   */
+  async function loadBatches({ keepChosen = true } = {}) {
     turn += 1;
     const mine = turn;
     const of = library;
@@ -135,12 +139,13 @@ export function openHolding({
     }
     if (mine !== turn || closed) return;
     batches = answer.batches;
+    const before = shown;
     const has = (id) => batches.some((batch) => batch.id === id);
     if (wanted !== null && has(wanted)) shown = wanted;
     else if (!has(shown)) shown = batches[0]?.id ?? null;
     wanted = null;
     cursors = [null];
-    chosen = null;
+    if (!keepChosen || shown !== before) chosen = null;
     await loadPage(mine);
   }
 
@@ -151,6 +156,7 @@ export function openHolding({
       page = null;
       pageOf = null;
       tileList = null;
+      chosen = null;
       show(mine);
       return;
     }
@@ -183,6 +189,7 @@ export function openHolding({
     gone = 0;
     page = answer;
     pageOf = row.id;
+    if (chosenPhoto() === null) chosen = null; // not on this page: put back, or another page
     tileList = makeTiles(page.photos);
     show(mine);
     if (said) announce(said(page));
@@ -351,7 +358,7 @@ export function openHolding({
     else if (job?.state === "failed") toast(job.error ?? COULDNT_PUT_BACK);
     // "lost": another job ended it unseen; what loads again tells what happened.
     changed();
-    loadBatches();
+    loadBatches({ keepChosen: false }); // a put back from here drops the photo chosen (F4)
     loadNotices();
   }
 

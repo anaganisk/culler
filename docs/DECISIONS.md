@@ -294,3 +294,6 @@ Newest at the bottom. Format: date, decision, why.
 - The Soft finished state stays "{n} soft photos decided. Nothing is deleted until you say so."
 - Keepers' empty line "No photos kept yet." stays muted, matching Every photo.
 - Follow-ups chosen: fix the parallel-load timing flakes; a Soft count on Home (sketch first); plan 6d; a GitHub remote with CI once the user creates the repo.
+
+### 2026-12-19: Flakes and the Home soft card
+- **F4, the chosen photo in the Holding area.** A load of the batches could be answered after the user chose a photo (the batches load again when a job ends, the user's own move included), and the answer dropped the choice: the chosen line and its "Put this one back" went away under the user's pointer. Now `loadBatches` keeps the photo chosen when the batch shown after the load is the one shown before, and once the page is drawn drops it if the page doesn't have it (put back, or emptied, from another tab). Next and Previous page, choosing a batch or a library, and a put back from this tab still drop it. Why keep it: nothing the user can see changed, and a choice that vanishes on its own reads as a broken button. The Move and Send to Trash dialogs load again as before: a batch that changes or goes drops the choice, one that stays keeps it.

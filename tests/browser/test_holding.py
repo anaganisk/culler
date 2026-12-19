@@ -723,6 +723,53 @@ def test_a_library_change_drops_the_chosen_photo(page: Page) -> None:
     expect(_chosen_line(page)).to_have_count(0)
 
 
+def _reload_after_a_job(page: Page, world: HoldWorld, job_id: int) -> None:
+    """A job runs and ends, as one from another tab would: the batches load again."""
+    world.job = a_job(job_id, "update", WEDDING)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the job, asked
+    expect(set_aside_card(page)).to_contain_text(BUSY)
+    world.job = {**world.job, "state": "done"}
+
+
+def test_a_reload_keeps_the_chosen_photo(page: Page) -> None:
+    """F4: the batches load again (a job ended) while a photo is chosen, and the answer comes
+    late. The same batch is shown and still has the photo: the chosen line stays. Once the batch
+    doesn't have it any more, the line goes."""
+    world = open_holding(
+        page, wedding_copy([a_batch(12, NEWEST, held_photos(312, 2001, size=1_000_000))])
+    )
+    batch = world.batches[WEDDING][0]
+    page.locator("#tile-2042").click()
+    expect(_chosen_line(page)).to_have_text("DSCF2042Put this one back")
+    holding = re.compile(r"/api/libraries/\d+/holding$")
+    held: list[Route] = []
+    page.route(holding, held.append)
+    # Another tab put back a photo on a later page: the count says the batch loaded again.
+    batch["photos"] = [p for p in batch["photos"] if p["id"] != 2300]
+    _reload_after_a_job(page, world, 5)
+    until(page, lambda: len(held) == 1)
+    page.unroute(holding, held.append)
+    held[0].fallback()
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 311")
+    expect(_chosen_line(page)).to_have_text("DSCF2042Put this one back")
+    expect(page.locator("#tile-2042")).to_have_attribute("aria-pressed", "true")
+    expect(_put_this_back(page)).not_to_have_attribute("aria-disabled", "true")
+    _put_this_back(page).click()
+    expect(toast_of(page)).to_have_text("Put back DSCF2042")
+    assert world.posted("put-back") == [{"photo_ids": [2042]}]
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 310")
+    expect(_chosen_line(page)).to_have_count(0)
+
+    # The page that loads again doesn't have the photo chosen (another tab put it back).
+    page.locator("#tile-2043").click()
+    expect(_chosen_line(page).locator(".chosen-name")).to_have_text("DSCF2043")
+    batch["photos"] = [p for p in batch["photos"] if p["id"] != 2043]
+    _reload_after_a_job(page, world, 6)
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}120 of 309")
+    expect(page.locator("#tile-2043")).to_have_count(0)
+    expect(_chosen_line(page)).to_have_count(0)
+
+
 # --- States ------------------------------------------------------------------------------
 
 
