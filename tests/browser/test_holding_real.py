@@ -163,7 +163,9 @@ def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
     """A redraw that lands while Put them back is held down doesn't swallow the click (the
     Linux CI flake, DECISIONS 2026-12-19). After a move, the counts come back a moment after
     the batch is shown, and the screen draws again with them: here they are held until the
-    button is down, and the draw comes in the same task as the new count on the pill."""
+    button is down, and the draw comes in the same task as the new count on the pill. They are
+    held at their last step, answered already, so the press waits on no server: a press is held
+    back for 1.5 s at most (HOLD_AT_MOST), less than a slow runner may take to answer."""
     app, _ = culler
     page = app.page
     [library] = app.get("/api/libraries")["libraries"]
@@ -181,16 +183,27 @@ def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
     expect(page.locator(".toast")).to_have_text("Moved 2 photos to the Holding area")
     expect(page.locator("main .photo-tile")).to_have_count(2)
     until(page, lambda: bool(held))
+    last: list[Route] = []  # each load of the libraries asks for these four after them
+    counts = re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?")
+    page.route(counts, last.append)
+    page.unroute("**/api/libraries", held.append)
+    for route in held:
+        route.fallback()
+    until(page, lambda: len(last) >= 4 * len(held))
+    answers = [(route, route.fetch()) for route in last]  # from the server, before the press
     pill = page.locator("nav .nav-pill[aria-current=page]")
     assert "2 photos" not in (pill.text_content() or "")
     button = page.locator("main .batch-row").get_by_role("button", name="Put them back")
     box = button.bounding_box()
     assert box is not None
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    # Four per load, as loadLibraries (culler/web/js/libraries.js) sends them: one more would
+    # miss `answers` and go to the server during the press, and the flake would be back.
+    assert len(last) == 4 * len(held), [route.request.url for route in last]
     page.mouse.down()
-    page.unroute("**/api/libraries", held.append)
-    for route in held:
-        route.fallback()
+    for route, answer in answers:
+        route.fulfill(response=answer)
+    page.unroute(counts, last.append)
     until(page, lambda: "2 photos" in (pill.text_content() or ""))  # it has drawn again
     page.mouse.up()
     expect(page.locator(".toast")).to_have_text("Put back 2 photos")

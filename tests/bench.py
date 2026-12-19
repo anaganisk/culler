@@ -1,5 +1,6 @@
 """Time limits for the long benchmarks. CI runners are slower than a laptop, so CI sets
-CULLER_BENCH_SLACK (3) and every limit grows by that factor; locally the limits stay as written."""
+CULLER_BENCH_SLACK (3, or 10 on Windows) and every limit grows by that factor; locally the
+limits stay as written."""
 
 from __future__ import annotations
 

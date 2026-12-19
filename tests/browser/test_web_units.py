@@ -665,7 +665,8 @@ MOTION: Final = """async () => {
   document.querySelector("main").append(card);
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
   const frame = () => new Promise((done) => requestAnimationFrame(done));
-  // How far into its run the animation is, in ms, against how long ago it began.
+  // How far into its run the animation is, in ms, against how long ago it began. A busy page
+  // starts an animation at its next frame, so it may be behind the clock, never ahead.
   const along = (since) => {
     const [running] = card.getAnimations();
     const into = running.currentTime - running.effect.getComputedTiming().delay;
@@ -673,14 +674,20 @@ MOTION: Final = """async () => {
   };
   const slid = performance.now();
   moves.inMotion(card, "slide-in", slid, "--t-next");
+  const [first] = card.getAnimations();
+  await first.ready;
+  const began = [first.startTime, first.effect.getComputedTiming().delay];
   await wait(100);
   moves.inMotion(card, "slide-in", slid, "--t-next"); // drawn again, in place
   await frame();
+  const [still] = card.getAnimations();
+  const left = still === first && still.startTime === began[0]
+    && still.effect.getComputedTiming().delay === began[1];
   const kept = along(slid);
   const again = performance.now();
   moves.inMotion(card, "slide-in", again, "--t-next"); // another one, on the same card
   await frame();
-  return [kept, along(again)];
+  return [left, kept, along(again)];
 }"""
 
 
@@ -688,9 +695,10 @@ def test_motion_goes_on_where_it_was_on_a_card_drawn_again_in_place(page: Page) 
     """A card that stays on the page while the screen is drawn again goes on from where its
     motion was, not twice as far; a new motion on it starts from the beginning."""
     ready(page)
-    (kept_at, kept_since), (new_at, new_since) = page.evaluate(MOTION)
-    assert abs(kept_at - kept_since) <= 40, (kept_at, kept_since)
-    assert abs(new_at - new_since) <= 40, (new_at, new_since)
+    left, (kept_at, kept_since), (new_at, new_since) = page.evaluate(MOTION)
+    assert left  # the same run, from the same start: it goes on where it was
+    assert kept_at <= kept_since + 40, (kept_at, kept_since)  # not twice as far
+    assert new_at <= new_since + 40, (new_at, new_since)  # the new one from its beginning
 
 
 # --- Removal: what was typed, reasons, batch titles, waiting for a job (6c-2) ---------------
