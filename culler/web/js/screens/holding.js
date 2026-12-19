@@ -293,6 +293,7 @@ export function openHolding({
     tileList = null;
     tiles = new Map();
     chosen = null;
+    dropChosen = false; // as nextPage, previousPage and chooseBatch
     cursors = [null];
     notices = [];
     gone = 0; // as retry() does
