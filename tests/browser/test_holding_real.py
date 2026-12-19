@@ -159,15 +159,38 @@ def test_a_round_trip_leaves_the_library_as_it_was(culler: tuple[App, str]) -> N
     assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
 
 
-def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
-    """A redraw that lands while Put them back is held down doesn't swallow the click (the
-    Linux CI flake, DECISIONS 2026-12-19). After a move, the counts come back a moment after
-    the batch is shown, and the screen draws again with them: here they are held until the
-    button is down, and the draw comes in the same task as the new count on the pill. They are
-    held at their last step, answered already, so the press waits on no server: a press is held
-    back for 1.5 s at most (HOLD_AT_MOST), less than a slow runner may take to answer."""
+def _seen_running(page: Page, kind: str = "move") -> None:
+    """The page asks for the job once while it still runs, as on a slow computer (the Windows
+    CI flake, G12): the first answer that has a job of `kind` done says it runs."""
+    once = [True]
+
+    def answer(route: Route) -> None:
+        response = route.fetch()
+        job = response.json()["job"]
+        if once[0] and job and job["kind"] == kind and job["state"] == "done":
+            once[0] = False
+            route.fulfill(response=response, json={"job": {**job, "state": "running"}})
+        else:
+            route.fulfill(response=response)
+
+    page.route("**/api/job", answer)
+
+
+@pytest.mark.parametrize("seen", [False, True], ids=["move-unseen", "move-seen-running"])
+def test_a_press_outlasts_a_redraw(culler: tuple[App, str], seen: bool) -> None:
+    """A redraw that lands while Put them back is held down doesn't swallow the click (the Linux CI
+    flake, DECISIONS 2026-12-19; on Windows CI the button was off instead, G12). After a move,
+    the counts come back a moment after the batch is shown, and the screen draws again with
+    them: here they are held until the button is down, and the draw comes in the same task as
+    the new count on the pill. They are held at their last step, answered already, so the press
+    waits on no server: a press is held back for 1.5 s at most (HOLD_AT_MOST), less than a slow
+    runner may take to answer.
+    `seen`: the page saw the move run. Its end, which the screen hears from the dialog, turns the
+    new batch's buttons on without waiting for the counts (G12)."""
     app, _ = culler
     page = app.page
+    if seen:
+        _seen_running(page)
     [library] = app.get("/api/libraries")["libraries"]
     two = _loose(app, f"/api/libraries/{library['id']}")[:2]
     _set_aside(page, [p["id"] for p in two])
@@ -194,6 +217,7 @@ def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
     pill = page.locator("nav .nav-pill[aria-current=page]")
     assert "2 photos" not in (pill.text_content() or "")
     button = page.locator("main .batch-row").get_by_role("button", name="Put them back")
+    expect(button).not_to_have_attribute("aria-disabled", "true")  # a press of it does something
     box = button.bounding_box()
     assert box is not None
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -206,6 +230,48 @@ def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
     page.unroute(counts, last.append)
     until(page, lambda: "2 photos" in (pill.text_content() or ""))  # it has drawn again
     page.mouse.up()
+    expect(page.locator(".toast")).to_have_text("Put back 2 photos")
+    expect(page.locator("main .holding-grid h1")).to_have_text("The Holding area is empty")
+
+
+def test_the_other_batch_is_on_after_a_put_back_seen_running(culler: tuple[App, str]) -> None:
+    """G12: a Put them back the page saw run turns the other batch's buttons on once it is
+    through, without waiting for the counts (held here until the end)."""
+    app, _ = culler
+    page = app.page
+    _move_two(app)
+    [library] = app.get("/api/libraries")["libraries"]
+    two = _loose(app, f"/api/libraries/{library['id']}")[:2]
+    _set_aside(page, [p["id"] for p in two])
+    page.reload()  # the screen shows them set aside
+    card = page.locator("main .card").filter(has_text="Set aside, not moved")
+    expect(card).to_contain_text("2 photos · ")
+    card.get_by_role("button", name="Move them to the Holding area").click()
+    dialog = page.locator("dialog[open]")
+    dialog.locator("input").fill("2")
+    dialog.get_by_role("button", name="Move 2 photos").click()
+    expect(page.locator(".toast")).to_have_text("Moved 2 photos to the Holding area")
+    rows = page.locator("main .batch-row")
+    expect(rows).to_have_count(2)
+    expect(rows.get_by_role("button", name="Put them back")).to_have_count(2)
+    for button in rows.get_by_role("button", name="Put them back").all():
+        expect(button).not_to_have_attribute("aria-disabled", "true")
+    _seen_running(page, "put_back")
+    held: list[Route] = []
+    page.route("**/api/libraries", held.append)  # the counts after the put back wait
+    rows.first.get_by_role("button", name="Put them back").click()
+    expect(page.locator(".toast")).to_have_text("Put back 2 photos")
+    expect(rows).to_have_count(1)
+    other = rows.get_by_role("button", name="Put them back")
+    expect(other).not_to_have_attribute("aria-disabled", "true")
+    expect(rows.get_by_role("button", name="Send to Trash")).not_to_have_attribute(
+        "aria-disabled", "true"
+    )
+    assert held, "the counts were asked for, and are still held"
+    page.unroute("**/api/libraries", held.append)
+    for route in held:
+        route.fallback()
+    other.click()
     expect(page.locator(".toast")).to_have_text("Put back 2 photos")
     expect(page.locator("main .holding-grid h1")).to_have_text("The Holding area is empty")
 

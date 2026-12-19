@@ -331,9 +331,19 @@ export function openHolding({
     openMoveDialog({ library: of, plan, onDone: afterDialog });
   });
 
+  /**
+   * A job run from this screen has ended. The screen hears of the job from main.js only once
+   * the counts are in again, which may take a while: until then the job it saw run would keep
+   * the buttons off (G12). A newer job (another id) stands.
+   */
+  function heardEnd(ended) {
+    if (ended && ended.id === job?.id && !isRunning(ended)) job = ended;
+  }
+
   /** The Move or Send to Trash dialog is through, or wants what is shown loaded again (H7). */
   function afterDialog(ended) {
     if (closed) return;
+    heardEnd(ended);
     if (ended?.state === "done" && ended.result?.batch_id != null) wanted = ended.result.batch_id;
     changed();
     loadBatches();
@@ -352,9 +362,9 @@ export function openHolding({
     const one = photoIds?.length === 1 ? page?.photos.find(({ id }) => id === photoIds[0]) : null;
     removing = true;
     draw();
-    let job = null;
+    let ran = null;
     try {
-      job = await runJob(`/api/batches/${batch.id}/put-back`, { photo_ids: photoIds });
+      ran = await runJob(`/api/batches/${batch.id}/put-back`, { photo_ids: photoIds });
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       toast(error.message); // refused, or no answer: the reload below tells the rest
@@ -362,8 +372,9 @@ export function openHolding({
       removing = false;
     }
     if (closed) return;
-    if (job?.state === "done") putBackSaid(job.result, one?.name ?? null, photoIds !== null);
-    else if (job?.state === "failed") toast(job.error ?? COULDNT_PUT_BACK);
+    heardEnd(ran);
+    if (ran?.state === "done") putBackSaid(ran.result, one?.name ?? null, photoIds !== null);
+    else if (ran?.state === "failed") toast(ran.error ?? COULDNT_PUT_BACK);
     // "lost": another job ended it unseen; what loads again tells what happened.
     changed();
     dropChosen = true; // F4: whichever load comes last, a put back from here drops the choice
