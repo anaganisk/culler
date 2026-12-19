@@ -31,6 +31,7 @@ from culler import __version__
 from culler.analyze import runner
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import DecodeError
+from culler.analyze.full import full_path
 from culler.analyze.preview import preview_path
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
@@ -47,7 +48,7 @@ from culler.server.jobs import JobControl
 from tests import test_safety_plan as tsp
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest
-from tests.server_client import RUN, client, make_ctx
+from tests.server_client import BASE_URL, RUN, client, make_ctx
 from tests.test_safety_move import symlink_or_skip
 from tests.test_safety_plan import Lib
 from tests.test_safety_read_only import snapshot
@@ -845,6 +846,7 @@ def test_unknown_ids(seen: Api) -> None:
     libraries = ("photos", "piles", "copies", "holding", "notices")
     paths = [f"/api/libraries/999/{name}" for name in libraries]
     paths += ["/api/photos/999999", "/api/photos/999999/thumb", "/api/photos/999999/preview"]
+    paths += ["/api/photos/999999/full"]
     paths += ["/api/batches/999/photos", f"/api/libraries/{seen.lib.lib}/photos?after=999999"]
     for path in paths:
         _refused(seen.http.get(path), 404, "not_found", "Culler can't find that.")
@@ -909,6 +911,57 @@ def test_only_files_in_the_cache_folder_are_served(api: Api, tmp_path: Path) -> 
         with api.lib.cat.write() as conn:
             conn.execute("UPDATE analysis SET thumb = ?", (thumb,))
         _refused(api.http.get(f"/api/photos/{photo}/thumb"), 404, "no_picture")
+
+
+_JPEG = "paths/with spaces/My Photo 01.jpg"  # a JPEG on its own: passed on as it is
+
+
+def _full(api: Api, photo: int) -> Any:
+    return api.http.get(f"/api/photos/{photo}/full")
+
+
+def test_full_of_the_synthetic_library(seen: Api) -> None:
+    response = _full(seen, seen.lib.photo_of(_JPEG))
+    _picture(response)
+    assert response.headers.get_list("cache-control") == ["private, no-cache"]
+    assert response.content == seen.lib.path(_JPEG).read_bytes()
+    for rel in seen.lib.m.raw_only:
+        detail = seen.photo(rel)
+        made = _full(seen, seen.lib.photo_of(rel))
+        width, height = _picture(made).size
+        if rel == "raw/no preview.DNG":  # demosaiced: the RAW's own size
+            assert (width, height) == (detail["width"], detail["height"])
+        else:  # the synthetic DNGs' embedded JPEG is bigger than the RAW, so it is used
+            assert (width > height) == (detail["width"] > detail["height"]), rel
+        assert made.headers.get_list("cache-control") == ["private, no-cache"]
+        again = _full(seen, seen.lib.photo_of(rel))  # the saved one
+        assert again.content == made.content
+
+
+def test_full_refusals(api: Api) -> None:
+    assert api.http.get("/api/photos/0/full").status_code == 422
+    _refused(api.http.get("/api/photos/999999/full"), 404, "not_found")
+    for rel in (_JPEG, api.lib.m.raw_only[0]):
+        photo = api.lib.photo_of(rel)
+        api.lib.hold(photo)
+        _refused(_full(api, photo), 404, "no_picture", "Culler has no picture of this photo.")
+    damaged = api.lib.m.raw_only[1]
+    api.lib.path(damaged).write_bytes(b"This was a RAW once.\n" * 100)
+    photo = api.lib.photo_of(damaged)
+    response = _full(api, photo)
+    _refused(response, 422, "unreadable")
+    with pytest.raises(DecodeError) as info:
+        full_path(api.lib.cat, photo)
+    assert response.json()["error"]["message"] == str(info.value)
+
+
+def test_full_refuses_a_foreign_host(seen: Api) -> None:
+    """A GET needs no token, but the guard still checks its Host, as for `/preview`."""
+    url = f"/api/photos/{seen.lib.photo_of(_JPEG)}/full"
+    bare = TestClient(create_app(seen.ctx), base_url=BASE_URL, raise_server_exceptions=False)
+    assert bare.get(url).status_code == 200
+    for host in ("example.com", "localhost:80"):
+        _refused(bare.get(url, headers={"Host": host}), 403, "forbidden")
 
 
 # --- Piles and copies ----------------------------------------------------------------------
@@ -1294,7 +1347,7 @@ def _every_get(api: Api) -> list[str]:
     photo = api.lib.photo_of(api.lib.m.bursts[0].frames[0])
     names = ("photos", "photo-filters", "piles", "copies", "soft", "holding", "notices")
     paths = [f"{library}/{n}" for n in names]
-    paths += [f"/api/photos/{photo}{end}" for end in ("", "/thumb", "/preview")]
+    paths += [f"/api/photos/{photo}{end}" for end in ("", "/thumb", "/preview", "/full")]
     batches = api.lib.cat.conn.execute("SELECT id FROM batches")
     paths += [f"/api/batches/{r[0]}/photos" for r in batches]
     return [*paths, "/api/status", "/api/job", "/api/libraries", "/api/folders", "/api/drives"]

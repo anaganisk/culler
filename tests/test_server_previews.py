@@ -18,6 +18,7 @@ import pytest
 
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import Decoded, decode
+from culler.analyze.full import full_source
 from culler.server.context import ServerContext
 from culler.server.previews import PreviewQueue
 from tests import test_safety_plan as tsp
@@ -31,6 +32,7 @@ lib = tsp.lib
 
 BUSY = "Culler is still preparing pictures. Try again in a moment."
 NO_ACCESS = "Culler isn't allowed to read a file."
+NO_PICTURE = "Culler has no picture of this photo."
 CACHE_FULL = "Culler can't save pictures in its data folder. Check that the disk isn't full."
 
 
@@ -48,16 +50,25 @@ class Decoder:
         self.go = threading.Event()
         self.paths: list[Path] = []
 
-    def __call__(self, path: Path, role: str, edge: int) -> Decoded:
+    def __call__(self, path: Path, role: str, edge: int, **options: bool) -> Decoded:
         self.paths.append(path)
         assert self.go.wait(60)
-        return decode(path, role, edge)
+        return decode(path, role, edge, **options)
 
 
 @pytest.fixture
 def decoder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Decoder]:
     fake = Decoder()
     monkeypatch.setattr("culler.analyze.preview.decode", fake)
+    yield fake
+    fake.go.set()
+
+
+@pytest.fixture
+def full_decoder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Decoder]:
+    """The same, for full-size pictures."""
+    fake = Decoder()
+    monkeypatch.setattr("culler.analyze.full.decode", fake)
     yield fake
     fake.go.set()
 
@@ -91,6 +102,13 @@ def _refused(response: Any, status: int, code: str, message: str | None = None) 
 
 def _url(lib: Lib, rel: str) -> str:
     return f"/api/photos/{lib.photo_of(rel)}/preview"
+
+
+_JPEG = "paths/with spaces/My Photo 01.jpg"  # passed on as it is, never queued
+
+
+def _full_url(lib: Lib, rel: str) -> str:
+    return f"/api/photos/{lib.photo_of(rel)}/full"
 
 
 def _frames(lib: Lib) -> list[str]:
@@ -150,6 +168,70 @@ def test_quitting_sends_the_queue_away(ctx: ServerContext, lib: Lib, decoder: De
     assert len(decoder.paths) == 2
 
 
+def _made(lib: Lib, count: int) -> list[str]:
+    """Addresses of full-size pictures that must be made (RAWs without a JPEG), `count` of
+    them, the same photo more than once if need be: each request takes its own turn."""
+    rels = lib.m.raw_only
+    return [_full_url(lib, rels[i % len(rels)]) for i in range(count)]
+
+
+def _passed_on(http: Any, lib: Lib) -> None:
+    answer = http.get(_full_url(lib, _JPEG))
+    assert answer.status_code == 200, answer.text
+    assert answer.content == lib.path(_JPEG).read_bytes()
+
+
+def test_full_waits_its_turn(ctx: ServerContext, lib: Lib, full_decoder: Decoder) -> None:
+    http = client(ctx)
+    urls = _made(lib, 7)
+    with _asking(full_decoder, 6) as pool:
+        asked = [pool.submit(http.get, url) for url in urls[:6]]
+        _until(lambda: len(full_decoder.paths) == 2, "two to decode")
+        _until(lambda: ctx.previews.waiting == 4, "four to wait")
+        _refused(http.get(urls[6]), 503, "busy_pictures", BUSY)
+        _passed_on(http, lib)  # never held up by the queue
+        assert len(full_decoder.paths) == 2
+        full_decoder.go.set()
+        answers = [f.result(timeout=60) for f in asked]
+    assert [a.status_code for a in answers] == [200] * 6
+    assert all(a.headers["content-type"] == "image/jpeg" for a in answers)
+
+
+def test_a_full_picture_cant_be_saved(
+    ctx: ServerContext, lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = _full_url(lib, lib.m.raw_only[0])
+    cache_dir().parent.mkdir(parents=True)
+    cache_dir().write_bytes(b"a file where the folder should be")
+    _refused(client(ctx).get(url), 503, "cache_full", CACHE_FULL)
+    cache_dir().unlink()
+
+    def full(*args: object, **options: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("culler.analyze.full.write_jpeg", full)
+        _refused(client(ctx).get(url), 503, "cache_full", CACHE_FULL)
+    assert client(ctx).get(url).status_code == 200
+
+
+def test_quitting_sends_full_pictures_away(
+    ctx: ServerContext, lib: Lib, full_decoder: Decoder
+) -> None:
+    http = client(ctx)
+    urls = _made(lib, 7)
+    with _asking(full_decoder, 6) as pool:
+        asked: list[Future[Any]] = [pool.submit(http.get, url) for url in urls[:6]]
+        _until(lambda: len(full_decoder.paths) == 2, "both to decode")
+        _until(lambda: ctx.previews.waiting == 4, "the rest to wait")
+        ctx.previews.close()
+        _until(lambda: sum(f.done() for f in asked) == 4, "the queue to leave")
+        _refused(http.get(urls[6]), 503, "busy_pictures", BUSY)
+        full_decoder.go.set()
+        assert Counter(f.result(timeout=30).status_code for f in asked) == {200: 2, 503: 4}
+    assert len(full_decoder.paths) == 2
+
+
 # --- Only the photo itself is shown --------------------------------------------------------
 
 
@@ -171,6 +253,24 @@ def test_a_link_is_never_followed(
     symlink_or_skip(moved, outside, is_dir=what == "folder")
     assert path.read_bytes()
     _refused(http.get(url), 404, "no_picture")
+
+
+def test_a_jpeg_replaced_after_its_check(
+    ctx: ServerContext, lib: Lib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Swapped between the check and the open (on Windows nothing else catches a link put
+    there): 404, and the new file is never sent."""
+    path = lib.path(_JPEG)
+
+    def then_replaced(*args: Any) -> Any:
+        found = full_source(*args)
+        other = path.with_name("other.jpg")
+        shutil.copy2(lib.path(lib.m.rotated[0]), other)
+        other.replace(path)
+        return found
+
+    monkeypatch.setattr("culler.server.routes_read.full_source", then_replaced)
+    _refused(client(ctx).get(_full_url(lib, _JPEG)), 404, "no_picture", NO_PICTURE)
 
 
 def test_a_pipe_is_never_opened(ctx: ServerContext, lib: Lib) -> None:
