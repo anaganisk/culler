@@ -3,15 +3,11 @@
 // asked for again every second, ten times at most; a file that can't be read gets its reason.
 // `askForPicture` does the asking, for any picture: the viewer's full-size ones too.
 
-import { ApiError, get, LIMIT, pageIsLost } from "./api.js";
+import { ApiError, get, LIMIT, NO_ANSWER, pageIsLost, UNEXPECTED } from "./api.js";
 import { el } from "./dom.js";
 
 const AGAIN = 1000; // ms, before a preview that was refused as busy is asked for again
 const TRIES = 10; // times a preview is asked for, at most
-
-// As api.js words them, for the answers `explain` reads itself.
-const NO_ANSWER = "Culler didn't answer. Try again.";
-const UNEXPECTED = "Something went wrong in Culler. Try again.";
 
 /**
  * Why a picture failed: the same request again, as `get` asks it, but a picture is not read.

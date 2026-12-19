@@ -3,6 +3,7 @@
 // and asks for nothing but pictures. The screen behind may draw itself again meanwhile; the
 // viewer keeps its own copy of the photos until it is opened again.
 
+import { UNEXPECTED } from "./api.js";
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
 import { askForPicture } from "./previews.js";
@@ -25,7 +26,6 @@ const ARROWS = {
 const NO_PICTURE = "Culler has no picture of this photo.";
 const LOADING = "Loading full size…";
 const UNAVAILABLE = "Full size isn't available.";
-const UNEXPECTED = "Something went wrong in Culler. Try again."; // as api.js words it
 const LONG_HELP = "Esc closes. Drag, scroll or use the arrow keys to look around at 100%.";
 const SHORT_HELP = "Esc closes.";
 const MOST = 4; // photos compared at a time (sketch AA)
@@ -99,6 +99,8 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
   window.addEventListener("hashchange", close);
   const resized = new ResizeObserver(() => layout());
   resized.observe(area);
+  let ratio = null; // the window moved to a screen with another pixel ratio, its size the same
+  watchRatio();
 
   const handle = { close };
   opened = handle;
@@ -304,7 +306,7 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
   /** Sketch AB's words, after the photo's line. */
   function paintNote(panel) {
     let words = "";
-    const nothing = panel.showing === null && panel.preview === "failed";
+    const nothing = panel.showing === null && panel.preview !== "asking"; // failed, or lost
     if (panel.full === "asking") words = LOADING;
     else if (nothing) words = NO_PICTURE;
     else if (panel.full === "failed") words = `${UNAVAILABLE} ${panel.words}`;
@@ -444,8 +446,9 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
       (event) => {
         if (view.zoom !== "full") return;
         event.preventDefault();
-        const scale = [1, LINE_PX, roomOf(panel).h][event.deltaMode] ?? 1;
-        pan(panel, -event.deltaX * scale, -event.deltaY * scale);
+        const room = roomOf(panel); // a wheel that counts in pages: a page of each side
+        const [sx, sy] = [[1, 1], [LINE_PX, LINE_PX], [room.w, room.h]][event.deltaMode] ?? [1, 1];
+        pan(panel, -event.deltaX * sx, -event.deltaY * sy);
       },
       { passive: false },
     );
@@ -480,6 +483,21 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
     pan(panel, -arrow[0] * step * room.w, -arrow[1] * step * room.h);
   }
 
+  /** Draws again when `devicePixelRatio` changes; a query matches one ratio only, so it is
+   * asked again for the new one each time. */
+  function watchRatio() {
+    ratio?.query.removeEventListener("change", ratio.onChange);
+    ratio = null;
+    if (closed) return;
+    const query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    const onChange = () => {
+      watchRatio();
+      layout();
+    };
+    query.addEventListener("change", onChange);
+    ratio = { query, onChange };
+  }
+
   // --- Closing ----------------------------------------------------------------------------
 
   function close() {
@@ -494,6 +512,7 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
     if (opened === handle) opened = null;
     window.removeEventListener("hashchange", close);
     resized.disconnect();
+    watchRatio(); // closed: only takes the listener off
     for (const panel of made.values()) panel.cancels.forEach((cancel) => cancel());
     dialog.remove();
     if (opener instanceof HTMLElement && !opener.isConnected) focusAgain(opener);

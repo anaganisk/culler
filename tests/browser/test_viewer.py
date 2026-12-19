@@ -352,6 +352,85 @@ def test_drag_scroll_and_arrows_pan(page: Page) -> None:
     assert _boxes(page)["img"] == fit
 
 
+def test_a_wheel_that_counts_in_pages(page: Page) -> None:
+    """F8: a wheel that counts in pages (deltaMode 2) moves a page of the panel's width across
+    and of its height down."""
+    _every_photo(page)
+    _open_from_selected(page)
+    _zoom(page).click()
+    _full_shown(page)
+    boxes = _boxes(page)
+    panel, img = boxes["panel"], boxes["img"]
+    # 3,000 x 2,000 in 1,200 x 900, in the middle.
+    assert _near(img["left"], 600 - 1500) and _near(img["top"], 450 - 1000)
+    assert _near(panel["width"], 1200) and _near(panel["height"], 900)
+    _viewer(page).locator(".viewer-panel").evaluate(
+        """(panel) => panel.dispatchEvent(new WheelEvent("wheel", {
+          deltaX: 0.1, deltaY: 0.1, deltaMode: 2, bubbles: true, cancelable: true,
+        }))"""
+    )
+    img = _boxes(page)["img"]
+    assert _near(img["left"], -900 - 120) and _near(img["top"], -550 - 90), img
+
+
+# Headless Chromium changes `devicePixelRatio` through CDP, its size the same, but sends no
+# "change" to a `(resolution: …)` query (tried): the page's `matchMedia` is stood in for, for
+# those queries only, and the test sends the change itself.
+RATIO_QUERIES: Final = """() => {
+  window.ratioQueries = [];
+  const real = window.matchMedia.bind(window);
+  window.matchMedia = (media) => {
+    if (!media.startsWith("(resolution")) return real(media);
+    const listeners = new Set();
+    const query = {
+      media,
+      matches: true,
+      listeners,
+      addEventListener: (type, f) => type === "change" && listeners.add(f),
+      removeEventListener: (type, f) => type === "change" && listeners.delete(f),
+      change: () => [...listeners].forEach((f) => f({ media, matches: false })),
+    };
+    window.ratioQueries.push(query);
+    return query;
+  };
+}"""
+QUERIES: Final = "() => window.ratioQueries.map((q) => [q.media, q.listeners.size])"
+
+
+def test_a_new_pixel_ratio_draws_it_again(page: Page) -> None:
+    """F8: the window moved to a screen with another pixel ratio, its size the same, draws the
+    photo again at one photo pixel per device pixel. A query matches one ratio, so each change
+    asks for the next one and lets go of the last; closing lets go of all."""
+    _every_photo(page)
+    page.evaluate(RATIO_QUERIES)
+    _open_from_selected(page)
+    _zoom(page).click()
+    _full_shown(page)
+    assert _near(_boxes(page)["img"]["width"], FULL_W)
+    assert page.evaluate(QUERIES) == [["(resolution: 1dppx)", 1]]
+    size = page.viewport_size
+    assert size is not None
+    cdp = page.context.new_cdp_session(page)
+    cdp.send(
+        "Emulation.setDeviceMetricsOverride",
+        {"width": size["width"], "height": size["height"], "deviceScaleFactor": 2, "mobile": False},
+    )
+    until(page, lambda: page.evaluate("devicePixelRatio") == 2)
+    round_trip(page)
+    assert _near(_boxes(page)["img"]["width"], FULL_W)  # no resize: nothing else draws it
+
+    page.evaluate("() => window.ratioQueries.at(-1).change()")
+    until(page, lambda: _near(_boxes(page)["img"]["width"], FULL_W / 2))
+    assert _near(_boxes(page)["img"]["height"], FULL_H / 2)
+    assert page.evaluate(QUERIES) == [["(resolution: 1dppx)", 0], ["(resolution: 2dppx)", 1]]
+
+    page.keyboard.press("Escape")
+    expect(_viewer(page)).to_have_count(0)
+    assert page.evaluate(QUERIES) == [["(resolution: 1dppx)", 0], ["(resolution: 2dppx)", 0]]
+    cdp.send("Emulation.clearDeviceMetricsOverride")
+    cdp.detach()
+
+
 # --- Closing it --------------------------------------------------------------------------
 
 
@@ -480,6 +559,19 @@ def test_pictures_that_cant_be_had(page: Page, problems: list[str]) -> None:
     expect(_line(page)).to_contain_text("Culler has no picture of this photo.")
     until(page, lambda: world.fulls.count(3) >= 1)
     only_failed_requests(problems)
+
+
+def test_a_preview_that_fails_once_shown(page: Page) -> None:
+    """Sketch AB: a preview already shown that the browser then can't show, with no thumbnail
+    to fall back on, leaves the mat and says so."""
+    _every_photo(page, _photo(1, has_thumb=False), _photo(2))
+    _open_from_selected(page)
+    expect(_img(page)).to_have_attribute("src", re.compile(r"/preview$"))
+    expect(_img(page)).to_be_visible()
+    expect(_line(page)).not_to_contain_text("Culler has no picture of this photo.")
+    _img(page).evaluate("(img) => img.dispatchEvent(new Event('error'))")
+    expect(_img(page)).to_be_hidden()
+    expect(_line(page)).to_contain_text("Culler has no picture of this photo.")
 
 
 # --- Copies and Keepers ------------------------------------------------------------------
