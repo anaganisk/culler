@@ -1,5 +1,186 @@
-# Culler
+<h1 align="center">Culler</h1>
 
-Local-first photo culling: finds copies, lookalikes, bursts and soft shots, suggests our pick, and removes the rest safely.
+<p align="center">
+  <strong>Find your best shots. Clear out the rest, safely.</strong><br>
+  A calm, friendly photo culling app that runs entirely on your own computer.
+</p>
 
-Develop: `uv sync`, then `uv run pytest`.
+<p align="center">
+  <img src="docs/images/bursts.png" alt="Culler's Bursts screen: a burst of three shots, with the sharpest marked Our pick, and buttons to keep it and set the rest aside" width="900">
+</p>
+
+You came home with 2,000 frames from a wedding, a trip or a Saturday at the park. Somewhere in there are the forty you love. Culler helps you find them without spending your evening squinting at near-identical shots.
+
+Point it at a folder, and Culler goes through every photo. It gathers bursts and lookalikes into piles, finds exact copies, spots the soft shots, and suggests the best frame in each pile. You make the calls. **Nothing is deleted until you say so.**
+
+> **Early preview.** Culler works today on macOS, Windows and Linux, but it's young. Try it on a copy of a folder first, and [tell us](https://github.com/anaganisk/culler/issues) what feels wrong.
+
+---
+
+## What it does for you
+
+**Bursts and lookalikes, sorted.** Ten shots of the same moment become one pile. Culler shows them side by side, explains its pick in plain words ("the sharpest of the three, with no blown highlights") and lets you keep it with one press.
+
+**Copies, found.** The same photo saved in three folders, byte for byte? Culler finds every copy, tells you how much space they take, and suggests which one to keep, preferring the copy that still has its RAW file.
+
+**Soft shots, caught.** Missed focus and camera shake are easy to miss on a small screen. Culler flags them and can show you exactly where each photo is sharp, so you can decide in a second.
+
+**Your keepers, in one place.** Every photo you keep, from every screen, waits for you in Keepers, filterable by month and camera.
+
+**A safety net you can trust.** What you set aside goes to a Holding area first. You can look through it, put photos back, and only send them to the Trash when you're sure.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/copies-dark.png" alt="The Copies screen in dark mode: three copies of the same photo in different folders, with Our pick on the one that has its RAW file"></td>
+    <td width="50%"><img src="docs/images/soft.png" alt="The Soft screen: a blurry photo with boxes showing its sharpest parts, and the sharpest shot of its burst for comparison"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Copies, in dark mode</em></td>
+    <td align="center"><em>Soft, with sharp areas shown</em></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/keepers-dark.png" alt="The Keepers screen in dark mode: a grid of kept photos with a large preview and filters"></td>
+    <td width="50%"><img src="docs/images/holding-area.png" alt="The Move dialog: you type the number of photos to move them to the Holding area, and it lists the photos Culler won't move and why"></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Keepers</em></td>
+    <td align="center"><em>Moving photos to the Holding area</em></td>
+  </tr>
+</table>
+
+---
+
+## Your photos are safe with Culler
+
+Culler handles photos you can't replace, so it's careful by design.
+
+- **Your photos stay on your computer.** Nothing is uploaded, ever. There's no account and no tracking.
+- **Looking never changes anything.** While Culler goes through a folder, it only reads.
+- **Nothing is deleted until you say so.** Setting a photo aside only marks it.
+- **Three steps, always.** Photos you set aside first move to a Holding area: a folder called `.culler-holding` inside your library. To move them, you type how many there are, so nothing happens by accident. Emptying the Holding area takes a second confirmation, and it sends the photos to your computer's Trash, not into thin air.
+- **Put them back, any time.** Photos in the Holding area go back to exactly where they were with one button.
+- **Keepers are protected.** A photo you've kept can't be moved, and Culler never moves the last photo of a burst.
+- **It double-checks.** If a file changed since Culler last looked, it's skipped. Before a copy is moved, Culler confirms that the copy staying behind is still identical.
+
+---
+
+## Get started
+
+Culler is currently installed with **uv**, a small free tool that takes care of everything else for you, including Python. You only need to do this once.
+
+**1. Install uv.**
+
+On a Mac or Linux, open **Terminal** and paste:
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+On Windows, open **PowerShell** and paste:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Then close the window and open a new one.
+
+**2. Start Culler.**
+
+```sh
+uvx --from git+https://github.com/anaganisk/culler culler
+```
+
+The first start takes a minute while it downloads. After that, Culler opens in your web browser. It only runs on your computer, and the page isn't reachable from the internet.
+
+**3. Choose a folder** and let Culler look through it. You can stop at any time and pick up where you left off.
+
+<p align="center">
+  <img src="docs/images/choose-folder.png" alt="Choosing a folder: a simple folder list, with the note that Culler only looks and never changes your photos" width="720">
+</p>
+
+To quit, close the browser tab and press <kbd>Ctrl</kbd>+<kbd>C</kbd> in the Terminal window.
+
+> A one-click app for Mac and Windows is planned. Until then, the command above is the way in.
+
+### Photos it understands
+
+- **JPEG**, of course.
+- **RAW files** from most cameras (Canon, Nikon, Sony, Fujifilm, Olympus, Panasonic, Pentax, Leica, Hasselblad and many more). RAW and JPEG pairs are treated as one photo. See the [list of tested cameras](docs/RAW_SUPPORT.md).
+- **iPhone HEIC photos**, if you start Culler with HEIC support:
+
+  ```sh
+  uvx --from "culler[heic] @ git+https://github.com/anaganisk/culler" culler
+  ```
+
+---
+
+## Handy shortcuts
+
+Culler is quick to use with the keyboard. The keys for each screen are shown at the top.
+
+| Key | What it does |
+|---|---|
+| <kbd>P</kbd> | Keep |
+| <kbd>X</kbd> | Set aside |
+| <kbd>A</kbd> | Keep our pick and set the rest aside |
+| <kbd>S</kbd> | Show sharp areas |
+
+Light and dark themes follow your computer, and you can switch with one button.
+
+---
+
+## Coming next
+
+Culler is built step by step. Here's what's on the way:
+
+- **Full screen and compare:** look at up to four photos side by side, zoomed to 100% and moving together.
+- **More keyboard control:** star ratings, arrow keys and full screen from the keyboard.
+- **Smarter lookalikes:** on-device AI that recognises the same scene even when the framing changes. It's optional, and the model is downloaded only if you agree.
+- **Lightroom, Capture One and darktable:** your keeps, ratings and set-asides written to XMP sidecar files, so your editor sees them.
+- **Better judgement:** closed eyes, faces in focus, and a pick that learns your taste over time.
+- **Your other libraries:** Immich, Ente and Google Photos.
+- **Easy install:** a one-click app for Mac and Windows, and a Docker image for your NAS.
+
+---
+
+## Questions
+
+**Does Culler change my photos or folders?**
+Only if you ask it to. Looking through a folder only reads. The only thing Culler ever adds to your folder is the `.culler-holding` folder, when you move photos there.
+
+**Where does Culler keep its own data?**
+Thumbnails and your decisions live in Culler's own folder, never next to your photos:
+- macOS: `~/Library/Application Support/Culler`
+- Windows: `%LOCALAPPDATA%\Culler`
+- Linux: `~/.local/share/culler`
+
+To remove Culler completely, delete that folder.
+
+**Will it cope with a big library?**
+Yes. Culler is built and tested for libraries of tens of thousands of photos, including RAW+JPEG archives of well over 100 GB. Big libraries take longer the first time; later visits only look at what changed.
+
+**Does it need a fast computer or a graphics card?**
+No. Culler runs on an ordinary laptop. The optional AI features, when they arrive, will use your graphics card if you have one.
+
+---
+
+## For developers
+
+Culler is a Python engine (`culler/`) with a local FastAPI server and a plain HTML, CSS and JavaScript interface with no build step (`culler/server/`, `culler/web/`).
+
+```sh
+uv sync                  # set up
+uv run culler            # run from source
+uv run pytest            # tests (browser tests: uv run playwright install chromium)
+uv run ruff check && uv run mypy
+```
+
+To try Culler without touching your usual data, give it a separate data folder: `CULLER_HOME=~/culler-test uv run culler`.
+
+The project's docs:
+- [Build plan](docs/PLAN.md)
+- [Safety rules](docs/SAFETY.md)
+- [Design](docs/DESIGN.md)
+- [Decisions and why we made them](docs/DECISIONS.md)
+
+Issues and ideas are welcome.
