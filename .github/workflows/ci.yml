@@ -38,7 +38,7 @@ jobs:
         run: uv run pytest -m slow -s
         env:
           # Windows runners are ~7x slower on file-heavy work (NTFS + Defender)
-          CULLER_BENCH_SLACK: ${{ runner.os == 'Windows' && '10' || '3' }}
+          CULLER_BENCH_SLACK: ${{ runner.os == 'Windows' && '30' || '3' }}
 
   browser:
     name: browser / ${{ matrix.os }}
