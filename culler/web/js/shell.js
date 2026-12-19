@@ -89,9 +89,95 @@ export function setHints(...keys) {
 /**
  * Shows these cards instead of the ones before. The control with the focus keeps it, if it is
  * still there afterwards: the same element, or a new one with the same id. A card that is on
- * screen already, in its place, stays there untouched: a list open in it stays open.
+ * screen already, in its place, stays there untouched: a list open in it stays open. While a
+ * control on the screen is held down they wait (see below).
  */
 export function setScreen(...cards) {
+  if (pressing) {
+    waiting = cards; // only the last drawing counts
+    return;
+  }
+  waiting = null;
+  clearTimeout(flushTimer);
+  putIn(cards);
+}
+
+// While a control on the screen is held down, a new drawing waits. The browser clicks only if
+// the press ends on the element it began on: a drawing put in between would take that element
+// away, and the click with it (DECISIONS 2026-12-19). The press is over at pointerup; a mouse's
+// click comes in the same task, so the drawing goes in a task later, and after a tap it waits
+// for the click (TAP_AT_MOST at most). A press the browser gives up on, a key pressed meanwhile,
+// or the window losing the focus ends it too; and one whose end never comes holds nothing back
+// for longer than HOLD_AT_MOST.
+
+const HOLD_AT_MOST = 1500; // ms
+const TAP_AT_MOST = 300; // ms, for the click of a tap
+let pressing = false;
+let waiting = null; // the cards drawn during the press, the last ones
+let flushTimer = 0;
+let deadline = 0;
+
+function pressStarted(event) {
+  if (!grid.contains(event.target)) return;
+  clearTimeout(flushTimer); // what is held waits for this press too
+  if (pressing) return; // the end of the last one never came: its deadline stands
+  pressing = true;
+  deadline = setTimeout(pressEnded, HOLD_AT_MOST);
+}
+
+function pressEnded(event) {
+  if (!pressing) return;
+  pressing = false;
+  clearTimeout(deadline);
+  if (!waiting) return;
+  if (event?.type === "pointerup" && event.pointerType !== "mouse") {
+    // A finger's click may come a moment after it lifts: the drawing waits for it.
+    flushTimer = setTimeout(flush, TAP_AT_MOST);
+    window.addEventListener("click", afterTap, { capture: true, once: true });
+  } else {
+    flushTimer = setTimeout(flush, 0); // after the click, which comes in the same task
+  }
+}
+
+function afterTap() {
+  if (pressing || !waiting) return;
+  clearTimeout(flushTimer);
+  flushTimer = setTimeout(flush, 0);
+}
+
+function flush() {
+  if (pressing) return; // a new press: its end puts them in
+  const cards = waiting;
+  waiting = null;
+  if (!cards) return;
+  // The screen kept scroll places on the cards it had, which are going.
+  const places = [...grid.querySelectorAll("*")]
+    .filter((node) => node.scrollTop > 0)
+    .map((node) => [node, node.scrollTop, sameAs(node)]);
+  putIn(cards);
+  for (const [node, top, find] of places) {
+    const there = node.isConnected ? node : find();
+    if (there) there.scrollTop = top;
+  }
+}
+
+/** How to find the element that takes `node`'s place: the same id, else the same class at the
+ * same place among those with that class. */
+function sameAs(node) {
+  if (node.id) return () => document.getElementById(node.id);
+  const alike = (one) => one.className === node.className;
+  const at = [...grid.querySelectorAll("*")].filter(alike).indexOf(node);
+  return () => [...grid.querySelectorAll("*")].filter(alike)[at] ?? null;
+}
+
+window.addEventListener("pointerdown", pressStarted, true);
+for (const name of ["pointerup", "pointercancel", "dragstart", "keydown"]) {
+  window.addEventListener(name, pressEnded, true);
+}
+window.addEventListener("blur", (event) => event.target === window && pressEnded());
+document.addEventListener("visibilitychange", pressEnded);
+
+function putIn(cards) {
   const focused = document.activeElement;
   const wasInside = grid.contains(focused);
   const staying = new Set(cards);

@@ -159,6 +159,44 @@ def test_a_round_trip_leaves_the_library_as_it_was(culler: tuple[App, str]) -> N
     assert _marks(app, moved.photos) == ["set_aside", "set_aside"]
 
 
+def test_a_press_outlasts_a_redraw(culler: tuple[App, str]) -> None:
+    """A redraw that lands while Put them back is held down doesn't swallow the click (the
+    Linux CI flake, DECISIONS 2026-12-19). After a move, the counts come back a moment after
+    the batch is shown, and the screen draws again with them: here they are held until the
+    button is down, and the draw comes in the same task as the new count on the pill."""
+    app, _ = culler
+    page = app.page
+    [library] = app.get("/api/libraries")["libraries"]
+    two = _loose(app, f"/api/libraries/{library['id']}")[:2]
+    _set_aside(page, [p["id"] for p in two])
+    app.open("holding")
+    card = page.locator("main .card").filter(has_text="Set aside, not moved")
+    expect(card).to_contain_text("2 photos · ")
+    card.get_by_role("button", name="Move them to the Holding area").click()
+    dialog = page.locator("dialog[open]")
+    dialog.locator("input").fill("2")
+    held: list[Route] = []
+    page.route("**/api/libraries", held.append)  # the counts after the move wait
+    dialog.get_by_role("button", name="Move 2 photos").click()
+    expect(page.locator(".toast")).to_have_text("Moved 2 photos to the Holding area")
+    expect(page.locator("main .photo-tile")).to_have_count(2)
+    until(page, lambda: bool(held))
+    pill = page.locator("nav .nav-pill[aria-current=page]")
+    assert "2 photos" not in (pill.text_content() or "")
+    button = page.locator("main .batch-row").get_by_role("button", name="Put them back")
+    box = button.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.unroute("**/api/libraries", held.append)
+    for route in held:
+        route.fallback()
+    until(page, lambda: "2 photos" in (pill.text_content() or ""))  # it has drawn again
+    page.mouse.up()
+    expect(page.locator(".toast")).to_have_text("Put back 2 photos")
+    expect(page.locator("main .holding-grid h1")).to_have_text("The Holding area is empty")
+
+
 def test_a_name_taken_meanwhile(culler: tuple[App, str]) -> None:
     """A new file at a held photo's old place: Put them back leaves that photo in the Holding
     area and sketch P gives the server's reason; the other goes back; the new file is as it
