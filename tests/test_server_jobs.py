@@ -36,6 +36,7 @@ from culler.server import routes_jobs, run
 from culler.server.jobs import REMOVALS, JobBusy, JobControl, JobKind, JobRunner, JobStatus
 from culler.server.work import Work
 from tests.fixtures import assert_in_temp
+from tests.fixtures.drive import unplug
 from tests.fixtures.images import encode_jpeg, scene
 from tests.fixtures.library import Manifest, os_path
 from tests.server_client import client, make_ctx
@@ -748,7 +749,7 @@ class Drive:
 
     def unplug(self) -> None:
         if self.root.exists():
-            self.root.rename(self.away)
+            unplug(self.root, self.away)
 
     def plug_in(self) -> None:
         self.away.rename(self.root)

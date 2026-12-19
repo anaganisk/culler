@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from culler.instance import LOCK_NAME
 from culler.safety.checks import Blocked
 from culler.safety.move import holding_root, recover_interrupted
 from culler.safety.notices import Notice, notices
@@ -406,7 +407,8 @@ def _many_states(lib: Lib, tmp_path: Path) -> list[Notice]:
 
 
 def disk(root: Path) -> dict[str, tuple[str, int, int, bytes]]:
-    """Every path under root, the holding area included: kind, size, mtime, bytes hash."""
+    """Every path under root, the holding area included: kind, size, mtime, bytes hash.
+    The lock file is kind, size and mtime only: on Windows it is byte-locked while open."""
     out: dict[str, tuple[str, int, int, bytes]] = {}
     for p in sorted(root.rglob("*")):
         st = p.lstat()
@@ -414,6 +416,8 @@ def disk(root: Path) -> dict[str, tuple[str, int, int, bytes]]:
             kind, data = "link", str(p.readlink()).encode()
         elif p.is_dir():
             kind, data = "dir", b""
+        elif p.name == LOCK_NAME:
+            kind, data = "file", b""
         else:
             kind, data = "file", p.read_bytes()
         out[p.relative_to(root).as_posix()] = (

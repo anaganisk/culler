@@ -33,6 +33,7 @@ from culler.paths import LibraryUnreachable
 from culler.scan.scanner import add_library, scan_library
 from tests.fixtures import assert_in_temp
 from tests.fixtures.dng import make_dng
+from tests.fixtures.drive import unplug as unplug_drive
 from tests.fixtures.images import encode_jpeg, fake_raw, scene
 from tests.fixtures.library import Manifest, build_library
 
@@ -748,7 +749,7 @@ def test_a_drive_unplugged_during_analysis(tmp_path: Path, workers: int) -> None
 
     def unplug(done: int, total: int) -> None:
         if done >= 5 and root.exists():
-            root.rename(away)
+            unplug_drive(root, away)
 
     with closing(cat):
         with pytest.raises(LibraryUnreachable):
@@ -773,7 +774,7 @@ def test_reads_that_fail_just_before_the_drive_is_gone_leave_no_error(tmp_path: 
 
     def unplug(done: int, total: int) -> None:
         if done == len(files):
-            root.rename(tmp_path / "unplugged")
+            unplug_drive(root, tmp_path / "unplugged")
 
     with closing(cat):
         with pytest.raises(LibraryUnreachable):
