@@ -19,6 +19,7 @@ import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
 const LABELS = { primary: "Keep this copy, set the others aside" };
+const REST = 200; // ms without an arrow before the copy moved to is looked at closer (K7)
 
 /**
  * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
@@ -45,6 +46,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   let slid = null; // performance.now() when the set on screen began to slide in
   let marked = null; // {id, at}: the copy marked last, and when (performance.now())
   let closed = false;
+  let resting = 0; // the timer of an arrow's rest (K7)
   const moves = openMotion(); // a mark animates in, the next one slides in
   // The big picture (B6). A file that can't be read says why, if it is on show.
   const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
@@ -73,7 +75,17 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     },
     changed,
   });
-  const stopKeys = onKeys({ p: keepShown, x: setShownAside, u: clearShown, a: keepThisCopy });
+  const stopKeys = onKeys(
+    {
+      p: keepShown,
+      x: setShownAside,
+      u: clearShown,
+      a: keepThisCopy,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+    },
+    { repeat: ["arrowleft", "arrowright"] },
+  );
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Copies")]);
@@ -101,6 +113,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   function close() {
     closed = true;
     stopKeys();
+    clearTimeout(resting);
     previews.close();
   }
 
@@ -199,6 +212,39 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     shown = id;
     draw();
     loadPreview(id);
+  }
+
+  /**
+   * K7: the copy before (-1) or after (1) in the copies card's order, none past either end,
+   * drawn at once; its preview is asked for once no arrow has come for REST ms. ← and → do
+   * this.
+   */
+  function step(direction) {
+    if (closed || state !== "set" || moving || decisions.busy() || loaded !== turn) return;
+    const { set, library } = current;
+    const at = set.photos.findIndex((one) => one.id === shown);
+    const to = at < 0 ? null : set.photos[at + direction];
+    if (!to) return;
+    const followed = document.activeElement?.id === `copy-${shown}`;
+    shown = to.id;
+    draw();
+    const alt = copyCards.altText(to, set, nameOf(library));
+    const place = `${number(at + direction + 1)} of ${number(set.photos.length)}`;
+    arrived(`copy-${to.id}`, followed, `${alt}. ${place}.`);
+    clearTimeout(resting);
+    resting = setTimeout(() => !closed && shown === to.id && loadPreview(to.id), REST);
+  }
+
+  /**
+   * K7: after a move by arrow the focus goes along to `id`, the new photo's button, if it was
+   * on the old one's (`followed`); otherwise it stays and the move is said in `words` (K16).
+   * The button is scrolled into view at once, never smoothly.
+   */
+  function arrived(id, followed, words) {
+    const button = document.getElementById(id);
+    if (followed && button) button.focus({ preventScroll: true });
+    else announce(words);
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   }
 
   // --- Deciding: marks only, nothing moves on disk -----------------------------------------
@@ -417,5 +463,5 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
   }
 
-  return { update, close };
+  return { update, close, step };
 }

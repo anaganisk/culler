@@ -45,6 +45,8 @@ const SHOWS = [
 const NOTHING = "No photos match these filters.";
 const NONE = "No photos found.";
 const CHOOSE = "Choose a photo to see it here.";
+const REST = 200; // ms without an arrow before the photo moved to is looked at closer (K7)
+const ARROWS = ["arrowleft", "arrowright", "arrowup", "arrowdown"];
 
 /**
  * What tells Every photo and Keepers apart. `title`: the heading. `show`: the mark every
@@ -104,6 +106,11 @@ function states(photo) {
   return [mark, cards.starWords(photo.rating)].filter(Boolean);
 }
 
+/** "DSCF2042.JPG, kept, 4 stars": the selected photo's picture, in words. */
+function altOf(photo) {
+  return [photo.name, ...states(photo)].join(", ");
+}
+
 /** Every photo: every photo of the library shown, with the Show filter. */
 export function openEveryPhoto(options) {
   return openPhotoGrid({ ...options, view: EVERY_PHOTO });
@@ -148,6 +155,7 @@ export function openPhotoGrid({
   let tiles = new Map(); // photo id -> its tile's list item
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
+  let resting = 0; // the timer of an arrow's rest (K7)
   const details = new Map(); // photo id -> GET /api/photos/{id}, for B7's files
   const asking = new Set(); // photo ids whose details are on their way
   let scans = 0; // counts new scans and libraries: details asked for before one are left behind
@@ -173,7 +181,19 @@ export function openPhotoGrid({
     redraw: draw,
     changed,
   });
-  const stopKeys = onKeys({ p: keep, x: setAside, u: clearShown, ...cards.starKeys(rateShown) });
+  const stopKeys = onKeys(
+    {
+      p: keep,
+      x: setAside,
+      u: clearShown,
+      ...cards.starKeys(rateShown),
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+      arrowup: () => stepRow(-1),
+      arrowdown: () => stepRow(1),
+    },
+    { repeat: ARROWS },
+  );
 
   render([el("h1", { class: "visually-hidden" }, view.title)]);
 
@@ -210,6 +230,7 @@ export function openPhotoGrid({
   function close() {
     closed = true;
     stopKeys();
+    clearTimeout(resting);
     previews.close();
   }
 
@@ -352,6 +373,53 @@ export function openPhotoGrid({
   function lookCloser(id) {
     loadDetails(id);
     previews.load(id);
+  }
+
+  /** K8: the photo before (-1) or after (1) on the page. ← and → do this. */
+  function step(direction) {
+    moveBy(direction);
+  }
+
+  /** K8: the photo a row up (-1) or down (1), the row as the tiles are laid out. ↑ and ↓ do
+   * this. */
+  function stepRow(direction) {
+    if (state !== "page" || !page.photos.length) return;
+    const items = [...tileList.children];
+    const row = items.filter((item) => item.offsetTop === items[0].offsetTop).length;
+    moveBy(direction * Math.max(1, row));
+  }
+
+  /**
+   * K7, K8: the photo `by` places on, on this page only: none before its first or after its
+   * last, and no page turn. With none selected, the first. It is drawn at once with its
+   * thumbnail; its preview and details are asked for once no arrow has come for REST ms, so a
+   * held arrow asks for those of one photo. While a page loads or a mark is made, nothing.
+   */
+  function moveBy(by) {
+    if (closed || state !== "page" || loaded !== turn || decisions.busy()) return;
+    const photos = page.photos;
+    const at = photos.findIndex((one) => one.id === selected);
+    const to = at < 0 ? photos[0] : photos[at + by];
+    if (!to) return;
+    const followed = document.activeElement?.id === `tile-${selected}`;
+    selected = to.id;
+    draw();
+    const place = `${number(photos.indexOf(to) + 1)} of ${number(photos.length)}`;
+    arrived(`tile-${to.id}`, followed, `${altOf(to)}. ${place}.`);
+    clearTimeout(resting);
+    resting = setTimeout(() => !closed && selected === to.id && lookCloser(to.id), REST);
+  }
+
+  /**
+   * K7: after a move by arrow the focus goes along to `id`, the new photo's button, if it was
+   * on the old one's (`followed`); otherwise it stays and the move is said in `words` (K16).
+   * The button is scrolled into view at once, never smoothly.
+   */
+  function arrived(id, followed, words) {
+    const button = document.getElementById(id);
+    if (followed && button) button.focus({ preventScroll: true });
+    else announce(words);
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   }
 
   /** B7's files come with the photo on its own. Until then, or if it can't be had, the lines
@@ -500,7 +568,7 @@ export function openPhotoGrid({
     if (!photo) {
       return el("section", { class: look }, heading, el("p", { class: "note" }, CHOOSE));
     }
-    const alt = [photo.name, ...states(photo)].join(", ");
+    const alt = altOf(photo);
     const pill = cards.markPill(photo);
     const since = marked?.id === photo.id ? marked.at : null;
     if (pill) moves.inMotion(pill, "just-marked", since, "--t-mark");
@@ -638,5 +706,5 @@ export function openPhotoGrid({
     return el("div", { class: "filter" }, el("label", { htmlFor: id }, label), select);
   }
 
-  return { update, close };
+  return { update, close, step, stepRow };
 }

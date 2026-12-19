@@ -19,6 +19,8 @@ import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
 const NO_SHARP_AREAS = "Culler has no sharp areas for this photo.";
+const REST = 200; // ms without an arrow before the shot moved to is looked at closer (K7)
+const ARROWS = ["arrowleft", "arrowright"];
 
 /**
  * Opens the screen. `render(cards)` puts cards on it. `update({libraries, job})` gives it the
@@ -46,6 +48,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
+  let resting = 0; // the timer of an arrow's rest (K7)
   // The sharp areas (B9), off at the start, and the details of the photo on show.
   const sharp = openSharpView({ isShown: (id) => shown === id, redraw: () => draw() });
   const moves = openMotion(); // a mark animates in, the next one slides in
@@ -77,14 +80,19 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     },
     changed,
   });
-  const stopKeys = onKeys({
-    p: keepShown,
-    x: setShownAside,
-    u: clearShown,
-    ...cards.starKeys(rateShown),
-    a: keepOurPick,
-    s: toggleSharp,
-  });
+  const stopKeys = onKeys(
+    {
+      p: keepShown,
+      x: setShownAside,
+      u: clearShown,
+      ...cards.starKeys(rateShown),
+      a: keepOurPick,
+      s: toggleSharp,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+    },
+    { repeat: ARROWS },
+  );
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Bursts")]);
@@ -113,6 +121,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   function close() {
     closed = true;
     stopKeys();
+    clearTimeout(resting);
     sharp.close();
     previews.close();
   }
@@ -213,6 +222,38 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     shown = id;
     draw();
     lookCloser(id);
+  }
+
+  /**
+   * K7: the shot before (-1) or after (1) in the shots card's order, none past either end. It
+   * is drawn at once with its thumbnail; its preview and details are asked for once no arrow
+   * has come for REST ms, so a held arrow asks for those of one shot. ← and → do this.
+   */
+  function step(direction) {
+    if (closed || state !== "pile" || moving || decisions.busy() || loaded !== turn) return;
+    const { photos, pick_photo_id: pick } = pile.pile;
+    const at = photos.findIndex((one) => one.id === shown);
+    const to = at < 0 ? null : photos[at + direction];
+    if (!to) return;
+    const followed = document.activeElement?.id === `shot-${shown}`;
+    shown = to.id;
+    draw();
+    const place = `${number(at + direction + 1)} of ${number(photos.length)}`;
+    arrived(`shot-${to.id}`, followed, `${cards.altText(to, pick)}. ${place}.`);
+    clearTimeout(resting);
+    resting = setTimeout(() => !closed && shown === to.id && lookCloser(to.id), REST);
+  }
+
+  /**
+   * K7: after a move by arrow the focus goes along to `id`, the new photo's button, if it was
+   * on the old one's (`followed`); otherwise it stays and the move is said in `words` (K16).
+   * The button is scrolled into view at once, never smoothly.
+   */
+  function arrived(id, followed, words) {
+    const button = document.getElementById(id);
+    if (followed && button) button.focus({ preventScroll: true });
+    else announce(words);
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   }
 
   // --- Deciding: marks only, nothing moves on disk -----------------------------------------
@@ -487,5 +528,5 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
   }
 
-  return { update, close };
+  return { update, close, step };
 }

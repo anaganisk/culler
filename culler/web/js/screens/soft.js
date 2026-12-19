@@ -78,13 +78,18 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     redraw: () => draw(),
     changed,
   });
-  const stopKeys = onKeys({
-    p: keepAnyway,
-    x: setAside,
-    u: clearShown,
-    ...cards.starKeys(rateShown),
-    s: toggleSharp,
-  });
+  const stopKeys = onKeys(
+    {
+      p: keepAnyway,
+      x: setAside,
+      u: clearShown,
+      ...cards.starKeys(rateShown),
+      s: toggleSharp,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+    },
+    { repeat: ["arrowleft", "arrowright"] },
+  );
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Soft")]);
@@ -199,6 +204,13 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   function back() {
     if (moving || decisions.busy() || !walk.history.length) return;
     move(walk.back(), { exact: true });
+  }
+
+  /** ← is Back and → is Next photo, as the two buttons: only with a photo on screen. */
+  function step(direction) {
+    if (state !== "photo") return;
+    if (direction < 0) back();
+    else nextPhoto();
   }
 
   function goThroughAgain() {
@@ -420,5 +432,5 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
   }
 
-  return { update, close };
+  return { update, close, step };
 }
