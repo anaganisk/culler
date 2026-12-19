@@ -878,6 +878,33 @@ def test_a_double_click_is_one_press(page: Page, times: int, counted: bool) -> N
     until(page, lambda: len(marks) == 3)
 
 
+def test_a_click_that_never_reached_the_page_is_not_half_a_double(page: Page) -> None:
+    """A click stopped before it reached anything (as Playwright does when what is under the
+    pointer changed just then, before it clicks again) isn't the first of a double click: the
+    next quick click on the same spot is a press of its own. Two quick real clicks still count
+    as one (test_a_double_click_is_one_press)."""
+    marks = _instant_marks(page)
+    _open(page)
+    page.evaluate(BUTTON, "toast")
+    page.evaluate("""() => {
+      const stopFirst = (event) => {
+        window.removeEventListener("click", stopFirst, true);
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      };
+      window.addEventListener("click", stopFirst, true);
+    }""")
+    keep = page.get_by_role("button", name="Keep")
+    _clicks(page, keep, 1, counted=True)  # stopped on its way
+    round_trip(page)
+    assert marks == []
+    _clicks(page, keep, 1, counted=True)  # 0 ms later, the same spot
+    until(page, lambda: len(marks) == 1)
+    _clicks(page, keep, 1, counted=False)  # and a quick real one after it is one press with it
+    round_trip(page)
+    assert len(marks) == 1
+
+
 def test_a_slow_double_click_is_one_press_too(page: Page) -> None:
     """How slow one may be is a setting of the computer. The browser's count knows it."""
     marks = _instant_marks(page)
