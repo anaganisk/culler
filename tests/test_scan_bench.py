@@ -12,6 +12,7 @@ import pytest
 
 from culler.catalog.db import Catalog
 from culler.scan.scanner import add_library, scan_library
+from tests.bench import limit
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import build_stub_library
 
@@ -31,11 +32,12 @@ def _rescan_seconds(tmp_path: Path, catalog: Catalog, n: int) -> float:
 
 
 def test_rescan_2k_is_quick(tmp_path: Path, catalog: Catalog) -> None:
-    assert _rescan_seconds(tmp_path, catalog, 2_000) < 1.0
+    assert _rescan_seconds(tmp_path, catalog, 2_000) < limit(1.0)
 
 
 @pytest.mark.slow
 def test_rescan_20k_under_5s(tmp_path: Path, catalog: Catalog) -> None:
     elapsed = _rescan_seconds(tmp_path, catalog, 20_000)
     print(f"\nrescan of 20k unchanged files: {elapsed:.2f}s")
-    assert elapsed < 5.0
+    print(f"limit {limit(5.0):.1f}s")
+    assert elapsed < limit(5.0)
