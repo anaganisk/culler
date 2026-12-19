@@ -206,7 +206,11 @@ function showOwn(name) {
 
 function choose() {
   openFolderPicker({
-    onAdded: () => {
+    onAdded: (job) => {
+      // The update is shown at once: the next answer about the job may come after the libraries.
+      // The new address comes a moment later (hashchange), so the screen is Home already.
+      screen = "home";
+      if (job) onJob(job);
       go("home");
       refresh();
     },
