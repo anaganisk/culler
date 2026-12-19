@@ -200,7 +200,7 @@ Where set-aside photos are moved, looked at, put back and sent to the Trash: the
 - **Needs a look (H13, sketch R).** Each notice's words, one paragraph each, in the server's order; the card only with notices.
 - **Decided states (sketch S).** Bursts' and Copies' decided states have "Go to the Holding area" after "Go through them again" when a sorted library has photos set aside. Home's "move cut short" line links "Holding area" here.
 
-### Soft (as built in Phase 6c-3, sketches T to V approved 18 Dec 2026; screenshots awaiting the user's approval)
+### Soft (as built in Phase 6c-3, sketches T to V approved 18 Dec 2026; screenshots approved 19 Dec 2026)
 
 One soft photo at a time, with its sharp areas on. Bursts' grid: the photo `span-7 rows-3`; title, Why it looks soft and Decide `span-5` on the right; Over the hill (`span-7`) and Up next (`span-5`) below. At 1440 × 900 the page doesn't scroll; 900 to 1279 px and below 900 px as Bursts (the decide card sticks to the bottom below 900).
 
@@ -213,7 +213,7 @@ One soft photo at a time, with its sharp areas on. Bursts' grid: the photo `span
 - **Keys and nav.** "Shortcuts: **P** keep anyway, **X** set aside, **S** sharp areas" from 1280 px, "**P** keep · **X** set aside · **S** sharp" below, only with a photo on screen. Nav pill "Soft 58 left".
 - **States (sketch V).** "Not known yet", "No soft photos" ("Culler found no photos that look soft." and Go to Home), "Every soft photo is decided" ("310 soft photos decided. Nothing is deleted until you say so.", Go through them again, and Go to the Holding area when a sorted library has photos set aside).
 
-### Keepers (as built in Phase 6c-3, sketches W and X approved 18 Dec 2026; screenshots awaiting the user's approval)
+### Keepers (as built in Phase 6c-3, sketches W and X approved 18 Dec 2026; screenshots approved 19 Dec 2026)
 
 Every photo's grid fixed to the kept photos of one library. The grid `span-7 rows-3`, the selected photo `span-5 rows-3`; below, Filters (`span-7`) beside "Using Lightroom or another editor?" (`span-5`) from 1280 px, all full width below.
 

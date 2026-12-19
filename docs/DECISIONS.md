@@ -288,3 +288,9 @@ Newest at the bottom. Format: date, decision, why.
 - **2026-12-18** Keepers changed no CSS for its layout: the existing grid rules give S11's boxes, and `test_the_keepers_layout` asserts them.
 - **2026-12-19** Keepers' empty-state link "Go through bursts" has the neutral class `plain-link`, sharing the rule (and look) of the Holding area's `set-aside-link`, rather than borrowing a class named for setting aside.
 - **2026-12-19** Open items from 6c-3, for the user to decide later: (a) §8's Keepers row lists "Ratings and labels, XMP status" and "Export to Lightroom note"; none exists until 6e and Phase 8 (question 7), so Keepers has the Lightroom note only. (b) §8's Home hero says "310 soft"; U7 left the soft card out and 6c-3 keeps it out (question 6). (c) The 6c-1 plan's question 2 proposed calibrating the floor with "a read-only `culler doctor` report"; `culler doctor` doesn't exist until Phase 7, so question 2 (c) uses a one-line query instead. (d) `ALONE_FLOOR` is an absolute number on the noise-corrected sharpness; PLAN Phase 3's "Open before release" still holds: catalogs analysed before that definition need re-analysis, nothing triggers it, and on such a catalog the floor means something else (piles are unaffected, being a ratio). (e) SAFETY.md confirmed: Soft and Keepers only mark. A Keep blocks a photo from every plan; Set aside only makes it a candidate for the Holding area screen's Move, which still needs the typed number.
+
+### 2026-12-19: 6c-3 screenshots approved
+- The user approved the Soft and Keepers screenshots (60 shots) and the merge.
+- The Soft finished state stays "{n} soft photos decided. Nothing is deleted until you say so."
+- Keepers' empty line "No photos kept yet." stays muted, matching Every photo.
+- Follow-ups chosen: fix the parallel-load timing flakes; a Soft count on Home (sketch first); plan 6d; a GitHub remote with CI once the user creates the repo.
