@@ -140,7 +140,7 @@ What Home shows while Culler looks through a library.
 
 ### Home (as built in Phase 6a, with U12 to U14, and the Soft card of 19 Dec 2026)
 
-The Soft card, the 2 × 2 hero and the photos under the text (sketch Y, approved 19 Dec 2026) await the user's approval of their screenshots.
+The Soft card, the 2 × 2 hero and the photos under the text (sketch Y, approved 19 Dec 2026) had their screenshots approved by the user on 19 Dec 2026.
 
 - Four large cards (Copies, Bursts, Lookalikes, Soft), two by two from 900 px (Copies, Bursts / Lookalikes, Soft; rows of equal height), one column below 900 px, their content at the top so the titles of a row line up: the number, one line, and "Go through them", a link to their screen, when the number is shown and above 0; "None found." (muted, not a link) when it is a final 0; nothing more under "Not known yet". At 1440 × 900 Home doesn't scroll with four photos on every card and the longest lines.
 - Soft: every soft photo of the sorted libraries, decided or not (`soft`), as Copies and Bursts count every set and pile; the nav pill says what is left. "photo that looks soft" / "photos that look soft", ", so far" as the others; the link (`go-soft`) goes to `#/soft`. No "Blurry".
