@@ -3,7 +3,7 @@
 import { put } from "./api.js";
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
-import { markBusy, toastError } from "./ui.js";
+import { markBusy, openDialog, toastError } from "./ui.js";
 
 /** The screens by their address, `#/name`, in the order of the top bar. */
 export const SCREENS = new Map([
@@ -23,6 +23,7 @@ const pills = new Map(
   ]),
 );
 const hints = el("span", { class: "hints", hidden: true });
+let hintsShown = null; // what setHints was given last, as JSON
 const themeToggle = el("button", { class: "btn btn-small", type: "button", onclick: flipTheme });
 const grid = el("main", { class: "grid" });
 
@@ -73,17 +74,61 @@ export function setActive(name, countText) {
 }
 
 /**
- * The keys of the screen that is open, as [key, what it does, and in short]. Without any,
- * nothing shows. Below 1280 px the short line shows instead: "P keep · X set aside".
+ * The keys of the screen that is open, as [key, what it does, and in short], then a "Keys" pill
+ * that lists all of them, `allKeys` as [key, what it does], in "Keys on {screen}". Without any
+ * keys, nothing shows. Below 1280 px the short line shows instead: "P keep · X set aside".
+ * Where a line doesn't fit the bar in one row (K15): `keysOnly`, from 900 to 1279 px only the
+ * pill shows; `shortOnly`, from 1280 px the short line shows too.
  */
-export function setHints(...keys) {
+export function setHints(keys = [], how = {}) {
+  const { screen = "", allKeys = [], keysOnly = false, shortOnly = false } = how;
+  // Screens say it each time they are drawn: the same again keeps the "Keys" pill, and its focus.
+  const same = JSON.stringify([keys, screen, allKeys, keysOnly, shortOnly]);
+  if (same === hintsShown) return;
+  hintsShown = same;
   const line = (pick, gap) =>
     keys.flatMap((key, i) => [i ? gap : "", el("b", {}, key[0]), ` ${pick(key)}`]);
-  hints.replaceChildren(
-    el("span", { class: "hints-long" }, "Shortcuts: ", ...line(([, does]) => does, ", ")),
-    el("span", { class: "hints-short" }, ...line(([, does, short = does]) => short, " · ")),
+  const pill = el(
+    "button",
+    {
+      class: "btn btn-small",
+      id: "all-keys",
+      type: "button",
+      onclick: () => openKeysDialog(screen, allKeys),
+    },
+    "Keys",
   );
+  hints.replaceChildren(
+    ...(keys.length
+      ? [
+          el("span", { class: "hints-long" }, "Shortcuts: ", ...line(([, does]) => does, ", ")),
+          el("span", { class: "hints-short" }, ...line(([, does, short = does]) => short, " · ")),
+          pill,
+        ]
+      : []),
+  );
+  hints.classList.toggle("hints-keys-only", keysOnly);
+  hints.classList.toggle("hints-short-only", shortOnly);
   hints.hidden = keys.length === 0;
+}
+
+/** Sketch AD: every key of `screen`, as [key, what it does], in a dialog. */
+export function openKeysDialog(screen, allKeys) {
+  const list = el(
+    "dl",
+    { class: "keys-list" },
+    ...allKeys.flatMap(([key, does]) => [el("dt", {}, key), el("dd", {}, does)]),
+  );
+  openDialog({
+    title: `Keys on ${screen}`,
+    body: el(
+      "div",
+      { class: "keys-body" },
+      list,
+      el("p", {}, "In Full screen: the same keys, and Esc or Space to close."),
+    ),
+    actions: [{ label: "Close" }],
+  });
 }
 
 /**

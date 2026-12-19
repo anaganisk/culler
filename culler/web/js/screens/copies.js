@@ -81,6 +81,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
       x: setShownAside,
       u: clearShown,
       a: keepThisCopy,
+      space: fullScreen,
       arrowleft: () => step(-1),
       arrowright: () => step(1),
     },
@@ -323,7 +324,8 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
-  /** F12: the copy on show alone, "Our pick" on our pick (F13). Nothing on screen changes. */
+  /** F12: the copy on show alone, "Our pick" on our pick (F13). Nothing on screen changes.
+   * Space does this. */
   function fullScreen() {
     if (state !== "set") return;
     const { set, place: at, total, library } = current;

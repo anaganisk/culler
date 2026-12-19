@@ -4,11 +4,13 @@ grid. A held arrow asks for one preview, where it rests. With made-up servers.""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any, Final
+from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Request, expect
 
 from tests.browser.helpers import (
     a_library,
@@ -18,7 +20,14 @@ from tests.browser.helpers import (
     round_trip,
     until,
 )
-from tests.browser.holding_helpers import open_holding
+from tests.browser.hold_world import a_plan
+from tests.browser.holding_helpers import (
+    WEDDING,
+    batch_rows,
+    open_holding,
+    set_aside_card,
+    wedding_copy,
+)
 from tests.browser.test_bursts import PileWorld
 from tests.browser.test_bursts import _reference_world as _bursts_world
 from tests.browser.test_copies_screen import CopyWorld
@@ -26,6 +35,7 @@ from tests.browser.test_copies_screen import _reference_world as _copies_world
 from tests.browser.test_every_photo import PhotoWorld, _photo
 from tests.browser.test_soft import SoftWorld
 from tests.browser.test_soft import _reference_world as _soft_world
+from tests.browser.test_stars import ALL, _bursts, _every_photo
 
 pytestmark = pytest.mark.browser
 
@@ -423,3 +433,382 @@ def test_no_arrows_on_holding_and_home(page: Page) -> None:
     round_trip(page)
     _no_arrows(page)
     assert world.sent == []
+
+
+# --- Space and C (K9, K10) ----------------------------------------------------------------
+
+VIEWER: Final = "dialog.viewer[open]"
+KEYS_DIALOG: Final = "dialog.dialog[open]"
+# What a POST may be: K20's four, and nothing else (Review Focus 1).
+DECIDING: Final = re.compile(
+    r"^/api/(?:photos/mark|photos/rate|piles/\d+/keep-pick|copy-sets/\d+/keep)$"
+)
+# Every key of DESIGN §9, as Playwright names them.
+NINE: Final = ("p", "x", "u", "1", "2", "3", "4", "5", "a", "s", "Space", "c", *ARROWS)
+
+
+def _sent(page: Page) -> list[tuple[str, str, Any]]:
+    """Every request but a GET the page sends from now on: (method, path, body)."""
+    seen: list[tuple[str, str, Any]] = []
+
+    def record(request: Request) -> None:
+        if request.method != "GET":
+            body = request.post_data_json if request.post_data else None
+            seen.append((request.method, urlparse(request.url).path, body))
+
+    page.on("request", record)
+    return seen
+
+
+def _viewer_photo(page: Page) -> list[str]:
+    """The pictures in the open viewer's panels, by their address."""
+    return [
+        str(one.get_attribute("src")) for one in page.locator(f"{VIEWER} .viewer-panel img").all()
+    ]
+
+
+def _close_viewer(page: Page) -> None:
+    page.keyboard.press("Escape")
+    expect(page.locator(VIEWER)).to_have_count(0)
+
+
+@pytest.mark.parametrize("name", list(ALL))
+def test_space_and_c(page: Page, name: str) -> None:
+    """K9: Space opens Full screen with the photo on show, as the "Full screen" pill does. K10:
+    C opens Compare where the "Compare" pill is (Bursts; Soft for a photo in a pile), and does
+    nothing on Copies, Every photo and Keepers. Nothing is sent."""
+    screen = ALL[name](page)
+    sent = _sent(page)
+    page.keyboard.press("Space")
+    expect(page.get_by_role("dialog", name="Full screen")).to_be_visible()
+    [src] = _viewer_photo(page)
+    assert f"/api/photos/{screen.photo_id}/" in src
+    _close_viewer(page)
+
+    page.keyboard.press("c")
+    if name == "bursts":
+        expect(page.get_by_role("dialog", name="Compare 3 photos")).to_be_visible()
+        _close_viewer(page)
+    elif name == "soft":
+        expect(page.get_by_role("dialog", name="Compare 2 photos")).to_be_visible()
+        _close_viewer(page)
+        page.keyboard.press("ArrowRight")
+        expect(screen.shown).to_have_text("DSCF3002")
+        page.keyboard.press("ArrowRight")  # DSCF4100: in no pile, so no Compare
+        expect(screen.shown).to_have_text("DSCF4100")
+        expect(page.locator("#compare")).to_have_count(0)
+        page.keyboard.press("c")
+        round_trip(page)
+        expect(page.locator("dialog[open]")).to_have_count(0)
+    else:
+        expect(page.locator("#compare")).to_have_count(0)
+        round_trip(page)
+        expect(page.locator("dialog[open]")).to_have_count(0)
+    round_trip(page)
+    assert sent == []
+
+
+def test_space_scrolls_on_home(page: Page) -> None:
+    """Home has no Full screen: Space and C are the page's, and nothing opens."""
+    world = PileWorld(page, *_bursts_world())
+    world.open("home")
+    round_trip(page)
+    page.evaluate(WATCH_KEYS)
+    page.keyboard.press("Space")
+    page.keyboard.press("c")
+    round_trip(page)
+    assert page.evaluate("window.prevented") == [False, False]
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert world.sent == []
+
+
+def test_space_on_a_focused_control(page: Page) -> None:
+    """Review Focus 2: with the focus on a shot, on "Keep our pick, set the rest aside" or on
+    the "Keys" pill, Space opens Full screen and presses nothing; Escape gives the focus back.
+    In a select Space is the select's. Enter still presses the focused button. A held Space
+    opens one viewer."""
+    screen = _bursts(page)
+    sent = _sent(page)
+    for target in ("#shot-2041", "#keep-pick", "#all-keys"):
+        focus_by_keyboard(page, page.locator(target))
+        page.keyboard.press("Space")
+        expect(page.get_by_role("dialog", name="Full screen")).to_be_visible()
+        assert f"/api/photos/{screen.photo_id}/" in _viewer_photo(page)[0]
+        expect(page.locator(KEYS_DIALOG)).to_have_count(0)
+        _close_viewer(page)
+        expect(page.locator(target)).to_be_focused()
+        expect(screen.shown).to_have_text("DSCF2042")
+        expect(page.locator("#shot-2041")).to_have_attribute("aria-pressed", "false")
+    round_trip(page)
+    assert sent == []
+
+    for _ in range(5):  # held: one viewer, and it stays open
+        page.keyboard.down("Space")
+    page.keyboard.up("Space")
+    round_trip(page)
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(page.get_by_role("dialog", name="Full screen")).to_be_visible()
+    _close_viewer(page)
+    assert sent == []
+
+    focus_by_keyboard(page, page.locator("#keep-pick"))
+    page.keyboard.press("Enter")
+    expect(page.locator(".toast")).to_have_text("Kept DSCF2042, set aside 2 photos")
+    assert [path for _, path, _ in sent] == ["/api/piles/155/keep-pick"]
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+    # In a select, Space is the select's own (a made-up press: a real one opens its list).
+    page.goto("about:blank")
+    _every_photo(page)
+    page.locator("#filter-when").focus()
+    page.evaluate(WATCH_KEYS)
+    page.locator("#filter-when").dispatch_event(
+        "keydown", {"key": " ", "code": "Space", "bubbles": True, "cancelable": True}
+    )
+    round_trip(page)
+    assert page.evaluate("window.prevented") == [False]
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+# --- The Keys dialog (sketch AD) ----------------------------------------------------------
+
+ARROW_LINE: Final = {
+    "bursts": ("\N{LEFTWARDS ARROW} \N{RIGHTWARDS ARROW}", "The shot before or after"),
+    "copies": ("\N{LEFTWARDS ARROW} \N{RIGHTWARDS ARROW}", "The copy before or after"),
+    "soft": ("\N{LEFTWARDS ARROW} \N{RIGHTWARDS ARROW}", "The photo before or after"),
+    "photos": (
+        "\N{LEFTWARDS ARROW} \N{RIGHTWARDS ARROW} \N{UPWARDS ARROW} \N{DOWNWARDS ARROW}",
+        "Move through the photos",
+    ),
+}
+ARROW_LINE["keepers"] = ARROW_LINE["photos"]
+STARS_LINE: Final = ("1\N{EN DASH}5", "Stars. The same number again clears them")
+KEYS_LISTED: Final = {
+    "bursts": [
+        ("P", "Keep the shot on show"),
+        ("X", "Set it aside"),
+        ("U", "Clear its mark"),
+        STARS_LINE,
+        ("A", "Keep our pick, set the rest aside"),
+        ("S", "Show sharp areas"),
+        ("Space", "Full screen"),
+        ("C", "Compare"),
+        ARROW_LINE["bursts"],
+    ],
+    "copies": [
+        ("P", "Keep the copy on show"),
+        ("X", "Set it aside"),
+        ("U", "Clear its mark"),
+        ("A", "Keep this copy, set the others aside"),
+        ("Space", "Full screen"),
+        ARROW_LINE["copies"],
+    ],
+    "soft": [
+        ("P", "Keep the photo on show anyway"),
+        ("X", "Set it aside"),
+        ("U", "Clear its mark"),
+        STARS_LINE,
+        ("S", "Show sharp areas"),
+        ("Space", "Full screen"),
+        ("C", "Compare"),
+        ARROW_LINE["soft"],
+    ],
+    "photos": [
+        ("P", "Keep the selected photo"),
+        ("X", "Set it aside"),
+        ("U", "Clear its mark"),
+        STARS_LINE,
+        ("Space", "Full screen"),
+        ARROW_LINE["photos"],
+    ],
+}
+KEYS_LISTED["keepers"] = KEYS_LISTED["photos"]
+TITLES: Final = {
+    "bursts": "Bursts",
+    "copies": "Copies",
+    "soft": "Soft",
+    "photos": "Every photo",
+    "keepers": "Keepers",
+}
+IN_FULL_SCREEN: Final = "In Full screen: the same keys, and Esc or Space to close."
+
+
+@pytest.mark.parametrize("name", list(ALL))
+def test_the_keys_dialog(page: Page, name: str) -> None:
+    """Sketch AD: "Keys" opens "Keys on {screen}" with the screen's keys only (K14), the focus
+    on Close; the screen's keys do nothing under it; Escape closes it and the focus goes back
+    to "Keys"."""
+    ALL[name](page)
+    sent = _sent(page)
+    pill = page.get_by_role("button", name="Keys", exact=True)
+    expect(pill).to_have_attribute("id", "all-keys")
+    focus_by_keyboard(page, pill)
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name=f"Keys on {TITLES[name]}")
+    expect(dialog).to_be_visible()
+    listed = list(zip(dialog.locator("dt").all_inner_texts(),
+                      dialog.locator("dd").all_inner_texts(), strict=True))  # fmt: skip
+    assert listed == KEYS_LISTED[name]
+    expect(dialog.locator(".keys-body > p")).to_have_text(IN_FULL_SCREEN)
+    expect(dialog.get_by_role("button")).to_have_text(["Close"])
+    expect(dialog.get_by_role("button", name="Close")).to_be_focused()
+
+    page.evaluate("document.activeElement.blur()")
+    for key in NINE:
+        page.keyboard.press(key)
+    round_trip(page)
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(page.locator(VIEWER)).to_have_count(0)
+    assert sent == []
+
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(pill).to_be_focused()
+    pill.click()
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="Close").click()
+    expect(dialog).to_have_count(0)
+
+
+def test_the_keys_pill_keeps_the_focus(page: Page) -> None:
+    """The screen is drawn again after 4, with the focus on "Keys": the pill keeps it."""
+    _bursts(page)
+    pill = page.locator("#all-keys")
+    focus_by_keyboard(page, pill)
+    page.evaluate("window.pill = document.getElementById('all-keys')")
+    page.keyboard.press("4")
+    expect(page.locator(".toast")).to_have_text("4 stars for DSCF2042")
+    expect(page.locator("#stars-4")).to_have_attribute("aria-pressed", "true")
+    expect(pill).to_be_focused()
+    assert page.evaluate("window.pill === document.getElementById('all-keys')")
+
+
+# --- Review Focus 1: no key reaches a file ------------------------------------------------
+
+
+def _every_key(page: Page) -> None:
+    """Every key of §9, plain, held and with Shift; a viewer it opens is closed again."""
+    for key in NINE:
+        for how in ("plain", "held", "shift"):
+            if how == "plain":
+                page.keyboard.press(key)
+            elif how == "held":
+                for _ in range(3):
+                    page.keyboard.down(key)
+                page.keyboard.up(key)
+            else:
+                page.keyboard.press(f"Shift+{key}")
+            if page.locator(VIEWER).count():
+                page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    round_trip(page)
+
+
+@pytest.mark.parametrize("name", list(ALL))
+def test_no_key_reaches_a_file(page: Page, name: str) -> None:
+    """Review Focus 1: on the deciding screens every key sends only GETs and K20's POSTs (a
+    mark, stars, Keep our pick, Keep this copy): never a move, the Trash, a delete or a put
+    back."""
+    ALL[name](page)
+    sent = _sent(page)
+    _every_key(page)
+    assert sent, "the keys decided something"
+    assert [path for _, path, _ in sent if not DECIDING.match(path)] == []
+    assert {method for method, _, _ in sent} == {"POST"}
+
+
+def test_no_key_reaches_a_file_in_the_holding_area(page: Page) -> None:
+    """Review Focus 1: the Holding area has no keys, also with the Move, Trash and delete
+    dialogs open: nothing is sent, and the dialog stays open."""
+    world = open_holding(page, wedding_copy(set_aside=312, set_aside_bytes=4_100_000_000))
+    sent = _sent(page)
+    _every_key(page)
+    assert sent == []
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+    world.planned[WEDDING] = a_plan(312, first=2001)
+    set_aside_card(page).get_by_role("button", name="Move them to the Holding area").click()
+    move = page.locator("dialog[open]")
+    expect(move.locator("h2")).to_have_text("Move 312 photos to the Holding area?")
+    sent.clear()
+    page.evaluate("document.activeElement.blur()")
+    _every_key(page)
+    assert sent == []
+    expect(move).to_be_visible()
+    move.get_by_role("button", name="Cancel").click()
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+    batch_rows(page).first.get_by_role("button", name="Send to Trash").click()
+    trash = page.locator("dialog[open]")
+    expect(trash.locator("h2")).to_have_text(re.compile(r"^Send \d+ photos to the Trash\?$"))
+    for delete in (False, True):
+        if delete:
+            trash.get_by_label("Delete them permanently instead").check()
+            expect(trash.locator("h2")).to_have_text(re.compile(r"^Delete \d+ photos permanently"))
+        page.evaluate("document.activeElement.blur()")
+        _every_key(page)
+        assert sent == []
+        expect(trash).to_be_visible()
+    assert [path for path, _ in world.sent] == [f"/api/libraries/{WEDDING}/plan"]  # Move's
+
+
+# --- K20: each key is its button ----------------------------------------------------------
+
+
+def _click(page: Page, selector: str) -> Callable[[], None]:
+    return lambda: page.locator(selector).click()
+
+
+def _steps(page: Page, name: str) -> list[tuple[str, Callable[[], None], bool]]:
+    """On each screen, a key and its button on two photos: (key, the button, sends)."""
+
+    def star(n: int) -> Callable[[], None]:
+        return _click(page, f"#stars-{n}")
+
+    keep, aside = _click(page, "#keep-one"), _click(page, "#set-aside-one")
+    clear = _click(page, "#clear-mark")
+    if name == "bursts":
+        return [("4", star(4), True), ("p", keep, True), ("x", aside, True),
+                ("ArrowLeft", _click(page, "#shot-2041"), False), ("u", clear, True),
+                ("2", star(2), True), ("a", _click(page, "#keep-pick"), True)]  # fmt: skip
+    if name == "copies":
+        return [("p", keep, True), ("x", aside, True),
+                ("ArrowLeft", _click(page, "#copy-2043"), False), ("u", clear, True),
+                ("a", _click(page, "#keep-pick"), True)]  # fmt: skip
+    if name == "soft":
+        return [("3", star(3), True), ("x", aside, True), ("p", keep, True),
+                ("ArrowLeft", _click(page, "#back"), False), ("u", clear, True)]  # fmt: skip
+    return [("5", star(5), True), ("p", keep, True),
+            ("ArrowRight", _click(page, "#tile-2043"), False), ("x", aside, True),
+            ("u", clear, True), ("1", star(1), True)]  # fmt: skip
+
+
+def _decide_by(page: Page, name: str, by_key: bool) -> list[tuple[str, str, Any]]:
+    ALL[name](page)
+    sent = _sent(page)
+    for key, button, sends in _steps(page, name):
+        before = len(sent)
+        if by_key:
+            page.keyboard.press(key)
+        else:
+            button()
+        if sends:
+            until(page, lambda before=before: len(sent) > before)  # type: ignore[misc]
+            expect(page.locator(".toast")).to_be_visible()
+            page.evaluate("document.querySelectorAll('.toast').forEach((t) => t.remove())")
+        page.wait_for_timeout(100)
+        round_trip(page)
+    done = list(sent)  # its listener stays: the next world is on the same page
+    page.goto("about:blank")
+    return done
+
+
+@pytest.mark.parametrize("name", list(ALL))
+def test_each_key_is_its_button(page: Page, name: str) -> None:
+    """K20: on each screen, the keys and their buttons, on two photos, send the same requests:
+    method, path and body."""
+    by_key = _decide_by(page, name, by_key=True)
+    by_button = _decide_by(page, name, by_key=False)
+    assert by_key == by_button
+    assert len(by_key) == sum(sends for _, _, sends in _steps(page, name))
+    assert {path for _, path, _ in by_key if not DECIDING.match(path)} == set()

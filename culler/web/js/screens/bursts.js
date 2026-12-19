@@ -88,6 +88,8 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       ...cards.starKeys(rateShown),
       a: keepOurPick,
       s: toggleSharp,
+      space: fullScreen,
+      c: compareShown,
       arrowleft: () => step(-1),
       arrowright: () => step(1),
     },
@@ -339,7 +341,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   // --- Full screen and Compare (F12, F13): look only ---------------------------------------
 
-  /** Full screen: the shot on show, with the rest of the pile to add from. */
+  /** Full screen: the shot on show, with the rest of the pile to add from. Space does this. */
   function fullScreen() {
     openPile(() => [shown]);
   }
@@ -347,6 +349,11 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   /** Compare: our pick, the shot on show, then the pile's order, up to 4. */
   function compare() {
     openPile((photos) => photos.slice(0, 4).map((photo) => photo.id));
+  }
+
+  /** K10: C is Compare where its pill is, with two shots or more. */
+  function compareShown() {
+    if (state === "pile" && pile.pile.photos.length > 1) compare();
   }
 
   /** The viewer on the pile on screen: its photos in that order, B4's captions. */

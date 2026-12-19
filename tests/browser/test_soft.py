@@ -316,14 +316,16 @@ def _cells(page: Page) -> Locator:
 
 
 def _hints_seen(page: Page) -> str:
-    return page.locator(".hints").inner_text()
+    """The shortcut line in sight, without the "Keys" pill after it, which is always there."""
+    expect(page.locator("#all-keys")).to_be_visible()
+    return " ".join(page.locator(".hints > span:visible").all_inner_texts())
 
 
 def _bar_is_one_row(page: Page) -> bool:
     """The logo, the nav, the hints and the theme button share one line."""
     return bool(
         page.evaluate("""() => {
-          const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+          const parts = [".logo", "nav", ".hints", ".top-bar-end > .btn"]
             .map((s) => document.querySelector(s)).filter(Boolean);
           const mids = parts.map((n) => { const b = n.getBoundingClientRect();
                                           return b.top + b.height / 2; });
@@ -383,11 +385,11 @@ def test_the_soft_layout(page: Page) -> None:
     assert page.evaluate("document.documentElement.scrollHeight > innerHeight") is False
     assert max(progress[3], up_next[3]) <= 900 - 20
     _nothing_sticks_out(page)
-    assert _hints_seen(page) == HINTS
+    assert _hints_seen(page) == SHORT_HINTS  # the long line doesn't fit beside "Keys" (K15)
     assert _bar_is_one_row(page)
 
     page.set_viewport_size({"width": 1024, "height": 768})
-    assert _hints_seen(page) == ""  # the shorter line doesn't fit one row: hidden (K15)
+    assert _hints_seen(page) == ""  # no line fits one row beside "Keys": the pill alone (K15)
     assert _bar_is_one_row(page)
     photo, title, why, decide, progress, up_next = _boxes(page).values()
     assert (photo[0], photo[2]) == (22, 1002)
@@ -415,7 +417,7 @@ def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
     SoftWorld(page, (library, [_plain(n) for n in range(1, 1241)])).open()
     expect(page.locator("nav [aria-current=page]")).to_have_accessible_name("Soft 1,240 left")
     page.set_viewport_size({"width": width, "height": 800})
-    assert _hints_seen(page) == (HINTS if width >= 1280 else "")  # K15: hidden below 1280
+    assert _hints_seen(page) == (SHORT_HINTS if width >= 1280 else "")  # K15
     assert _bar_is_one_row(page)
     _nothing_sticks_out(page)
     fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"

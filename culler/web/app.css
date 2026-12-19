@@ -138,6 +138,12 @@ p {
   font-size: var(--fs-meta);
 }
 
+.hints:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-10);
+}
+
 .hints b {
   color: var(--ink);
 }
@@ -157,12 +163,22 @@ p {
   }
 }
 
-/* K15: a shorter line of five keys or more (Bursts and Soft, with U and 1–5 in them) doesn't
-   fit the bar in one row from 900 to 1279 px, so there it is hidden (the "Keys" pill shows the
-   keys). */
+/* K15, as measured by test_shell.py: where no line fits the bar in one row beside the "Keys"
+   pill from 900 to 1279 px, only the pill shows there; where the long line doesn't fit from
+   1280 px (Bursts and Soft), the short one shows there too. */
 @media (min-width: 900px) and (max-width: 1279.98px) {
-  .hints-short:has(> b:nth-of-type(5)) {
+  .hints-keys-only .hints-short {
     display: none;
+  }
+}
+
+@media (min-width: 1280px) {
+  .hints-short-only .hints-long {
+    display: none;
+  }
+
+  .hints-short-only .hints-short {
+    display: inline;
   }
 }
 
@@ -1541,6 +1557,25 @@ a.btn {
   margin: calc(-1 * var(--gap-4));
   padding: var(--gap-4);
   overflow-y: auto;
+}
+
+/* Sketch AD: the Keys dialog's list, keys on the left. */
+.keys-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: baseline;
+  gap: var(--gap-6) var(--gap-22);
+  margin-bottom: var(--gap-10);
+}
+
+.keys-list dt {
+  font-size: var(--fs-meta);
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.keys-list dd {
+  font-size: var(--fs-body);
 }
 
 .dialog-actions {

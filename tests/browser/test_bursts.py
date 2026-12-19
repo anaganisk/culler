@@ -476,14 +476,16 @@ SHORT_HINTS: Final = "P keep · X set aside · U clear · 1\N{EN DASH}5 stars ·
 
 
 def _hints_seen(page: Page) -> str:
-    return page.locator(".hints").inner_text()
+    """The shortcut line in sight, without the "Keys" pill after it, which is always there."""
+    expect(page.locator("#all-keys")).to_be_visible()
+    return " ".join(page.locator(".hints > span:visible").all_inner_texts())
 
 
 def _bar_is_one_row(page: Page) -> bool:
     """The logo, the nav, the hints and the theme button share one line."""
     return bool(
         page.evaluate("""() => {
-          const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+          const parts = [".logo", "nav", ".hints", ".top-bar-end > .btn"]
             .map((s) => document.querySelector(s)).filter(Boolean);
           const mids = parts.map((n) => { const b = n.getBoundingClientRect();
                                           return b.top + b.height / 2; });
@@ -595,7 +597,7 @@ def test_the_reference_layout(page: Page) -> None:
     assert page.evaluate(STICKS_OUT) == []
 
     assert _per_row(page) == 3
-    assert _hints_seen(page) == HINTS
+    assert _hints_seen(page) == SHORT_HINTS  # the long line doesn't fit beside "Keys" (K15)
     assert _bar_is_one_row(page)
 
     page.set_viewport_size({"width": 1024, "height": 768})
@@ -629,7 +631,7 @@ def test_the_reference_layout(page: Page) -> None:
 @pytest.mark.parametrize("width", [1279, 1024])
 def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
     """User's choice (18 Dec): below 1280 the top bar is one row. Bursts' shorter line doesn't
-    fit it with U and 1-5 in it, so it is hidden there (K15)."""
+    fit it beside "Keys", so only the pill shows there (K15)."""
     _world(page).open()
     page.set_viewport_size({"width": width, "height": 800})
     assert _hints_seen(page) == ""

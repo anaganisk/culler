@@ -187,6 +187,7 @@ export function openPhotoGrid({
       x: setAside,
       u: clearShown,
       ...cards.starKeys(rateShown),
+      space: fullScreenSelected,
       arrowleft: () => step(-1),
       arrowright: () => step(1),
       arrowup: () => stepRow(-1),
@@ -616,6 +617,12 @@ export function openPhotoGrid({
       ),
       el("p", { class: "reassure" }, cards.REASSURE),
     );
+  }
+
+  /** K9: Space opens Full screen on the selected photo, as its "Full screen" pill does. */
+  function fullScreenSelected() {
+    const photo = state === "page" ? page.photos.find((one) => one.id === selected) : null;
+    if (!closed && photo) fullScreen(photo, altOf(photo));
   }
 
   /** F12: the selected photo alone, with its mark (F13). The screen behind stays as it is. */

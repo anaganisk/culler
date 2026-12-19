@@ -85,6 +85,8 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
       u: clearShown,
       ...cards.starKeys(rateShown),
       s: toggleSharp,
+      space: fullScreen,
+      c: compare,
       arrowleft: () => step(-1),
       arrowright: () => step(1),
     },
@@ -274,13 +276,14 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     return photo.why === "pile" ? (photo.sharpest ?? null) : null;
   }
 
-  /** Full screen: the soft photo alone. */
+  /** Full screen: the soft photo alone. Space does this. */
   function fullScreen() {
     if (closed || state !== "photo") return;
     openSoftViewer([current.photo]);
   }
 
-  /** Compare: the soft photo beside the sharpest of its pile; no chooser. */
+  /** Compare: the soft photo beside the sharpest of its pile; no chooser. C does this, only
+   * where the pill is (K10). */
   function compare() {
     if (closed || state !== "photo") return;
     const sharpest = sharpestOf(current.photo);

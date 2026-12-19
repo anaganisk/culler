@@ -518,11 +518,15 @@ def test_the_copies_layout(page: Page) -> None:
     assert page.evaluate("document.documentElement.scrollHeight > innerHeight") is False
     assert max(space[3], up_next[3]) <= 900 - 20
     assert page.evaluate(STICKS_OUT) == []
-    assert page.locator(".hints").inner_text() == HINTS
+    expect(page.locator(".hints-long")).to_have_text(HINTS)
+    expect(page.locator(".hints-long")).to_be_visible()
     assert _bar_is_one_row(page)
 
+    # Below 1280 no line fits one row beside "Keys": only the pill shows (K15, 6e Task 5).
     page.set_viewport_size({"width": 1024, "height": 768})
-    assert page.locator(".hints").inner_text() == SHORT_HINTS
+    expect(page.locator(".hints-short")).to_have_text(SHORT_HINTS)
+    expect(page.locator(".hints > span:visible")).to_have_count(0)
+    expect(page.locator("#all-keys")).to_be_visible()
     assert _bar_is_one_row(page)
     photo, title, copies, decide, space, up_next = _boxes(page).values()
     assert (photo[0], photo[2]) == (22, 1002)
@@ -670,7 +674,7 @@ def test_choosing_a_copy(page: Page) -> None:
     expect(_big(page)).to_have_attribute("src", "/api/photos/2044/preview")
     expect(_big(page)).to_have_attribute("alt", "DSCF2042.JPG in Wedding copy")
     expect(_reason(page)).to_have_text(other)
-    _rows(page).first.press("Space")
+    _rows(page).first.press("Enter")  # Space opens Full screen wherever the focus is (K9)
     expect(_reason(page)).to_have_text(f"DSCF2042.JPG {RAW_WHY}")
     expect(page.locator("main .pile-photo .pill-pick")).to_have_text("Our pick")
     expect(page.locator("main .copy-row[aria-pressed=true]")).to_have_count(1)
