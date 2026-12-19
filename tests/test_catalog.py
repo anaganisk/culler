@@ -104,7 +104,7 @@ def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) 
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 6
+    assert cat.version == LATEST == 7
     row = cat.conn.execute(
         "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
     ).fetchone()
@@ -124,7 +124,7 @@ def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == 6
+    assert cat.version == 7
     assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
     cat.close()
 
@@ -140,7 +140,7 @@ def test_upgrade_from_v3_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 6
+    assert cat.version == LATEST == 7
     row = cat.conn.execute("SELECT key, flag, held_batch_id FROM photos").fetchone()
     assert tuple(row) == ("a", 0, None)
     for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
@@ -183,7 +183,7 @@ def test_upgrade_from_v4_keeps_marks_and_the_holding_area(tmp_path: Path) -> Non
     before = rows(raw)
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 6
+    assert cat.version == LATEST == 7
     assert rows(cat.conn) == before
     assert [r[0] for r in cat.conn.execute("SELECT flag FROM photos ORDER BY id")] == [1, 0, -1, -1]
     assert preferences.load(cat) == preferences.Preferences()
@@ -241,6 +241,52 @@ def test_upgrade_to_v6_knows_of_no_library_whether_it_is_sorted(tmp_path: Path) 
     cat = Catalog(path)
     assert cat.conn.execute("SELECT id, root, sorted FROM libraries").fetchone()[:] == (1, "/x", 0)
     assert cat.conn.execute("SELECT seen, closed_folders FROM scans").fetchone()[:] == (0, 0)
+    cat.close()
+
+
+def test_migration_7_adds_rating(tmp_path: Path) -> None:
+    """A version-6 catalog with marked, held and missing photos: every photo has no stars, and
+    every column it had keeps its value."""
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:6]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (id, root, added_at, sorted) VALUES (1, '/x', 1.0, 1)")
+    raw.execute(
+        "INSERT INTO batches (id, library_id, folder, created_at, state) "
+        "VALUES (7, 1, 'b', 2.0, 'held')"
+    )
+    raw.executemany(
+        "INSERT INTO photos (id, library_id, folder, key, status, flag, held_batch_id) "
+        "VALUES (?, 1, 'a', ?, ?, ?, ?)",
+        [
+            (1, "k1", "present", 1, None),
+            (2, "k2", "present", 0, None),
+            (3, "k3", "present", -1, None),
+            (4, "k4", "present", -1, 7),
+            (5, "k5", "missing", 1, None),
+        ],
+    )
+    raw.execute("PRAGMA user_version = 6")
+    raw.commit()
+    columns = [r[1] for r in raw.execute("PRAGMA table_info(photos)")]
+    before = raw.execute(f"SELECT {', '.join(columns)} FROM photos ORDER BY id").fetchall()
+    raw.close()
+    cat = Catalog(path)
+    assert cat.version == LATEST == 7
+    after = cat.conn.execute(f"SELECT {', '.join(columns)} FROM photos ORDER BY id").fetchall()
+    assert [tuple(r) for r in after] == before
+    assert [r[0] for r in cat.conn.execute("SELECT rating FROM photos ORDER BY id")] == [0] * 5
+    assert cat.conn.execute("SELECT sorted FROM libraries").fetchone()[0] == 1
+    with pytest.raises(sqlite3.IntegrityError), cat.write() as conn:
+        conn.execute("UPDATE photos SET rating = 6 WHERE id = 1")
+    with pytest.raises(sqlite3.IntegrityError), cat.write() as conn:
+        conn.execute("UPDATE photos SET rating = -1 WHERE id = 1")
+    with pytest.raises(sqlite3.IntegrityError), cat.write() as conn:
+        conn.execute("UPDATE photos SET rating = NULL WHERE id = 1")
+    with cat.write() as conn:
+        conn.execute("UPDATE photos SET rating = 5 WHERE id = 1")
+    assert cat.conn.execute("SELECT rating, flag FROM photos WHERE id = 1").fetchone()[:] == (5, 1)
     cat.close()
 
 

@@ -1,4 +1,4 @@
-"""Deciding: marks, Keep our pick, and preferences."""
+"""Deciding: marks, stars, Keep our pick, and preferences."""
 
 from __future__ import annotations
 
@@ -26,6 +26,13 @@ class NewMark(BaseModel):
 
     photo_ids: Annotated[list[PhotoId], Field(min_length=1, max_length=10_000)]
     mark: Mark
+
+
+class NewRating(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    photo_ids: Annotated[list[PhotoId], Field(min_length=1, max_length=1_000)]
+    rating: Annotated[int, Field(strict=True, ge=0, le=5)]  # stars; 0 for none
 
 
 class SeenPile(BaseModel):
@@ -60,6 +67,15 @@ def router(ctx: ServerContext) -> APIRouter:
         try:
             with ctx.jobs.marking():
                 changed = marks.mark_photos(ctx.catalog, body.photo_ids, FLAGS[body.mark])
+        except NotFound as exc:
+            raise HTTPException(404) from exc
+        return {"changed": changed}
+
+    @api.post("/photos/rate")
+    def rate(body: NewRating) -> dict[str, int]:
+        try:
+            with ctx.jobs.marking():
+                changed = marks.rate_photos(ctx.catalog, body.photo_ids, body.rating)
         except NotFound as exc:
             raise HTTPException(404) from exc
         return {"changed": changed}

@@ -32,7 +32,7 @@ from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from culler.catalog.flags import joined
+from culler.catalog.flags import joined, joined_rating
 from culler.safety.checks import HOLDING_DIR
 from culler.scan.pairing import fold, group_folder, real_key, role_of, stem_of_key
 
@@ -159,25 +159,26 @@ def take_back(conn: sqlite3.Connection, photo_id: int, paths: Mapping[int, str])
         f"AND id NOT IN {_IDS}",
         (photo_id, json.dumps(list(paths))),
     )
-    library, flag = conn.execute(
-        "SELECT library_id, flag FROM photos WHERE id = ?", (photo_id,)
+    library, flag, stars = conn.execute(
+        "SELECT library_id, flag, rating FROM photos WHERE id = ?", (photo_id,)
     ).fetchone()
-    mark = int(flag)
+    mark, rating = int(flag), int(stars)
     for file_id, rel in paths.items() if gave_up(conn, photo_id) else ():
         taker = conn.execute(
-            "SELECT f.id, f.photo_id, p.flag, f.state = 'present' AND f.size = m.size "
+            "SELECT f.id, f.photo_id, p.flag, p.rating, f.state = 'present' AND f.size = m.size "
             "AND f.mtime_ns = m.mtime_ns FROM files f JOIN files m ON m.id = ? "
             "LEFT JOIN photos p ON p.id = f.photo_id "
             "WHERE f.library_id = ? AND f.rel_path = ? AND f.id != m.id",
             (file_id, library, rel),
         ).fetchone()
         if taker is not None:
-            taker_id, its_photo, its_mark, same_file = taker
+            taker_id, its_photo, its_mark, its_rating, same_file = taker
             batch = None if its_photo is None else _batch_of(conn, its_photo)
             if batch is not None:
                 give_up(conn, its_photo, *batch)
             elif same_file and its_mark is not None:  # this very file, catalogued as another photo
                 mark = joined((mark, int(its_mark)))
+                rating = joined_rating((rating, int(its_rating)))
             if (
                 conn.execute("SELECT rel_path FROM files WHERE id = ?", (taker_id,)).fetchone()[0]
                 == rel
@@ -190,7 +191,10 @@ def take_back(conn: sqlite3.Connection, photo_id: int, paths: Mapping[int, str])
     if not _has_picture(conn, photo_id):
         status = "missing"
         conn.execute("UPDATE files SET photo_id = NULL WHERE photo_id = ?", (photo_id,))
-    conn.execute("UPDATE photos SET flag = ?, status = ? WHERE id = ?", (mark, status, photo_id))
+    conn.execute(
+        "UPDATE photos SET flag = ?, rating = ?, status = ? WHERE id = ?",
+        (mark, rating, status, photo_id),
+    )
     _hide(conn, photo_id, f"{BACK_DIR}/{photo_id}")
 
 
@@ -317,13 +321,14 @@ def pair_again(
     ids = {rel: file_id for rel, file_id in loose.items() if rel in there}
     owner: dict[str, int] = {}
     marks: dict[int, int] = {}  # of the photos whose files are paired again
+    ratings: dict[int, int] = {}  # and their stars
     for photo in [*stem.back, *sorted(stem.others)]:
         batch = _batch_of(conn, photo) if photo not in back else None
         if batch is not None:
             give_up(conn, photo, *batch)
             continue
-        row = conn.execute("SELECT flag FROM photos WHERE id = ?", (photo,)).fetchone()
-        marks[photo] = int(row[0])
+        row = conn.execute("SELECT flag, rating FROM photos WHERE id = ?", (photo,)).fetchone()
+        marks[photo], ratings[photo] = int(row[0]), int(row[1])
     had: dict[int, set[str]] = {photo: set() for photo in marks}  # file names
     sizes: dict[str, tuple[int, int]] = {}
     for photo in marks:  # those that came back come first
@@ -337,6 +342,7 @@ def pair_again(
                 had[photo].add(rel.rpartition("/")[2])
             elif (mine := same.get(rel)) is not None and sizes.get(mine) == (size, mtime_ns):
                 marks[owner[mine]] = joined((marks[owner[mine]], marks[photo]))
+                ratings[owner[mine]] = joined_rating((ratings[owner[mine]], ratings[photo]))
                 _forget(conn, file_id)
             else:
                 conn.execute("UPDATE files SET state = 'missing' WHERE id = ?", (file_id,))
@@ -368,8 +374,15 @@ def pair_again(
                 (stem.library, folder, key),
             ).fetchone()[0]
         conn.execute(
-            "UPDATE photos SET folder = ?, key = ?, status = 'present', flag = ? WHERE id = ?",
-            (folder, key, joined(marks[owner[rel]] for rel in pictures), row_id),
+            "UPDATE photos SET folder = ?, key = ?, status = 'present', flag = ?, rating = ? "
+            "WHERE id = ?",
+            (
+                folder,
+                key,
+                joined(marks[owner[rel]] for rel in pictures),
+                joined_rating(ratings[owner[rel]] for rel in pictures),
+                row_id,
+            ),
         )
         conn.executemany(
             "UPDATE files SET photo_id = ? WHERE id = ?", [(row_id, ids[prefix + f]) for f in files]

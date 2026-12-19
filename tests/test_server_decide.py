@@ -17,7 +17,7 @@ from culler.server.jobs import JobControl, JobKind
 from tests import test_browse, test_server_jobs, test_server_read
 from tests.server_client import client, make_ctx
 from tests.test_browse import Rows
-from tests.test_marks import flags, make_copies, make_pile
+from tests.test_marks import flags, make_copies, make_pile, ratings
 from tests.test_server_jobs import BUSY, REMOVAL_KINDS, Slow, _ended, _until
 from tests.test_server_read import Api
 
@@ -45,6 +45,10 @@ def http(ctx: ServerContext) -> TestClient:
 
 def _mark(http: TestClient, ids: object, mark: object) -> Any:
     return http.post("/api/photos/mark", json={"photo_ids": ids, "mark": mark})
+
+
+def _rate(http: TestClient, ids: object, rating: object) -> Any:
+    return http.post("/api/photos/rate", json={"photo_ids": ids, "rating": rating})
 
 
 def _keep_pick(http: TestClient, pile: int, pick: object, ids: object) -> Any:
@@ -132,6 +136,92 @@ def test_mark_is_strict(rows: Rows, http: TestClient, body: object) -> None:
     rows.photo(rows.library())
     _invalid(http.post("/api/photos/mark", json=body))
     assert flags(rows.catalog) == [NONE]
+
+
+# --- Stars ----------------------------------------------------------------------------------
+
+
+def test_rate(rows: Rows, http: TestClient) -> None:
+    library = rows.library()
+    a, b, c = (rows.photo(library) for _ in range(3))
+    _is(_rate(http, [a, b], 4), 200, {"changed": 2})
+    _is(_rate(http, [b, c], 4), 200, {"changed": 1})
+    _is(_rate(http, [c], 5), 200, {"changed": 1})
+    _is(_rate(http, [a], 0), 200, {"changed": 1})
+    assert ratings(rows.catalog) == [0, 4, 5]
+    assert flags(rows.catalog) == [NONE] * 3  # stars never mark
+    assert http.get(f"/api/photos/{c}").json()["rating"] == 5
+
+
+def test_one_photo_that_cant_be_rated_stops_them_all(rows: Rows, http: TestClient) -> None:
+    library = rows.library()
+    here, held = rows.photo(library), rows.photo(library, flag=SET_ASIDE)
+    gone = rows.photo(library, missing=True)
+    rows.hold(library, held)
+    for other in (held, gone, 99, 2**63 - 1):
+        _refused(_rate(http, [here, other], 3), 404, "not_found", NOT_FOUND)
+    assert ratings(rows.catalog) == [0, 0, 0]
+
+
+def test_rate_takes_up_to_1000_photos(rows: Rows, http: TestClient) -> None:
+    library = rows.library()
+    with rows.catalog.write() as conn:
+        conn.executemany(
+            "INSERT INTO photos (id, library_id, folder, key) VALUES (?, ?, '', ?)",
+            [(i, library, str(i)) for i in range(1, 1_002)],
+        )
+    ids = list(range(1, 1_002))
+    _invalid(_rate(http, ids, 2))
+    _invalid(_rate(http, [], 2))
+    assert set(ratings(rows.catalog)) == {0}
+    _is(_rate(http, ids[:-1], 2), 200, {"changed": 1_000})
+    assert ratings(rows.catalog) == [2] * 1_000 + [0]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"photo_ids": [1]},
+        {"rating": 3},
+        {"photo_ids": [1], "rating": 3, "all": True},
+        {"photo_ids": [1], "rating": 6},
+        {"photo_ids": [1], "rating": -1},
+        {"photo_ids": [1], "rating": "4"},
+        {"photo_ids": [1], "rating": 4.0},
+        {"photo_ids": [1], "rating": True},
+        {"photo_ids": [1], "rating": None},
+        {"photo_ids": 1, "rating": 3},
+        {"photo_ids": ["1"], "rating": 3},
+        {"photo_ids": [0], "rating": 3},
+        {"photo_ids": [2**63], "rating": 3},
+    ],
+)
+def test_rate_is_strict(rows: Rows, http: TestClient, body: object) -> None:
+    rows.photo(rows.library())
+    _invalid(http.post("/api/photos/rate", json=body))
+    assert ratings(rows.catalog) == [0]
+
+
+def test_rate_needs_the_token(rows: Rows, http: TestClient) -> None:
+    photo = rows.photo(rows.library())
+    del http.headers[TOKEN_HEADER]
+    assert _rate(http, [photo], 3).status_code == 403
+    assert ratings(rows.catalog) == [0]
+
+
+@pytest.mark.parametrize("kind", REMOVAL_KINDS)
+def test_no_stars_during_a_removal(
+    rows: Rows, ctx: ServerContext, http: TestClient, slow: Slow, kind: JobKind
+) -> None:
+    """As marks: a removal goes by what the user saw, so nothing is saved meanwhile."""
+    photo = rows.photo(rows.library())
+    ctx.jobs.start(kind, 1, slow, stoppable=False)
+    _refused(_rate(http, [photo], 3), 409, "busy", BUSY)
+    assert ratings(rows.catalog) == [0]
+    slow.leave.set()
+    _ended(ctx.jobs)
+    _is(_rate(http, [photo], 3), 200, {"changed": 1})
 
 
 # --- Keep our pick --------------------------------------------------------------------------

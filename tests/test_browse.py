@@ -52,16 +52,19 @@ class Rows:
         flag: int = NONE,
         size: int = 10,
         missing: bool = False,
+        rating: int = 0,
     ) -> int:
         """A photo with these files. The measured one gets an analysis row."""
         names = names or (f"IMG_{next(self._n):04d}.JPG",)
         photo = self._insert(
-            "INSERT INTO photos (library_id, folder, key, flag, status) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO photos (library_id, folder, key, flag, status, rating) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             library,
             folder,
             f"key {next(self._n)}",
             flag,
             "missing" if missing else "present",
+            rating,
         )
         for name in names:
             self.file(library, photo, f"{folder}/{name}" if folder else name, size, missing)
@@ -356,9 +359,10 @@ def test_photo_filters_counts(rows: Rows) -> None:
         no_time=2,
         cameras=(("Pixel 8", 3), ("A7", 2), ("Canon R5", 2)),
         no_camera=2,
+        ratings=_stars(9),
     )
     empty = rows.library("/photos/Empty")
-    assert browse.photo_filters(rows.conn, empty) == browse.PhotoFilters((), 0, (), 0)
+    assert browse.photo_filters(rows.conn, empty) == browse.PhotoFilters((), 0, (), 0, _stars(0))
 
 
 def test_photo_filters_by_mark(rows: Rows) -> None:
@@ -370,15 +374,92 @@ def test_photo_filters_by_mark(rows: Rows) -> None:
     rows.photo(library, taken="2022-01-01 10:00:00", camera="Nikon", flag=SET_ASIDE)
     rows.hold(library, rows.photo(library, taken="2021-01-01 00:00:00", camera="Held", flag=KEEP))
     kept = browse.PhotoFilters(
-        months=(("2024-06", 2),), no_time=1, cameras=(("A7", 2), ("Canon R5", 1)), no_camera=0
+        months=(("2024-06", 2),),
+        no_time=1,
+        cameras=(("A7", 2), ("Canon R5", 1)),
+        no_camera=0,
+        ratings=_stars(3),
     )
     assert browse.photo_filters(rows.conn, library, flag=KEEP) == kept
     aside = browse.photo_filters(rows.conn, library, flag=SET_ASIDE)
-    assert aside == browse.PhotoFilters((("2022-01", 1),), 0, (("Nikon", 1),), 0)
+    assert aside == browse.PhotoFilters((("2022-01", 1),), 0, (("Nikon", 1),), 0, _stars(1))
     none = browse.photo_filters(rows.conn, library, flag=NONE)
-    assert none == browse.PhotoFilters((("2023-01", 1),), 0, (("Pixel 8", 1),), 0)
+    assert none == browse.PhotoFilters((("2023-01", 1),), 0, (("Pixel 8", 1),), 0, _stars(1))
     every = browse.photo_filters(rows.conn, library)
     assert sum(n for _, n in every.months) + every.no_time == 5
+
+
+def _stars(none: int, **rated: int) -> tuple[tuple[int, int], ...]:
+    """Rating counts for 0 to 5: `none` without stars, `rated` as s1=..., s5=..."""
+    return ((0, none), *((n, rated.get(f"s{n}", 0)) for n in range(1, 6)))
+
+
+# --- Stars ----------------------------------------------------------------------------------
+
+
+def test_cards_have_their_rating(rows: Rows) -> None:
+    """Pages, piles, copies, soft photos, held photos and one photo."""
+    library = rows.library()
+    a, b, c = (rows.photo(library, rating=r) for r in (4, 0, 2))
+    for photo, sharp in ((a, 40.0), (b, 30.0), (c, 2.0)):
+        rows.measure(photo, sharp)
+    pile = rows.pile(library, {a: 0.9, b: 0.5, c: 0.2}, pick=a)
+    d, e = rows.photo(library, rating=5), rows.photo(library, rating=1)
+    rows.copies(library, [d, e], keeper=d)
+    held = rows.photo(library, flag=SET_ASIDE, rating=3)
+    batch = rows.hold(library, held)
+    want = {a: 4, b: 0, c: 2, d: 5, e: 1}
+    page = browse.photos_page(rows.conn, library, limit=9)
+    assert {p.id: p.rating for p in page.photos} == want
+    [shown] = browse.piles_page(rows.conn, library, limit=9).piles
+    assert shown.id == pile
+    assert {m.photo.id: m.photo.rating for m in shown.photos} == {a: 4, b: 0, c: 2}
+    [copies] = browse.copies_page(rows.conn, library, limit=9).sets
+    assert {m.photo.id: m.photo.rating for m in copies.photos} == {d: 5, e: 1}
+    soft = browse.soft_page(rows.conn, library, limit=9)
+    assert [(s.photo.id, s.photo.rating) for s in soft.photos] == [(c, 2)]
+    assert soft.photos[0].sharpest is not None and soft.photos[0].sharpest.rating == 4
+    assert [p.rating for p in browse.batch_photos_page(rows.conn, batch, limit=9).photos] == [3]
+    for photo, rating in (*want.items(), (held, 3)):
+        assert browse.photo(rows.conn, photo).photo.rating == rating
+
+
+def test_the_stars_filter(rows: Rows) -> None:
+    library = rows.library()
+    by = {r: rows.photo(library, rating=r, taken=f"2024-06-0{r + 1} 10:00:00") for r in range(6)}
+    rows.photo(library, rating=5, missing=True)
+    rows.hold(library, rows.photo(library, rating=5))
+    rows.photo(rows.library("/photos/Other"), rating=5)
+    everything = [by[r] for r in range(6)]
+    assert _by(rows, library) == everything
+    assert _by(rows, library, no_stars=True) == [by[0]]
+    assert _by(rows, library, rating_at_least=3) == [by[3], by[4], by[5]]
+    assert _by(rows, library, rating_at_least=1) == everything[1:]
+    assert _by(rows, library, rating_at_least=5) == [by[5]]
+    page = browse.photos_page(rows.conn, library, rating_at_least=3, limit=2)
+    assert (page.total, page.next) == (3, by[4])
+    after = browse.photos_page(rows.conn, library, rating_at_least=3, after=by[4], limit=2)
+    assert (_ids(after), after.total, after.next) == ([by[5]], 3, None)
+    # With a mark, a month or a camera too.
+    set_flag(rows.catalog, [by[4], by[0]], KEEP)
+    assert _by(rows, library, flag=KEEP, rating_at_least=3) == [by[4]]
+    assert _by(rows, library, flag=KEEP, no_stars=True) == [by[0]]
+    assert _by(rows, library, month="2024-06", rating_at_least=4) == [by[4], by[5]]
+    assert _by(rows, library, month="2024-06", no_stars=True) == [by[0]]
+    assert _by(rows, library, camera="", rating_at_least=2) == [by[2], by[3], by[4], by[5]]
+
+
+def test_rating_counts(rows: Rows) -> None:
+    library = rows.library()
+    for rating, flag in ((0, NONE), (0, KEEP), (3, KEEP), (3, SET_ASIDE), (5, KEEP), (1, NONE)):
+        rows.photo(library, rating=rating, flag=flag)
+    rows.photo(library, rating=4, missing=True)
+    rows.hold(library, rows.photo(library, rating=4))
+    rows.photo(rows.library("/photos/Other"), rating=2)
+    assert browse.photo_filters(rows.conn, library).ratings == _stars(2, s1=1, s3=2, s5=1)
+    kept = browse.photo_filters(rows.conn, library, flag=KEEP)
+    assert kept.ratings == _stars(1, s3=1, s5=1)
+    assert browse.photo_filters(rows.conn, library, flag=SET_ASIDE).ratings == _stars(0, s3=1)
 
 
 def test_paging_goes_on_after_a_photo_that_left_the_list(rows: Rows) -> None:
@@ -1311,7 +1392,7 @@ def _big_library(tmp_path: Path, catalog: Catalog, photos: int) -> int:
             "'thumbs/00/' || id || '.jpg', 1 "
             "FROM files WHERE role = 'jpeg'"
         )
-        conn.execute("UPDATE photos SET flag = id % 3 - 1")
+        conn.execute("UPDATE photos SET flag = id % 3 - 1, rating = id % 6")
         conn.execute(
             "INSERT INTO stacks (id, library_id, kind, pick_photo_id) "
             "SELECT id / 4 + 1, library_id, iif(id % 8, 'burst', 'lookalikes'), id "
@@ -1422,6 +1503,10 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
         "GET photos, a camera, from the middle": _seconds(
             lambda: _get(http, f"{here}/photos?camera=Canon EOS R5&limit=120&after={middle}")
         ),
+        "GET photos, 3 stars or more": _seconds(lambda: _get(http, f"{here}/photos?stars=3")),
+        "GET photos, no stars, a month": _seconds(
+            lambda: _get(http, f"{here}/photos?stars=0&month=2023-11&limit=120")
+        ),
         "GET photo-filters": _seconds(lambda: _get(http, f"{here}/photo-filters")),
         "GET photo-filters, kept": _seconds(lambda: _get(http, f"{here}/photo-filters?show=keep")),
         "GET soft": _seconds(lambda: _get(http, f"{here}/soft")),
@@ -1435,6 +1520,9 @@ def test_20k_photos_are_quick_to_browse(tmp_path: Path, catalog: Catalog) -> Non
             lambda: browse.photos_page(conn, library, after=middle, limit=500)
         ),
         "photo_filters": _seconds(lambda: browse.photo_filters(conn, library)),
+        "photos, 3 stars or more": _seconds(
+            lambda: browse.photos_page(conn, library, rating_at_least=3, limit=200)
+        ),
         "piles": _seconds(lambda: browse.piles_page(conn, library, limit=20)),
         "piles, 100": _seconds(lambda: browse.piles_page(conn, library, limit=100)),
         "piles, left_only": _seconds(

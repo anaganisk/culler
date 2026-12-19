@@ -94,6 +94,58 @@ def test_mark_photos_is_all_or_nothing(rows: Rows) -> None:
     assert flags(rows.catalog) == [NONE, SET_ASIDE, NONE]
 
 
+# --- Stars ----------------------------------------------------------------------------------
+
+
+def ratings(cat: Catalog) -> list[int]:
+    return [int(r[0]) for r in cat.conn.execute("SELECT rating FROM photos ORDER BY id")]
+
+
+def test_rate_photos(rows: Rows) -> None:
+    library = rows.library()
+    a, b, c = (rows.photo(library) for _ in range(3))
+    assert marks.rate_photos(rows.catalog, [a, b, a], 4) == 2
+    assert marks.rate_photos(rows.catalog, [b, c], 4) == 1  # only those that changed
+    assert marks.rate_photos(rows.catalog, [b], 1) == 1
+    assert marks.rate_photos(rows.catalog, [c], 5) == 1
+    assert ratings(rows.catalog) == [4, 1, 5]
+    assert marks.rate_photos(rows.catalog, [a, c], 0) == 2
+    assert ratings(rows.catalog) == [0, 1, 0]
+    for bad in (-1, 6):
+        with pytest.raises(ValueError):
+            marks.rate_photos(rows.catalog, [a], bad)
+    assert ratings(rows.catalog) == [0, 1, 0]
+
+
+def test_rate_photos_is_all_or_nothing(rows: Rows) -> None:
+    library = rows.library()
+    here, held = rows.photo(library), rows.photo(library, flag=SET_ASIDE)
+    gone = rows.photo(library, missing=True)
+    rows.hold(library, held)
+    for other in (held, gone, 99):
+        for ids in ([here, other], [other, here]):
+            with pytest.raises(NotFound):
+                marks.rate_photos(rows.catalog, ids, 3)
+    assert ratings(rows.catalog) == [0, 0, 0]
+
+
+def test_stars_and_marks_are_independent(rows: Rows) -> None:
+    """Stars never mark, a mark never stars, and a set-aside photo may have stars."""
+    library = rows.library()
+    a, b = rows.photo(library), rows.photo(library)
+    marks.rate_photos(rows.catalog, [a, b], 5)
+    assert flags(rows.catalog) == [NONE, NONE]
+    marks.mark_photos(rows.catalog, [a], SET_ASIDE)
+    marks.mark_photos(rows.catalog, [b], KEEP)
+    assert ratings(rows.catalog) == [5, 5]
+    marks.rate_photos(rows.catalog, [a, b], 0)
+    assert flags(rows.catalog) == [SET_ASIDE, KEEP]
+    marks.rate_photos(rows.catalog, [a], 2)
+    marks.mark_photos(rows.catalog, [a, b], NONE)
+    assert (flags(rows.catalog), ratings(rows.catalog)) == ([NONE, NONE], [2, 0])
+    assert set_aside_ids(rows.conn, library) == []
+
+
 # --- Keep our pick --------------------------------------------------------------------------
 
 

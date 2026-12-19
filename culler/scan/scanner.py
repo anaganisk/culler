@@ -22,7 +22,7 @@ from pathlib import Path
 
 from culler.catalog import names
 from culler.catalog.db import Catalog
-from culler.catalog.flags import KEEP, NONE, joined
+from culler.catalog.flags import KEEP, NONE, joined, joined_rating
 from culler.paths import LibraryUnreachable, check_reachable
 from culler.safety.checks import back_by_hand
 from culler.safety.returned import pair
@@ -315,11 +315,12 @@ def _pair_folder(
     prefix = f"{folder}/" if folder else ""
     kept = {photo.id for photo in held.values()}
     links: list[tuple[int | None, int, str]] = []
-    # The photo each picture file was in, and its mark: read before anything is linked.
+    # The photo each picture file was in, its mark and stars: read before anything is linked.
     was = {
-        str(r[0]): (int(r[1]), int(r[2]))
+        str(r[0]): (int(r[1]), int(r[2]), int(r[3]))
         for r in conn.execute(
-            "SELECT f.rel_path, p.id, p.flag FROM files f JOIN photos p ON p.id = f.photo_id "
+            "SELECT f.rel_path, p.id, p.flag, p.rating FROM files f "
+            "JOIN photos p ON p.id = f.photo_id "
             "WHERE f.library_id = ? AND f.role != 'xmp' "
             "AND f.rel_path IN (SELECT value FROM json_each(?))",
             (library_id, json.dumps([prefix + name for name in file_names])),
@@ -342,11 +343,14 @@ def _pair_folder(
             m if m == KEEP or rel not in other else NONE
             for rel, m in zip(pictures, marks, strict=True)
         )
+        # A file that came back changed lends no stars, as it lends no Set aside.
+        rating = joined_rating(was[rel][2] for rel in pictures if rel in was and rel not in other)
         photo_id = conn.execute(
-            "INSERT INTO photos (library_id, folder, key, flag) VALUES (?, ?, ?, ?) "
+            "INSERT INTO photos (library_id, folder, key, flag, rating) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT (library_id, folder, key) "
-            "DO UPDATE SET status = 'present', flag = excluded.flag RETURNING id",
-            (library_id, folder, key, mark),
+            "DO UPDATE SET status = 'present', flag = excluded.flag, rating = excluded.rating "
+            "RETURNING id",
+            (library_id, folder, key, mark, rating),
         ).fetchone()[0]
         kept.add(photo_id)
         links += [(photo_id, library_id, prefix + name) for name in files]
