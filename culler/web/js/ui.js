@@ -13,7 +13,14 @@ export function toast(text) {
   clearTimeout(toastTimer);
   shownToast?.remove();
   shownToast = el("div", { class: "toast", "aria-hidden": "true" }, text); // it is announced
-  (openedDialog?.dialog ?? document.body).append(shownToast); // a dialog covers all else
+  // An open dialog covers all else, ours or another, such as the viewer: the topmost one.
+  const host = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body;
+  host.append(shownToast);
+  if (host !== document.body && host !== openedDialog?.dialog) {
+    const toastHere = shownToast;
+    const backToPage = () => toastHere.parentNode === host && document.body.append(toastHere);
+    host.addEventListener("close", backToPage, { once: true }); // ours: see afterClosing
+  }
   announce(text);
   const stays = getComputedStyle(document.documentElement).getPropertyValue("--t-toast");
   toastTimer = setTimeout(() => {
