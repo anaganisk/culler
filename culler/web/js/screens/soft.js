@@ -248,16 +248,15 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
 
   function openSoftViewer(photos) {
     const { photo: soft, place: at, total } = current;
-    const marks = { keep: "kept", set_aside: "set-aside" };
     const isSoft = (one) => one.id === soft.id;
     openViewer({
       photos,
       chosen: photos.map((one) => one.id),
       title: { place: `${number(at)} of ${number(total)}`, text: softCards.titleOf(soft) },
       captions: (one) => ({
+        ...cards.captionOf(one, { pick_photo_id: null }), // the mark, as the shots card has it
         text: isSoft(one) ? "Soft" : "The sharpest",
         kind: "note",
-        mark: marks[one.mark] ?? null,
       }),
       alt: (one) => (isSoft(one) ? softCards.altText(one) : sharpestAlt(one)),
     });
@@ -265,8 +264,7 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
 
   /** "DSCF2042, the sharpest", as the why card says it, then ", kept" or ", set aside". */
   function sharpestAlt(photo) {
-    const mark = { keep: "kept", set_aside: "set aside" }[photo.mark];
-    return [`${cards.stem(photo.name)}, the sharpest`, mark].filter(Boolean).join(", ");
+    return [`${cards.stem(photo.name)}, the sharpest`, ...cards.states(photo, null)].join(", ");
   }
 
   // --- Drawing ---------------------------------------------------------------------------

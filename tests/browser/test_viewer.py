@@ -20,6 +20,7 @@ from tests.browser.helpers import (
     texts_of,
     until,
 )
+from tests.browser.shots import shoot
 from tests.browser.test_copies_screen import (
     HTML,
     NO_PICTURE,
@@ -28,7 +29,13 @@ from tests.browser.test_copies_screen import (
     _reference,
     _set,
 )
-from tests.browser.test_every_photo import PhotoWorld, _photo
+from tests.browser.test_every_photo import (
+    PhotoWorld,
+    _photo,
+    _settled,
+    _tab_to,
+    _tiles_from_the_top,
+)
 from tests.browser.test_home import _rgb
 
 pytestmark = pytest.mark.browser
@@ -573,3 +580,114 @@ def test_a_double_click_opens_it_and_no_more(page: Page) -> None:
     expect(_viewer(page)).to_be_visible()
     round_trip(page)
     expect(_zoom(page)).to_have_attribute("aria-pressed", "false")
+
+
+# --- Screenshots -------------------------------------------------------------------------
+
+# The viewer's pictures are in: each panel's has come (or it has none), the chooser's too.
+VIEWER_SETTLED: Final = """() => [...document.querySelectorAll("dialog.viewer img")]
+  .every((img) => img.hidden || !img.getAttribute("src")
+    || (img.complete && img.naturalWidth > 0))"""
+
+
+def _viewer_settled(page: Page, src: str = "/preview") -> None:
+    """Every panel shows its `src` picture (those with one), and nothing moves any more."""
+    for img in _viewer(page).locator(".viewer-panel img:visible").all():
+        expect(img).to_have_attribute("src", re.compile(rf"{re.escape(src)}$"))
+    until(page, lambda: bool(page.evaluate(VIEWER_SETTLED)))
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+
+
+def _tab_in_viewer(page: Page, target: Locator) -> None:
+    """Moves the keyboard focus to `target` with Tab alone, round the viewer's controls."""
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        if target.evaluate("(node) => node === document.activeElement"):
+            expect(target).to_be_focused()
+            return
+    raise AssertionError("Tab never got there")
+
+
+def test_screenshots_of_full_screen(page: Page, problems: list[str]) -> None:
+    """Full screen's states (sketches Z and AB) and its opener on Every photo, with the focus on
+    a control reached with Tab. With CULLER_SHOTS set: 7 states, light and dark, 1440 and 1024
+    px wide."""
+    world = _every_photo(
+        page,
+        _photo(1, mark="keep"),
+        _photo(2),
+        _photo(3, mark="set_aside"),
+        _photo(4),
+    )
+    _settled(page)
+    _tab_to(page, page.locator("main .selected-photo #full-screen"))
+    _tiles_from_the_top(page)
+    shoot(page, "every-photo-opener")
+
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("dialog", name="Full screen")).to_be_visible()
+    _viewer_settled(page)
+    _tab_in_viewer(page, _zoom(page))
+    shoot(page, "full-fit")
+
+    page.keyboard.press("Enter")
+    expect(_zoom(page)).to_have_attribute("aria-pressed", "true")
+    _full_shown(page)
+    _viewer_settled(page, "/full")
+    expect(_line(page)).not_to_contain_text(LOADING)
+    _tab_in_viewer(page, _zoom(page))
+    shoot(page, "full-100")
+    page.keyboard.press("Escape")
+    expect(_viewer(page)).to_have_count(0)
+
+    world.holding_full = True
+    page.locator("#tile-2").click()
+    expect(page.locator("main .selected-name")).to_have_text("DSCF0002.JPG")
+    _settled(page)
+    _open_from_selected(page)
+    _viewer_settled(page)
+    _tab_in_viewer(page, _zoom(page))
+    page.keyboard.press("Enter")
+    expect(_line(page)).to_contain_text(LOADING)
+    until(page, lambda: world.fulls.count(2) == 1)
+    _viewer_settled(page)
+    shoot(page, "full-loading")
+    world.release_full()
+    _full_shown(page)
+    page.keyboard.press("Escape")
+
+    world.full_plan[3] = [(422, BROKEN)] * 3
+    page.locator("#tile-3").click()
+    expect(page.locator("main .selected-name")).to_have_text("DSCF0003.JPG")
+    _settled(page)
+    _open_from_selected(page)
+    _viewer_settled(page)
+    _tab_in_viewer(page, _zoom(page))
+    page.keyboard.press("Enter")
+    expect(_line(page)).to_contain_text(
+        "Full size isn't available. Couldn't read the file: it is damaged."
+    )
+    _viewer_settled(page)
+    shoot(page, "full-unavailable")
+    page.keyboard.press("Escape")
+
+    page.goto("about:blank")  # a fresh page for the other screen's made-up server
+    _copies(page)
+    page.locator("main .pile-photo #full-screen").click()
+    expect(_viewer(page)).to_be_visible()
+    _viewer_settled(page)
+    _tab_in_viewer(page, _viewer(page).get_by_role("button", name="Close"))
+    shoot(page, "full-copies")
+    page.keyboard.press("Escape")
+
+    page.goto("about:blank")
+    keepers = [_photo(7, mark="keep"), _photo(8, mark="keep")]
+    PhotoWorld(page, (a_library(2, "Wedding copy"), keepers)).open("keepers")
+    expect(page.locator("main .page-count")).to_have_count(1)
+    _settled(page)
+    page.locator("main .selected-photo #full-screen").click()
+    expect(_viewer(page)).to_be_visible()
+    _viewer_settled(page)
+    _tab_in_viewer(page, _zoom(page))
+    shoot(page, "full-keepers")
+    only_failed_requests(problems)

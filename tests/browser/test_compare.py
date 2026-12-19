@@ -13,11 +13,17 @@ from playwright.sync_api import Browser, Locator, Page, expect
 
 from tests.browser.conftest import new_tab
 from tests.browser.helpers import a_library, css_of, listen, round_trip, texts_of, until
+from tests.browser.shots import shoot
 from tests.browser.test_bursts import PileWorld, _photo, _pile, _plain
+from tests.browser.test_bursts import _settled as bursts_settled
+from tests.browser.test_bursts import _tab_to as bursts_tab_to
+from tests.browser.test_bursts import _world as bursts_world
 from tests.browser.test_home import _job
 from tests.browser.test_soft import SoftWorld, _soft
 from tests.browser.test_soft import _photo as _soft_photo
-from tests.browser.test_viewer import _drag, _token
+from tests.browser.test_soft import _settled as soft_settled
+from tests.browser.test_soft import _world as soft_world
+from tests.browser.test_viewer import _drag, _tab_in_viewer, _token, _viewer_settled
 
 pytestmark = pytest.mark.browser
 
@@ -542,3 +548,51 @@ def test_the_reason_row_fits(page: Page, width: int) -> None:
         assert box
         assert box["x"] >= card["x"] and box["x"] + box["width"] <= card["x"] + card["width"]
     assert reason["y"] + reason["height"] <= min(box["y"] for box in boxes if box) + 1
+
+
+# --- Screenshots -------------------------------------------------------------------------
+
+
+def test_screenshots_of_compare(page: Page, problems: list[str]) -> None:
+    """Compare's states (sketches AA and AB) and the openers on Bursts, with the focus on a
+    control reached with Tab. With CULLER_SHOTS set: 5 states, light and dark, 1440 and 1024
+    px wide."""
+    bursts_world(page).open()
+    bursts_settled(page)
+    bursts_tab_to(page, page.locator("main .pile-photo #compare"))
+    shoot(page, "bursts-openers")
+
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("dialog", name="Compare 3 photos")).to_be_visible()
+    _viewer_settled(page)
+    _tab_in_viewer(page, _zoom(page))
+    shoot(page, "compare-3")
+    page.keyboard.press("Escape")
+
+    page.goto("about:blank")  # a fresh page for the other world's made-up server
+    _bursts(page, _five())
+    page.locator("#shot-2043").click()
+    bursts_settled(page, 2043)
+    _open(page, "compare")
+    expect(page.get_by_role("dialog", name="Compare 4 photos")).to_be_visible()
+    _viewer_settled(page)
+    _tab_in_viewer(page, _choice(page, "DSCF2045"))
+    shoot(page, "compare-4")
+
+    _tab_in_viewer(page, _zoom(page))
+    page.keyboard.press("Enter")
+    expect(_zoom(page)).to_have_attribute("aria-pressed", "true")
+    _all_full(page)
+    _viewer_settled(page, "/full")
+    shoot(page, "compare-4-100")
+    page.keyboard.press("Escape")
+
+    page.goto("about:blank")
+    soft_world(page).open()
+    soft_settled(page, 2041)
+    _open(page, "compare")
+    expect(page.get_by_role("dialog", name="Compare 2 photos")).to_be_visible()
+    _viewer_settled(page)
+    _tab_in_viewer(page, _zoom(page))
+    shoot(page, "compare-2-soft")
+    assert problems == []

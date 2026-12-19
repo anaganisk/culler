@@ -5,7 +5,13 @@ Culler handles people's irreplaceable photos. These rules are not up for trade-o
 ## Reading
 
 1. Scanning and analysis only read. Culler writes inside a library only to (a) the holding area, (b) XMP sidecars when the user turned that on.
-2. Symlinks are not followed when scanning.
+2. Symlinks are not followed when scanning or showing.
+
+How showing a photo meets these rules (6d, recorded in `DECISIONS.md`; not a new rule): the full-size route reads only the photo's measured file, only after the checks a preview makes (no link, inside its library, a plain file, not held), and the file it opens is the file it checked (same device, inode, size and modified time, read from the open handle). A JPEG is passed on as it is from that handle; nothing is written inside the library. Pictures Culler makes (previews, and full-size pictures of RAW, TIFF and HEIC) are written only under Culler's own cache folder, and only files that resolve inside `cache/full/` are ever removed to keep its size down, oldest written first.
+
+Known limits:
+- A picture Culler makes is decoded from the path after the checks, as previews are, so a file swapped in that instant could be read (residual risk, accepted).
+- On Windows a JPEG being passed on, like a preview being made, holds its file open: Move of that photo fails meanwhile and is skipped with its reason.
 
 ## Removing: three steps, always
 

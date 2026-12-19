@@ -39,7 +39,7 @@ export function shortNames(photos) {
 }
 
 /** ["our pick", "kept"]: what a photo is, in words. */
-function states(photo, pick) {
+export function states(photo, pick) {
   const state = [
     photo.id === pick && "our pick",
     photo.mark === "keep" && "kept",
