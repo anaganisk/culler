@@ -996,14 +996,23 @@ def _sent(world: CopyWorld, n: int) -> Callable[[], bool]:
 
 
 def _watch_motion(page: Page) -> None:
-    """Every animation that starts from now on, in `window.moved`: [name, element, duration]."""
+    """Every animation that starts from now on, in `window.moved`: [name, element, duration].
+    The listener goes on the page once, the first time; later calls only empty the list."""
     page.evaluate("""() => {
       window.moved = [];
+      if (window.watchingMotion) return;
+      window.watchingMotion = true;
       document.addEventListener("animationstart", ({ animationName, target }) => {
         const where = target.className.baseVal ?? target.className;
         window.moved.push([animationName, where, getComputedStyle(target).animationDuration]);
       });
     }""")
+
+
+def _motion_over(page: Page) -> None:
+    """No animation runs, and two frames have passed, so every event already due has come."""
+    until(page, lambda: page.evaluate("document.getAnimations().length") == 0)
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
 
 def _moved(page: Page) -> list[list[str]]:
@@ -1157,13 +1166,16 @@ def test_keep_and_set_aside_this_one(page: Page) -> None:
     assert len(world.sent) == 4
 
     # With less motion, a mark is simply there.
+    _motion_over(page)
     page.emulate_media(reduced_motion="reduce")
     _watch_motion(page)
     _rows(page).first.click()
     page.keyboard.press("x")
     expect(_toast(page)).to_have_text("Set aside the copy in 2024/Wedding/Edited")
-    page.wait_for_timeout(500)  # animations are heard of at the next frames
+    expect(_rows(page).first.locator(".copy-caption")).to_have_text("Set aside")
+    _motion_over(page)
     assert _moved(page) == []
+    assert page.evaluate("document.getAnimations().length") == 0
 
 
 def test_one_press_one_mark(page: Page) -> None:

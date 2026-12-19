@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from collections.abc import Iterator
@@ -15,7 +16,7 @@ from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from culler.paths import LibraryUnreachable
 from culler.server import folders, guard, jobs
-from tests.browser.conftest import SLOW_CULLER, new_tab, running_culler
+from tests.browser.conftest import HELD_CULLER, new_tab, running_culler
 from tests.browser.helpers import only_failed_requests, round_trip, until
 from tests.browser.shots import shoot
 from tests.browser.test_api import GONE
@@ -115,13 +116,15 @@ class App:
 def app(
     request: pytest.FixtureRequest, tmp_path: Path, chromium: Browser, problems: list[str]
 ) -> Iterator[App]:
-    """With `SLOW_CULLER` as its parameter, updates take a while. With "gated", they wait for
-    the `gate` file."""
+    """With "gated" as its parameter, updates wait for the `gate` file. With "held", a file
+    is looked at only once the number in the `allowed` file lets it."""
     tmp_path = tmp_path.resolve()
     assert_in_temp(tmp_path)
     script = getattr(request, "param", None)
     if script == "gated":
         script = GATED_CULLER.format(gate=str(tmp_path / "gate"))
+    elif script == "held":
+        script = HELD_CULLER.format(allowed=str(tmp_path / "allowed"))
     with (
         running_culler(tmp_path, _free_port(), script) as address,
         new_tab(chromium, address, problems) as page,
@@ -245,19 +248,30 @@ def test_with_the_keyboard_only(app: App) -> None:
     expect(page.get_by_role("heading", level=1)).to_be_focused()
 
 
-@pytest.mark.parametrize("app", [SLOW_CULLER], indirect=True, ids=[""])
-def test_stop_reload_and_go_on(app: App) -> None:
+@pytest.fixture
+def allowed(tmp_path: Path) -> Path:
+    """The held Culler looks at as many files as this file says, and waits before the next."""
+    return tmp_path.resolve() / "allowed"
+
+
+@pytest.mark.parametrize("app", ["held"], indirect=True, ids=[""])
+def test_stop_reload_and_go_on(app: App, allowed: Path) -> None:
     page = app.page
     made = build_stub_library(app.home / "Big", 200, real_jpegs=True)
     total = sum(file.kind != "xmp" for file in made.files.values())
+    allowed.write_text("20")
     app.open()
     app.use("Big")
     heading = page.get_by_role("heading", level=1)
     expect(heading).to_have_text("Looking through Big", timeout=SLOW)
+    twenty_or_more = re.compile(rf"(?<!\d)([2-9]\d|[1-9]\d{{2,}}) of {total} files")
+    expect(page.locator("main")).to_contain_text(twenty_or_more, timeout=SLOW)
     page.reload()
     expect(heading).to_have_text("Looking through Big")
-    expect(page.locator("main")).to_contain_text(f" of {total} files")
+    expect(page.locator("main")).to_contain_text(twenty_or_more)
     page.get_by_role("button", name="Stop").click()
+    until(page, lambda: app.get("/api/job")["job"]["state"] == "stopping")
+    allowed.write_text(str(total))  # the few files already handed out finish
     libraries = _card(page, "Libraries")
     expect(libraries).to_contain_text("still to look at", timeout=SLOW)
     [row] = app.get("/api/libraries")["libraries"]
@@ -266,8 +280,10 @@ def test_stop_reload_and_go_on(app: App) -> None:
     expect(_card(page, "Copies")).to_contain_text("Not known yet")
     page.reload()
     expect(libraries).to_contain_text(f"{row['waiting']:,} files still to look at")
+    allowed.write_text("0")  # the next file waits, so the update stays on screen
     page.get_by_role("button", name="Go on").click()
     expect(heading).to_have_text("Looking through Big", timeout=SLOW)
+    allowed.write_text(str(total))
     app.home_is_there()
     expect(libraries).not_to_contain_text("still to look at")
     [row] = app.get("/api/libraries")["libraries"]

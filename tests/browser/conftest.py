@@ -22,21 +22,36 @@ EMPTY: Final = re.compile(r"/empty(\?|$)")
 EMPTY_SENT: Final = "request: Empty sent to a real Culler"
 
 
-# `culler`, but it looks at one file after the other and takes its time, so that a test can be
-# there while it does.
-SLOW_CULLER: Final = """
+# `culler`, but it looks at one file after the other, and the n-th file waits while n is above
+# the number in the file `allowed` (none: 0), so that a test can be there while it does.
+HELD_CULLER: Final = """
+import itertools
 import sys
+import threading
 import time
+from pathlib import Path
 from culler.analyze import runner
 from culler.cli import main
 
+allowed = Path({allowed!r})
 real = runner.run
+looked_at = itertools.count(1)
+lock = threading.Lock()
 
-def slow(task):
-    time.sleep(0.02)
+def let_through():
+    try:
+        return int(allowed.read_text())
+    except (OSError, ValueError):
+        return 0
+
+def held(task):
+    with lock:
+        n = next(looked_at)
+    while n > let_through():
+        time.sleep(0.02)
     return real(task)
 
-runner.run = slow
+runner.run = held
 runner.default_workers = lambda: 0  # in this process
 sys.exit(main(["--no-browser", "--port", sys.argv[1]]))
 """
@@ -46,7 +61,7 @@ sys.exit(main(["--no-browser", "--port", sys.argv[1]]))
 def running_culler(root: Path, port: int, script: str | None = None) -> Iterator[str]:
     """The address of a `culler --no-browser` with its data and its home folder in `root`.
     Stopped at the end. Another one can then start with the same folder and port. `script`
-    can start it in another way, such as SLOW_CULLER."""
+    can start it in another way, such as HELD_CULLER."""
     assert_in_temp(root)
     (root / "home").mkdir(exist_ok=True)
     with ExitStack() as stack:
