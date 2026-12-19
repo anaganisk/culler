@@ -143,6 +143,8 @@ class SoftWorld:
         page.route(re.compile(r"/api/libraries/\d+/copies\?"), self._copies)
         page.route(re.compile(r"/api/photos/\d+$"), self._photo)
         page.route(re.compile(r"/api/photos/\d+/(thumb|preview)$"), self._picture)
+        self.fulls: list[int] = []  # GET /api/photos/{id}/full (F1): the photos asked for
+        page.route(re.compile(r"/api/photos/\d+/full$"), self._full)
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
         page.route("**/api/photos/mark", self._mark)
 
@@ -220,6 +222,31 @@ class SoftWorld:
         photo_id = int(route.request.url.split("/")[-2])
         long = 600 if route.request.url.endswith("/preview") else 300
         route.fulfill(body=picture(photo_id, long, long * 2 // 3), content_type="image/jpeg")
+
+    def _full(self, route: Route) -> None:
+        """routes_read.full: a made-up picture of 3000 x 2000, sent as the server sends it, for
+        a soft photo or the sharpest of its pile; 404 for a photo it doesn't know, 422 for an id
+        out of range."""
+        photo_id = int(route.request.url.split("/")[-2])
+        if photo_id < 1:
+            route.fulfill(status=422, json=INVALID)
+            return
+        known = {
+            one["id"]
+            for soft in self.soft.values()
+            for listed in soft
+            for one in (listed, listed.get("sharpest"))
+            if one
+        }
+        if photo_id not in known:
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        self.fulls.append(photo_id)
+        route.fulfill(
+            body=picture(photo_id, 3000, 2000),
+            content_type="image/jpeg",
+            headers={"Cache-Control": "private, no-cache"},
+        )
 
     def _mark(self, route: Route) -> None:
         body: Json = route.request.post_data_json or {}

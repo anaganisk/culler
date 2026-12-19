@@ -13,6 +13,7 @@ import { openPreviews } from "../previews.js";
 import { openSharpView } from "../sharp_view.js";
 import { drawWhenFree } from "../shell.js";
 import { count, number } from "../text.js";
+import { openViewer } from "../viewer.js";
 import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
@@ -272,6 +273,39 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
+  // --- Full screen and Compare (F12, F13): look only ---------------------------------------
+
+  /** Full screen: the shot on show, with the rest of the pile to add from. */
+  function fullScreen() {
+    openPile(() => [shown]);
+  }
+
+  /** Compare: our pick, the shot on show, then the pile's order, up to 4. */
+  function compare() {
+    openPile((photos) => photos.slice(0, 4).map((photo) => photo.id));
+  }
+
+  /** The viewer on the pile on screen: its photos in that order, B4's captions. */
+  function openPile(choose) {
+    if (closed || state !== "pile") return;
+    const { pile: current, place: at, total } = pile;
+    const first = new Set([current.pick_photo_id, shown]);
+    const photos = [
+      ...[...first].map((id) => current.photos.find((photo) => photo.id === id)).filter(Boolean),
+      ...current.photos.filter((photo) => !first.has(photo.id)),
+    ];
+    openViewer({
+      photos,
+      chosen: choose(photos),
+      title: {
+        place: `Pile ${number(at)} of ${number(total)}`,
+        text: cards.pileWords(current, thisYear).title,
+      },
+      captions: (photo) => cards.captionOf(photo, current),
+      alt: (photo) => cards.altText(photo, current.pick_photo_id),
+    });
+  }
+
   // --- Drawing ---------------------------------------------------------------------------
 
   /** Draws the screen, once no control on it is held down (shell.js). */
@@ -308,7 +342,16 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       overlay: sharp.overlay(shown, picture),
       message: previews.message(shown),
       more: none && NO_SHARP_AREAS,
-      tools: [cards.sharpButton({ on: sharp.isOn() && !none, off: none, onToggle: toggleSharp })],
+      tools: [
+        el(
+          "div",
+          { class: "reason-tools" },
+          cards.sharpButton({ on: sharp.isOn() && !none, off: none, onToggle: toggleSharp }),
+          cards.fullScreenButton(fullScreen),
+          current.photos.length > 1 && cards.compareButton(compare),
+        ),
+      ],
+      onOpen: fullScreen,
     });
     const pill = photoCard.querySelector(".pill-mark");
     const since = marked?.id === shown ? marked.at : null;

@@ -6,8 +6,8 @@
 import { el, focusAgain } from "./dom.js";
 import { announce, liveRegion } from "./live.js";
 import { askForPicture } from "./previews.js";
-import { check, markPill, shortNames, stem } from "./screens/pile_cards.js";
-import { number } from "./text.js";
+import { check, markPill, shortNames, stem, thumbnail } from "./screens/pile_cards.js";
+import { count, number } from "./text.js";
 import { fitBox, fullBox, panBy, pointAt } from "./zoom.js";
 
 const FULL_LIMIT = 120_000; // ms to wait for why a full-size picture failed: a demosaic is slow
@@ -28,6 +28,7 @@ const UNAVAILABLE = "Full size isn't available.";
 const UNEXPECTED = "Something went wrong in Culler. Try again."; // as api.js words it
 const LONG_HELP = "Esc closes. Drag, scroll or use the arrow keys to look around at 100%.";
 const SHORT_HELP = "Esc closes.";
+const MOST = 4; // photos compared at a time (sketch AA)
 
 const url = (id, kind) => `/api/photos/${id}/${kind}`;
 const RANKS = ["full", "preview", "thumb"]; // the best picture a panel has, first
@@ -36,7 +37,8 @@ let opened = null; // the viewer that is open: one at a time
 
 /**
  * Opens the viewer (F6). `photos` are the candidates, `chosen` the ids shown (1 to 4, in
- * `photos` order). `title` is what the screen calls them: text, or {place, text} such as
+ * `photos` order); with more photos than that, the strip has sketch AA's chooser, to show up to
+ * 4 of them. `title` is what the screen calls them: text, or {place, text} such as
  * {place: "12 of 1,240", text: "Three copies of DSCF2042"}. `captions(photo)` is
  * {text, kind: "pick" | "note", mark: "kept" | "set-aside" | null}, as `captionOf` has it, and
  * `alt(photo)` the screen's alt text. Escape, Close or a new address close it, and the focus
@@ -46,15 +48,16 @@ let opened = null; // the viewer that is open: one at a time
 export function openViewer({ photos, chosen, title, captions, alt, onClose = () => {} }) {
   opened?.close();
   const own = structuredClone(photos); // the screen behind may change its own
-  const shown = own.filter((photo) => chosen.includes(photo.id)).slice(0, 4);
+  let ids = own.filter((photo) => chosen.includes(photo.id)).slice(0, MOST).map(({ id }) => id);
   const names = shortNames(own);
   const opener = document.activeElement;
   let view = { zoom: "fit", x: 0.5, y: 0.5 };
   let drag = null; // {id, panel, startX, startY, x, y}: a pointer held down on a panel
   let pressed = null; // the panel a pointer went down and up on without moving: a click
   let closed = false;
+  const made = new Map(); // the panels by photo id: one each for the whole opening (F10)
+  let panels = []; // those shown, in `photos` order
 
-  const panels = shown.map((photo) => makePanel(photo, captions(photo), alt(photo)));
   const zoomButton = el("button", {
     class: "btn btn-small zoom-toggle",
     type: "button",
@@ -62,6 +65,8 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
     onclick: () => setZoom(view.zoom === "fit" ? "full" : "fit"),
   });
   const { place, text } = typeof title === "string" ? { text: title } : title;
+  const lines = el("div", { class: "viewer-photos" });
+  const chooser = own.length > ids.length ? makeChooser() : null;
   const strip = el(
     "div",
     { class: "viewer-strip" },
@@ -77,7 +82,8 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
       ),
       zoomButton,
     ),
-    el("div", { class: "viewer-photos" }, ...panels.map((panel) => panel.line)),
+    lines,
+    chooser?.box,
     el(
       "p",
       { class: "hints viewer-help" },
@@ -85,28 +91,14 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
       el("span", { class: "hints-short" }, SHORT_HELP),
     ),
   );
-  const area = el(
-    "div",
-    { class: `viewer-panels panels-${panels.length}` },
-    ...panels.map((panel) => panel.frame),
-  );
-  const dialog = el(
-    "dialog",
-    {
-      class: "viewer",
-      "aria-label": panels.length > 1 ? `Compare ${number(panels.length)} photos` : "Full screen",
-    },
-    area,
-    strip,
-    liveRegion(),
-  );
+  const area = el("div", { class: "viewer-panels" });
+  const dialog = el("dialog", { class: "viewer" }, area, strip, liveRegion());
 
   dialog.addEventListener("close", afterClosing); // Escape, as well as Close
   dialog.addEventListener("keydown", onKey);
   window.addEventListener("hashchange", close);
   const resized = new ResizeObserver(() => layout());
   resized.observe(area);
-  for (const panel of panels) listenOn(panel);
 
   const handle = { close };
   opened = handle;
@@ -114,9 +106,78 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
   document.body.append(dialog);
   dialog.showModal();
   zoomButton.focus();
-  for (const panel of panels) loadPictures(panel);
-  layout();
+  showPanels();
   return handle;
+
+  // --- Which photos are shown: sketch AA's chooser ----------------------------------------
+
+  /** The panels of `ids`, in `photos` order, their lines in the strip, and the dialog's name. */
+  function showPanels() {
+    panels = own.filter((photo) => ids.includes(photo.id)).map(panelOf);
+    area.className = `viewer-panels panels-${panels.length}`;
+    area.replaceChildren(...panels.map((panel) => panel.frame));
+    lines.replaceChildren(...panels.map((panel) => panel.line));
+    const n = panels.length;
+    dialog.setAttribute("aria-label", n > 1 ? `Compare ${number(n)} photos` : "Full screen");
+    if (view.zoom === "full") panels.forEach(loadFull);
+    paintChooser();
+    layout();
+  }
+
+  /** A photo's panel, made the first time it is shown and kept while the viewer is open. */
+  function panelOf(photo) {
+    let panel = made.get(photo.id);
+    if (!panel) {
+      panel = makePanel(photo, captions(photo), alt(photo));
+      made.set(photo.id, panel);
+      listenOn(panel);
+      loadPictures(panel);
+    }
+    return panel;
+  }
+
+  /** "Photos to compare": a toggle for each photo, with its thumbnail (sketch AA). */
+  function makeChooser() {
+    const choices = own.map((photo) => {
+      const button = el(
+        "button",
+        { class: "viewer-choice", type: "button", onclick: () => toggle(photo.id) },
+        el("span", { class: "viewer-choice-frame" }, thumbnail(photo, "")),
+        el("span", { class: "viewer-choice-bar" }), // shown: a bar, as the shot on show
+      );
+      return { photo, button };
+    });
+    const box = el(
+      "div",
+      { class: "viewer-chooser" },
+      el("h3", {}, "Photos to compare"),
+      el("ul", { class: "viewer-choices" }, ...choices.map(({ button }) => el("li", {}, button))),
+      el("p", { class: "viewer-chooser-note" }, "Up to 4 at a time."),
+    );
+    return { box, choices };
+  }
+
+  /** A shown photo can't be taken out when it is the last; none can come in with 4 shown. */
+  function fixed(id) {
+    return ids.includes(id) ? ids.length === 1 : ids.length >= MOST;
+  }
+
+  function paintChooser() {
+    for (const { photo, button } of chooser?.choices ?? []) {
+      const on = ids.includes(photo.id);
+      button.setAttribute("aria-pressed", String(on));
+      button.setAttribute("aria-label", on ? `${alt(photo)}, shown` : alt(photo));
+      if (fixed(photo.id)) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+    }
+  }
+
+  function toggle(id) {
+    if (closed || fixed(id)) return;
+    ids = ids.includes(id) ? ids.filter((one) => one !== id) : [...ids, id];
+    showPanels();
+    announce(`Comparing ${count(ids.length, "photo")}`);
+  }
 
   // --- A panel: its photo, its picture, and its line in the strip --------------------------
 
@@ -433,7 +494,7 @@ export function openViewer({ photos, chosen, title, captions, alt, onClose = () 
     if (opened === handle) opened = null;
     window.removeEventListener("hashchange", close);
     resized.disconnect();
-    for (const panel of panels) panel.cancels.forEach((cancel) => cancel());
+    for (const panel of made.values()) panel.cancels.forEach((cancel) => cancel());
     dialog.remove();
     if (opener instanceof HTMLElement && !opener.isConnected) focusAgain(opener);
     onClose();

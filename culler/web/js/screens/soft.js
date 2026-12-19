@@ -13,6 +13,7 @@ import { openPreviews } from "../previews.js";
 import { openSharpView } from "../sharp_view.js";
 import { drawWhenFree } from "../shell.js";
 import { count, number } from "../text.js";
+import { openViewer } from "../viewer.js";
 import { openWalk } from "../walk.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
@@ -225,6 +226,49 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     previews.load(id);
   }
 
+  // --- Full screen and Compare (F12, F13): look only ---------------------------------------
+
+  /** S2: the sharpest of the soft photo's pile, or null when it is alone (or has none). */
+  function sharpestOf(photo) {
+    return photo.why === "pile" ? (photo.sharpest ?? null) : null;
+  }
+
+  /** Full screen: the soft photo alone. */
+  function fullScreen() {
+    if (closed || state !== "photo") return;
+    openSoftViewer([current.photo]);
+  }
+
+  /** Compare: the soft photo beside the sharpest of its pile; no chooser. */
+  function compare() {
+    if (closed || state !== "photo") return;
+    const sharpest = sharpestOf(current.photo);
+    if (sharpest) openSoftViewer([current.photo, sharpest]);
+  }
+
+  function openSoftViewer(photos) {
+    const { photo: soft, place: at, total } = current;
+    const marks = { keep: "kept", set_aside: "set-aside" };
+    const isSoft = (one) => one.id === soft.id;
+    openViewer({
+      photos,
+      chosen: photos.map((one) => one.id),
+      title: { place: `${number(at)} of ${number(total)}`, text: softCards.titleOf(soft) },
+      captions: (one) => ({
+        text: isSoft(one) ? "Soft" : "The sharpest",
+        kind: "note",
+        mark: marks[one.mark] ?? null,
+      }),
+      alt: (one) => (isSoft(one) ? softCards.altText(one) : sharpestAlt(one)),
+    });
+  }
+
+  /** "DSCF2042, the sharpest", as the why card says it, then ", kept" or ", set aside". */
+  function sharpestAlt(photo) {
+    const mark = { keep: "kept", set_aside: "set aside" }[photo.mark];
+    return [`${cards.stem(photo.name)}, the sharpest`, mark].filter(Boolean).join(", ");
+  }
+
   // --- Drawing ---------------------------------------------------------------------------
 
   /** Draws the screen, once no control on it is held down (shell.js). */
@@ -258,7 +302,16 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
       overlay,
       message: previews.message(id),
       more: none && NO_SHARP_AREAS,
-      tools: [cards.sharpButton({ on: sharp.isOn() && !none, off: none, onToggle: toggleSharp })],
+      tools: [
+        el(
+          "div",
+          { class: "reason-tools" },
+          cards.sharpButton({ on: sharp.isOn() && !none, off: none, onToggle: toggleSharp }),
+          cards.fullScreenButton(fullScreen),
+          sharpestOf(photo) && cards.compareButton(compare),
+        ),
+      ],
+      onOpen: fullScreen,
     });
     const photoOnly = [
       photoCard,

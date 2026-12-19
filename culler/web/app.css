@@ -637,6 +637,14 @@ p {
   gap: var(--gap-8);
 }
 
+/* Show sharp areas, Full screen and Compare stay on one row; a long reason wraps above them. */
+.reason-tools {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--gap-8);
+  margin-left: auto;
+}
+
 .reason {
   min-width: 0;
   color: var(--ink);
@@ -1671,6 +1679,42 @@ a.btn {
   object-fit: contain;
 }
 
+/* Compare (sketch AA): 2 and 3 side by side, 4 in 2 x 2, parted by a --gap-2 line of --card. */
+.viewer-panels.panels-2,
+.viewer-panels.panels-3,
+.viewer-panels.panels-4 {
+  gap: var(--gap-2);
+  background: var(--card);
+}
+
+.viewer-panels.panels-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.viewer-panels.panels-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.viewer-panels.panels-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+/* Below 900 px, 2 and 3 stand in one column; 4 stays 2 x 2. */
+@media (max-width: 899.98px) {
+  .viewer-panels.panels-2 {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
+
+  .viewer-panels.panels-3 {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* So that four panels can be told apart; the strip says the same (aria-hidden). */
 .viewer-name {
   position: absolute;
@@ -1766,6 +1810,78 @@ a.btn {
   display: none;
 }
 
+/* "Photos to compare": the photos' thumbnails, 2 a row, each a toggle (sketch AA). */
+.viewer-chooser {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-8);
+}
+
+.viewer-chooser h3 {
+  margin: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-button);
+}
+
+.viewer-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.viewer-choice {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--r-thumb);
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+}
+
+/* Can't be taken out (the last one) or can't come in (4 shown): it does nothing, and the
+   photo is never dimmed. */
+.viewer-choice[aria-disabled="true"] {
+  cursor: default;
+}
+
+.viewer-choice-frame {
+  display: block;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  background: var(--photo-mat);
+  border-radius: var(--r-thumb);
+}
+
+.viewer-choice-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.viewer-choice-bar {
+  display: block;
+  height: 3px;
+  margin-top: var(--gap-4);
+  border-radius: var(--r-pill);
+}
+
+.viewer-choice[aria-pressed="true"] .viewer-choice-bar {
+  background: var(--ink);
+}
+
+.viewer-chooser-note {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
 /* Below 1280 px: the photos on top, the strip one row at the bottom. */
 @media (max-width: 1279.98px) {
   .viewer[open] {
@@ -1806,5 +1922,17 @@ a.btn {
 
   .viewer-line {
     gap: var(--gap-4) var(--gap-8);
+  }
+
+  .viewer-chooser {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .viewer-choices {
+    grid-template-columns: none;
+    grid-auto-columns: 72px;
+    grid-auto-flow: column;
   }
 }

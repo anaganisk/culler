@@ -177,6 +177,11 @@ class PileWorld:
         page.route(re.compile(r"/api/photos/\d+$"), self._photo)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route(re.compile(r"/api/photos/\d+/preview$"), self._preview)
+        # GET /api/photos/{id}/full (F1): the photos asked for, and the size of each picture,
+        # 3000 x 2000 (upright for a portrait photo) unless `full_sizes` says otherwise
+        self.fulls: list[int] = []
+        self.full_sizes: dict[int, tuple[int, int]] = {}
+        page.route(re.compile(r"/api/photos/\d+/full$"), self._full)
         self.job: Json | None = None
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
         self.sent: list[tuple[str, Json]] = []  # marks: ("mark" or "keep-pick {id}", body)
@@ -303,6 +308,25 @@ class PileWorld:
             self.held.append(route)
         else:
             route.fulfill(body=picture(photo, *self._size(photo, 600)), content_type="image/jpeg")
+
+    def _full(self, route: Route) -> None:
+        """routes_read.full: a made-up picture, sent as the server sends it; 404 for a photo it
+        doesn't know, 422 for an id out of range."""
+        photo = int(route.request.url.split("/")[-2])
+        if photo < 1:
+            invalid = {"error": {"code": "invalid", "message": "Culler didn't understand that."}}
+            route.fulfill(status=422, json=invalid)
+            return
+        if self._find(photo) is None:
+            route.fulfill(status=404, json=NOT_FOUND)
+            return
+        self.fulls.append(photo)
+        width, height = self.full_sizes.get(photo) or self._size(photo, 3000)
+        route.fulfill(
+            body=picture(photo, width, height),
+            content_type="image/jpeg",
+            headers={"Cache-Control": "private, no-cache"},
+        )
 
     def _set(self, photo_id: int, mark: str) -> None:
         """Marks a photo, and counts it in its library as GET /api/libraries does."""
