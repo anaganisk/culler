@@ -264,6 +264,7 @@ def test_stop_reload_and_go_on(app: App, allowed: Path) -> None:
     app.use("Big")
     heading = page.get_by_role("heading", level=1)
     expect(heading).to_have_text("Looking through Big", timeout=SLOW)
+    # (?<!\d): the page's text runs into the number, as in "Big20 of 187 files".
     twenty_or_more = re.compile(rf"(?<!\d)([2-9]\d|[1-9]\d{{2,}}) of {total} files")
     expect(page.locator("main")).to_contain_text(twenty_or_more, timeout=SLOW)
     page.reload()

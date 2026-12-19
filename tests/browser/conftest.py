@@ -24,6 +24,7 @@ EMPTY_SENT: Final = "request: Empty sent to a real Culler"
 
 # `culler`, but it looks at one file after the other, and the n-th file waits while n is above
 # the number in the file `allowed` (none: 0), so that a test can be there while it does.
+# The count carries across Stop and Go on: safe, since each file is looked at once.
 HELD_CULLER: Final = """
 import itertools
 import sys

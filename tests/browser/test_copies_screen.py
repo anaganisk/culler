@@ -1065,12 +1065,14 @@ def test_keep_this_copy(page: Page) -> None:
     assert [photo["mark"] for photo in world.photos_of(1003)] == ["set_aside", "keep"]
 
     # With less motion, the next set is simply there.
+    _motion_over(page)
     page.emulate_media(reduced_motion="reduce")
     _watch_motion(page)
     page.keyboard.press("a")
     expect(_meta(page).first).to_have_text("111 of 1,240")
-    page.wait_for_timeout(500)  # animations are heard of at the next frames
-    assert [name for name, _, _ in _moved(page)] == []
+    _motion_over(page)
+    assert _moved(page) == []
+    assert page.evaluate("document.getAnimations().length") == 0
 
 
 def test_keep_this_copy_when_it_is_kept_already(page: Page) -> None:
