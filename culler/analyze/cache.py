@@ -32,7 +32,7 @@ def write_jpeg(root: Path, rel: str, img: Image.Image, quality: int = 85) -> Non
     up it can cut the picture short without an error.
 
     On Windows a file can't be replaced while someone has it open (another writer, or the page
-    loading it), so a refused replace is tried up to 5 times, 20 to 100 ms apart. If it is still
+    loading it), so a refused replace is tried up to 5 times, 20 to 80 ms apart. If it is still
     refused and a file is already under that key, that file is kept and this one is dropped: the
     key holds the photo's id and quick hash, so it is a thumbnail of the same photo. Other errors
     (disk full, read-only) are raised at once. The temp file never stays behind."""

@@ -583,7 +583,7 @@ def test_a_thumbnail_write_on_windows_retries_a_busy_file(
     write_jpeg(root, rel, Image.new("RGB", (40, 30), (9, 9, 9)))
     assert fails.calls == 3
     assert len(fails.sleeps) == 2
-    assert all(0.02 <= s <= 0.1 for s in fails.sleeps)
+    assert all(0.02 <= s <= 0.08 for s in fails.sleeps)
     assert _leftovers(root / "thumbs" / "00") == ["1-abcd.jpg"]
     with Image.open(root / rel) as img:
         assert img.size == (40, 30)
