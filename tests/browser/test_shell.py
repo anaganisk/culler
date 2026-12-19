@@ -1068,6 +1068,17 @@ def test_a_tap_outlasts_a_redraw(chromium: Browser, culler_app: str, problems: l
     assert problems == []
 
 
+def test_another_screen_during_a_press_comes_in_after_it(page: Page) -> None:
+    """The address changes while the mouse is down, with no click (Back, or the mouse's back
+    button): the new screen's drawing waits for the press, then comes in."""
+    _press_screen(page)
+    _down_on_go(page)
+    page.evaluate("window.draw('B')")
+    page.evaluate("location.hash = '#/soft'")
+    page.mouse.up()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Soft")
+
+
 # --- Making elements -----------------------------------------------------------------------
 
 

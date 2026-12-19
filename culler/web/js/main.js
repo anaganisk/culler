@@ -18,7 +18,14 @@ import { openHolding } from "./screens/holding.js";
 import { home, RECOVERY_FAILED } from "./screens/home.js";
 import { problem } from "./screens/problem.js";
 import { openSoft } from "./screens/soft.js";
-import { drawWhenFree, renderShell, setActive, setHints, setScreen } from "./shell.js";
+import {
+  drawWhenFree,
+  onHeldDropped,
+  renderShell,
+  setActive,
+  setHints,
+  setScreen,
+} from "./shell.js";
 import { count, number } from "./text.js";
 
 let screen = "home"; // the name in the address
@@ -222,6 +229,7 @@ function look({ id }) {
 }
 
 renderShell(document.getElementById("app"));
+onHeldDropped(() => (shown = null)); // what was dropped was never shown: draw again
 const stopRoutes = onRoute((name) => {
   screen = name;
   setActive(name);

@@ -130,7 +130,8 @@ const TAP_AT_MOST = 300; // ms, for the click of a tap
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 let pressing = false;
 let waiting = null; // what was drawn during the press, the last: cards, or a drawing to run
-let address = ""; // location.hash when the press began
+let address = location.hash; // the address of the screen drawn for: kept up on each change
+let onDropped = () => {}; // told when a drawing held for another screen is dropped
 let flushTimer = 0;
 let deadline = 0;
 
@@ -144,7 +145,6 @@ function pressStarted(event) {
   clearTimeout(flushTimer); // what is held waits for this press too
   if (pressing) return; // the end of the last one never came: its deadline stands
   pressing = true;
-  address = location.hash;
   deadline = setTimeout(pressEnded, HOLD_AT_MOST);
 }
 
@@ -206,7 +206,23 @@ for (const name of ["pointerup", "pointercancel", "dragstart", "keydown"]) {
 }
 window.addEventListener("blur", (event) => event.target === window && pressEnded());
 document.addEventListener("visibilitychange", pressEnded);
-window.addEventListener("hashchange", drop, true); // before the new screen draws
+// Before the new screen draws. go() sends one for the screen open, with the same address: then
+// what waits is still that screen's.
+window.addEventListener("hashchange", newAddress, true);
+
+function newAddress() {
+  if (location.hash === address) return;
+  address = location.hash;
+  if (!waiting) return;
+  drop();
+  onDropped();
+}
+
+/** `handler` is called when a drawing held for the screen before is dropped: what main.js
+ * remembers as shown wasn't. */
+export function onHeldDropped(handler) {
+  onDropped = handler;
+}
 
 function putIn(cards) {
   const focused = document.activeElement;
