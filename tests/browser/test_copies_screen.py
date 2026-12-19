@@ -890,14 +890,15 @@ def test_pictures_that_are_slow_or_broken(page: Page, problems: list[str]) -> No
     assert world.previews.count(2043) <= 2  # no asking again for a file that can't be read
 
     # Neither a thumbnail nor a preview: the mat, and the reason why. The next set's pick has
-    # no thumbnail either. Each failed request is answered before the test ends.
+    # no thumbnail either. Each failed request is answered before the test ends. The reason
+    # comes with a new draw, which puts in a new frame: its style is read after that.
     _rows(page).nth(2).click()
     expect(_big(page)).to_be_hidden()
     expect(_big(page)).to_have_attribute("src", "/api/photos/2044/thumb")
-    frame = page.locator("main .pile-photo .photo-frame")
-    assert _css_of(frame, "background-color") == _token(page, "photo-mat")
     expect(_reason(page)).to_have_text("DSCF2042.JPG Couldn't read the file: it is damaged.")
     until(page, lambda: world.previews.count(2044) == 2)
+    frame = page.locator("main .pile-photo .photo-frame")
+    assert _css_of(frame, "background-color") == _token(page, "photo-mat")
     shot = _card(page, "Up next").locator(".next-shot")
     expect(shot.locator("img")).to_have_count(0)
     assert _css_of(shot, "background-color") == _token(page, "photo-mat")
