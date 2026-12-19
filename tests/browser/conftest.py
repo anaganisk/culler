@@ -102,16 +102,18 @@ def new_tab(
     *,
     touch: bool = False,
     allow_empty: bool = False,
+    scale: float = 1,
 ) -> Iterator[Page]:
     """An empty tab of its own, 1440 px wide, on a light computer. Every console error, page
     error, and request to another origin goes into `problems`. Unless `allow_empty`, a request
     to Empty never leaves the tab, and goes into `problems` too. A fake routed later answers
-    it first."""
+    it first. `scale`: device pixels per CSS pixel."""
     context = chromium.new_context(
         base_url=address,
         viewport={"width": WIDE, "height": 900},
         color_scheme="light",
         has_touch=touch,
+        device_scale_factor=scale,
     )
     context.set_default_timeout(10_000)
 

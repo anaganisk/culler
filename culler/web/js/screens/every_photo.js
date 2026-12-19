@@ -15,6 +15,7 @@ import { openPreviews } from "../previews.js";
 import { drawWhenFree } from "../shell.js";
 import { count, number } from "../text.js";
 import { toast } from "../ui.js";
+import { openViewer } from "../viewer.js";
 import { pager, pageWords, paintTile, photoTile } from "./grid_cards.js";
 import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
@@ -481,15 +482,26 @@ export function openPhotoGrid({
       const busy = decisions.busy() === id ? "true" : null;
       return el("button", { class: kind, id, type: "button", onclick, ariaDisabled: busy }, label);
     };
+    const open = () => fullScreen(photo, alt);
     return el(
       "section",
       { class: look },
       heading,
-      el("div", { class: "photo-frame" }, previews.bigPicture(photo, alt), pill),
+      el(
+        "div",
+        { class: "photo-frame opens", onclick: open },
+        previews.bigPicture(photo, alt),
+        pill,
+      ),
       el(
         "div",
         { class: "selected-text" },
-        el("p", { class: "selected-name" }, photo.name),
+        el(
+          "div",
+          { class: "selected-name-row" },
+          el("p", { class: "selected-name" }, photo.name),
+          cards.fullScreenButton(open),
+        ),
         el("p", { class: "selected-folder" }, photo.folder || nameOf(library)),
         message && el("p", { class: "note" }, message),
       ),
@@ -502,6 +514,18 @@ export function openPhotoGrid({
       ),
       el("p", { class: "reassure" }, cards.REASSURE),
     );
+  }
+
+  /** F12: the selected photo alone, with its mark (F13). The screen behind stays as it is. */
+  function fullScreen(photo, alt) {
+    const marks = { keep: "kept", set_aside: "set-aside" };
+    openViewer({
+      photos: [photo],
+      chosen: [photo.id],
+      title: photo.name,
+      captions: (one) => ({ text: "", kind: "note", mark: marks[one.mark] ?? null }),
+      alt: () => alt,
+    });
   }
 
   /** Sketch J: a labelled select each. Library only with more than one. The card is made

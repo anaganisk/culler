@@ -12,6 +12,7 @@ import { openMotion } from "../motion.js";
 import { openPreviews } from "../previews.js";
 import { drawWhenFree } from "../shell.js";
 import { count, number } from "../text.js";
+import { openViewer } from "../viewer.js";
 import { openWalk } from "../walk.js";
 import * as copyCards from "./copy_cards.js";
 import * as cards from "./pile_cards.js";
@@ -265,6 +266,26 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
+  /** F12: the copy on show alone, "Our pick" on our pick (F13). Nothing on screen changes. */
+  function fullScreen() {
+    if (state !== "set") return;
+    const { set, place: at, total, library } = current;
+    const photo = set.photos.find((one) => one.id === shown);
+    const pick = (one) => one.id === set.keeper_photo_id;
+    const marks = { keep: "kept", set_aside: "set-aside" };
+    openViewer({
+      photos: [photo],
+      chosen: [photo.id],
+      title: { place: `${number(at)} of ${number(total)}`, text: copyCards.titleOf(set) },
+      captions: (one) => ({
+        text: pick(one) ? "Our pick" : "",
+        kind: pick(one) ? "pick" : "note",
+        mark: marks[one.mark] ?? null,
+      }),
+      alt: (one) => copyCards.altText(one, set, nameOf(library)),
+    });
+  }
+
   // --- Drawing ---------------------------------------------------------------------------
 
   /** Draws the screen, once no control on it is held down (shell.js). */
@@ -300,6 +321,8 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
       picture: bigPicture(photo),
       message: previews.message(shown),
       name: photo.name,
+      tools: [cards.fullScreenButton(fullScreen)],
+      onOpen: fullScreen,
     });
     const pill = photoCard.querySelector(".pill-mark");
     const since = marked?.id === shown ? marked.at : null;

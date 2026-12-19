@@ -139,16 +139,27 @@ export function thumbnail(photo, alt, { lazy = false } = {}) {
  * `overlay` what lies on the picture, such as the sharp areas. `message` takes the place of the
  * reason when the photo can't be shown, and `more` follows it. `tools` go at the right of the
  * reason line. `name`, in bold before the reason, is the file name without its extension unless
- * given.
+ * given. `onOpen`: a click on the picture opens Full screen, as the button does (F12; the
+ * button is the way for the keyboard).
  */
-export function photoCard({ photo, pick, picture, overlay, message, more, tools = [], name }) {
+export function photoCard({
+  photo,
+  pick,
+  picture,
+  overlay,
+  message,
+  more,
+  tools = [],
+  name,
+  onOpen,
+}) {
   return el(
     "section",
     { class: "card span-7 rows-3 roomy pile-photo" },
     el("h2", { class: "visually-hidden" }, "The photo on show"),
     el(
       "div",
-      { class: "photo-frame" },
+      { class: onOpen ? "photo-frame opens" : "photo-frame", onclick: onOpen ?? null },
       picture,
       overlay,
       photo.id === pick && el("span", { class: "pill pill-pick" }, "Our pick"),
@@ -203,6 +214,24 @@ export function sharpButton({ on, off, onToggle }) {
     button.ariaDisabled = "true";
   }
   return button;
+}
+
+/** "Full screen" (F12): a small pill in the reason row or beside a selected photo's name. */
+export function fullScreenButton(onOpen) {
+  return el(
+    "button",
+    { class: "btn btn-small", id: "full-screen", type: "button", onclick: onOpen },
+    "Full screen",
+  );
+}
+
+/** "Compare" (F12), after "Full screen" where there are photos to compare. */
+export function compareButton(onOpen) {
+  return el(
+    "button",
+    { class: "btn btn-small", id: "compare", type: "button", onclick: onOpen },
+    "Compare",
+  );
 }
 
 /** A small pill such as Back or Next pile: off (`aria-disabled`) without an `action`. */
