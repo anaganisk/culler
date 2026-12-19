@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Page, Route, expect
 
 from culler.safety.checks import HOLDING_DIR
 from culler.safety.holding import NOT_IN_BATCH
@@ -212,11 +212,18 @@ def test_put_this_one_back_after_another_tab_did(
     held = app.get(f"/api/batches/{batch_id}/photos?limit=120")["photos"]
     page.locator(f"#tile-{gone['id']}").click()
     put_back = f"/api/batches/{batch_id}/put-back"
+    # Not knowing: this tab hears of the other's put back only after its own click. Heard of
+    # before, it loads its batch again, and the photo chosen, gone from it, is no longer chosen.
+    job_asked: list[Route] = []
+    page.route("**/api/job", job_asked.append)
     with new_tab(chromium, address, problems) as elsewhere:
         elsewhere.goto("/")
         started = elsewhere.evaluate(POST, [put_back, {"photo_ids": [gone["id"]]}])
         assert _job_ended(elsewhere, started)["state"] == "done"
     page.locator("main .chosen-line").get_by_role("button", name="Put this one back").click()
+    page.unroute("**/api/job", job_asked.append)
+    for asked in job_asked:
+        asked.fallback()
     after = page.locator("dialog[open]")
     expect(after.locator("h2")).to_have_text("Culler didn't put any photos back")
     expect(after).to_contain_text("1 photo wasn't put back:")
