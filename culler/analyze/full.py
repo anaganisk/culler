@@ -133,8 +133,9 @@ def full_path(catalog: Catalog, photo_id: int) -> Path:
 
 
 def _plain_files(root: Path) -> list[tuple[float, int, Path]]:
-    """(modified time, size, path) of every plain file under `root`. Links are neither
-    followed nor counted; a folder that can't be looked at is passed over."""
+    """(modified time, size, path) of every plain file under `root`. Links and Windows
+    junctions are neither followed nor counted; a folder that can't be looked at is passed
+    over."""
     found: list[tuple[float, int, Path]] = []
     folders = [root]
     while folders:
@@ -143,6 +144,8 @@ def _plain_files(root: Path) -> list[tuple[float, int, Path]]:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     try:
+                        if entry.is_junction():  # a folder to `is_dir` on Windows
+                            continue
                         if entry.is_dir(follow_symlinks=False):
                             folders.append(Path(entry.path))
                         elif entry.is_file(follow_symlinks=False) and not entry.name.endswith(

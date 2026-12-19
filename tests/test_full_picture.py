@@ -272,6 +272,49 @@ def test_trimming_under_the_cap_removes_nothing(full_cache: list[Path]) -> None:
     assert _left(full_cache) == [0, 2, 3, 4, 5]
 
 
+def test_trimming_never_enters_a_junction(
+    full_cache: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows junction is a folder to `is_dir(follow_symlinks=False)`, not a link: what it
+    points at (here a folder standing in for a library) is neither counted nor removed."""
+    root = cache_dir() / "full"
+    elsewhere = [
+        _plain(root / "junction" / f"photo {i}.jpg", 2000, 1_600_000_000 + i) for i in range(3)
+    ]
+    scandir = os.scandir
+
+    class Junction:
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.name, self.path = entry.name, entry.path
+
+        def is_junction(self) -> bool:
+            return True
+
+        def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+            return True  # as on Windows
+
+        def is_file(self, *, follow_symlinks: bool = True) -> bool:
+            return False
+
+        def is_symlink(self) -> bool:
+            return False
+
+    class Entries:
+        def __init__(self, path: Any) -> None:
+            self.inner = scandir(path)
+
+        def __enter__(self) -> Iterator[Any]:
+            return (Junction(e) if e.name == "junction" else e for e in self.inner)
+
+        def __exit__(self, *exc: object) -> None:
+            self.inner.close()
+
+    monkeypatch.setattr(os, "scandir", Entries)
+    trim_full_cache(root, full_cache[0])
+    assert _left(full_cache) == [0, 4, 5]
+    assert all(f.read_bytes() == b"\xff" * 2000 for f in elsewhere)
+
+
 # --- Behaviour -----------------------------------------------------------------------------
 
 
