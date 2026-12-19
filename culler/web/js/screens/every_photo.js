@@ -142,6 +142,8 @@ export function openPhotoGrid({
   const details = new Map(); // photo id -> GET /api/photos/{id}, for B7's files
   const asking = new Set(); // photo ids whose details are on their way
   let scans = 0; // counts new scans and libraries: details asked for before one are left behind
+  let counted = null; // Keepers: the library's kept photos when its filters were asked for
+  let filterTurn = 0; // counts filter requests: only the last one counts
   let filtersKept = null; // {key, card}: the filters card, kept while its choices are the same
   const note = view.note(); // made once: it never changes
   const moves = openMotion(); // a mark animates in
@@ -182,6 +184,8 @@ export function openPhotoGrid({
     named = names;
     const now = JSON.stringify([shown.id, shown.last_scan]);
     if (now === seen) {
+      // Keepers' filters count kept photos only, so a mark changes them; Every photo's don't.
+      if (view.show && view.countOf(shown) !== counted) loadFilters();
       if (state && newNames) draw();
       return;
     }
@@ -258,17 +262,20 @@ export function openPhotoGrid({
 
   /** The months and cameras of the library shown. Without them, the filters offer "Any". */
   async function loadFilters() {
-    const asked = seen;
+    filterTurn += 1;
+    const mine = filterTurn;
+    const shown = all.find((one) => one.id === library);
+    counted = shown ? view.countOf(shown) : null;
     let answer;
     try {
       const only = view.show ? `?show=${view.show}` : "";
       answer = await get(`/api/libraries/${library}/photo-filters${only}`, LIMIT);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
-      if (!closed && asked === seen) toast(error.message);
+      if (!closed && mine === filterTurn) toast(error.message);
       return;
     }
-    if (closed || asked !== seen) return; // another library, or another scan, since
+    if (closed || mine !== filterTurn) return; // another library, scan or mark since
     found = answer;
     if (state === "page") draw();
   }

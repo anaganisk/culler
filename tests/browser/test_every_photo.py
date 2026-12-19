@@ -708,6 +708,7 @@ def test_marking_from_every_photo(page: Page) -> None:
     assert len(world.sent) == 5
     assert len(world.listed) == 1  # the page kept its photos
     expect(_tile(page, 7)).to_have_attribute("aria-pressed", "true")
+    assert world.filters_asked == [2]  # marks don't change Every photo's filter counts
 
 
 def test_marking_under_no_mark_yet(page: Page) -> None:

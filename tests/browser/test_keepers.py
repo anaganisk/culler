@@ -345,6 +345,28 @@ def test_keepers_filters(page: Page) -> None:
     assert all(query["show"] == "keep" for query in _filter_queries(world))
 
 
+def test_keepers_filter_counts_follow_marks(page: Page) -> None:
+    """Setting a keeper aside asks for the filters again (they count kept photos only); the
+    choices made stay chosen."""
+    world = _filter_world(page)
+    _open(page, world)
+    page.get_by_label("Library", exact=True).select_option(label="Wedding copy")
+    when, camera = (page.get_by_label(name, exact=True) for name in ("When", "Camera"))
+    expect(when.locator("option")).to_have_count(4)
+    when.select_option(label="July 2024 (6)")
+    expect(_count_line(page)).to_have_text("Photos 1\N{EN DASH}6 of 6")
+    asked = len(world.filter_queries)
+    page.keyboard.press("x")
+    expect(page.locator(".toast")).to_have_text(re.compile(r"^Set aside "))
+    expect(_pill(page)).to_have_text("Keepers 84 photos")
+    until(page, lambda: len(world.filter_queries) > asked)
+    assert _filter_queries(world)[-1] == {"library": "2", "show": "keep"}
+    expect(when.locator("option:checked")).to_have_text("July 2024 (5)")
+    assert _options(when) == ["Any time", "June 2024 (78)", "July 2024 (5)", "No date (1)"]
+    assert _options(camera) == ["Any camera", "FUJIFILM X-T5 (79)", "iPhone 15 (5)"]
+    expect(camera.locator("option:checked")).to_have_text("Any camera")
+
+
 # --- Screenshots -------------------------------------------------------------------------
 
 
