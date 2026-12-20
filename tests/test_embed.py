@@ -1,0 +1,408 @@
+"""The embed step: what is to do, batching, saving, stopping and skipping (InlineEngine)."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import re
+import threading
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+import pytest
+
+import culler.ai.embedder as embedder_mod
+import culler.ai.engine as engine_mod
+import culler.analyze.embed as embed_mod
+from culler.ai import models, runtime
+from culler.ai.embedder import EMBEDDER_VERSION, model_tag, prepare, to_pixels
+from culler.ai.engine import Engine, EngineFailed, InlineEngine
+from culler.ai.models import ModelSpec
+from culler.analyze.cache import cache_dir
+from culler.analyze.embed import EmbedReport, embed_library, embed_pending, embed_todo
+from culler.analyze.runner import analyze_library
+from culler.catalog.db import Catalog
+from culler.scan.scanner import add_library, scan_library
+from tests.fake_ort import TINY_MODEL, tiny_features
+from tests.fixtures.images import encode_jpeg, scene
+from tests.fixtures.thumbs import embed_library_fixture, install_tiny
+
+pytest.importorskip("onnxruntime")
+
+SHAPE = (16, 224, 224, 3)
+NO_RESULT = "The model gave no usable result for this photo"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Culler's data folder for this test only (so its cache too), with the tiny model in it,
+    which is also `models.DEFAULT`."""
+    path = tmp_path / "home"
+    monkeypatch.setenv("CULLER_HOME", str(path))
+    monkeypatch.setattr(models, "DEFAULT", install_tiny(path))
+    return path
+
+
+@pytest.fixture
+def spec(home: Path) -> ModelSpec:
+    return models.DEFAULT
+
+
+class RecordingEngine:
+    """An InlineEngine that keeps (pixels.shape, n) of each send. `fail_on_receive` makes that
+    receive (counted from 1) raise EngineFailed("stopped_unexpectedly")."""
+
+    def __init__(self, model: Path, home: Path, fail_on_receive: int = 0) -> None:
+        self.inner = InlineEngine(model, home)
+        self.sends: list[tuple[tuple[int, ...], int]] = []
+        self.starts = 0
+        self.receives = 0
+        self.fail_on_receive = fail_on_receive
+
+    @property
+    def fell_back(self) -> str | None:
+        return self.inner.fell_back
+
+    def start(self, stop: threading.Event) -> str | None:
+        self.starts += 1
+        return self.inner.start(stop)
+
+    def send(self, batch_id: int, pixels: npt.NDArray[np.uint8], n: int) -> None:
+        self.sends.append((tuple(pixels.shape), n))
+        self.inner.send(batch_id, pixels, n)
+
+    def receive(self) -> tuple[int, npt.NDArray[np.float16], list[int]]:
+        self.receives += 1
+        if self.receives == self.fail_on_receive:
+            raise EngineFailed("stopped_unexpectedly", "the child died")
+        return self.inner.receive()
+
+    def close(self, *, now: bool = False) -> None:
+        self.inner.close(now=now)
+
+
+class Factory:
+    def __init__(self, fail_on_receive: int = 0) -> None:
+        self.engines: list[RecordingEngine] = []
+        self.fail_on_receive = fail_on_receive
+
+    def __call__(self, model: Path, home: Path) -> Engine:
+        engine = RecordingEngine(model, home, self.fail_on_receive)
+        self.engines.append(engine)
+        return engine
+
+    @property
+    def sends(self) -> list[tuple[tuple[int, ...], int]]:
+        return [s for e in self.engines for s in e.sends]
+
+
+@pytest.fixture
+def lib40(tmp_path: Path, home: Path) -> Iterator[tuple[Catalog, int]]:
+    cat, lib = embed_library_fixture(tmp_path, 40)
+    yield cat, lib
+    cat.close()
+
+
+def rows(cat: Catalog) -> dict[int, dict[str, Any]]:
+    return {r["file_id"]: dict(r) for r in cat.conn.execute("SELECT * FROM embeddings")}
+
+
+def thumbs(cat: Catalog) -> dict[int, str]:
+    return {
+        r[0]: r[1]
+        for r in cat.conn.execute("SELECT file_id, thumb FROM analysis WHERE thumb IS NOT NULL")
+    }
+
+
+def thumb_path(rel: str) -> Path:
+    return cache_dir().joinpath(*rel.split("/"))
+
+
+def test_embeds_every_photo_once(lib40: tuple[Catalog, int], spec: ModelSpec) -> None:
+    cat, lib = lib40
+    report = embed_library(cat, lib, engine=Factory())
+    got = rows(cat)
+    assert len(got) == 40
+    th = thumbs(cat)
+    for fid, r in got.items():
+        assert r["vector"] is not None and len(r["vector"]) == 768
+        assert r["error"] is None
+        assert r["model"] == model_tag(spec)
+        assert r["version"] == EMBEDDER_VERSION
+        assert r["thumb"] == th[fid]
+    assert report.total == report.embedded == 40
+    assert report.errors == 0
+    assert report.provider
+    assert report.skipped is None and not report.stopped
+    again = embed_library(cat, lib, engine=Factory())
+    assert again.total == 0
+
+
+def test_nothing_to_do_starts_nothing(lib40: tuple[Catalog, int], spec: ModelSpec) -> None:
+    cat, lib = lib40
+    embed_library(cat, lib, engine=Factory())
+    calls: list[Path] = []
+
+    def factory(model: Path, home: Path) -> Engine:
+        calls.append(model)
+        return InlineEngine(model, home)
+
+    assert embed_todo(cat.conn, lib, spec) == 0
+    report = embed_library(cat, lib, engine=factory)
+    assert report == EmbedReport()
+    assert calls == []
+
+
+def test_vectors_match_the_tiny_model(lib40: tuple[Catalog, int]) -> None:
+    cat, lib = lib40
+    embed_library(cat, lib, engine=Factory())
+    fid, rel = sorted(thumbs(cat).items())[0]
+    batch = np.zeros(SHAPE, dtype=np.uint8)
+    batch[0] = prepare(thumb_path(rel))
+    want = tiny_features(to_pixels(batch))[0].astype(np.float64)
+    want /= np.linalg.norm(want)
+    blob = rows(cat)[fid]["vector"]
+    got = np.frombuffer(blob, dtype="<f2").astype(np.float64)
+    assert float(got @ want) >= 0.999
+
+
+def test_only_measured_files_not_held(tmp_path: Path, home: Path) -> None:
+    cat, lib = embed_library_fixture(tmp_path, 6, raw_pairs=3)
+    try:
+        held = cat.conn.execute(
+            "SELECT photo_id FROM files WHERE rel_path = 'photos/IMG_0005.JPG'"
+        ).fetchone()[0]
+        with cat.write() as conn:
+            conn.execute(
+                "INSERT INTO batches (id, library_id, folder, created_at, state) "
+                "VALUES (1, ?, 'b1', 1.0, 'held')",
+                (lib,),
+            )
+            conn.execute("UPDATE photos SET held_batch_id = 1 WHERE id = ?", (held,))
+        report = embed_library(cat, lib, engine=Factory())
+        assert report.total == 5
+        got = cat.conn.execute(
+            "SELECT f.rel_path, f.role FROM embeddings e JOIN files f ON f.id = e.file_id"
+        ).fetchall()
+        assert {r["role"] for r in got} == {"jpeg"}
+        assert {r["rel_path"] for r in got} == {f"photos/IMG_{i:04d}.JPG" for i in range(5)}
+        with cat.write() as conn:
+            conn.execute("UPDATE photos SET held_batch_id = NULL WHERE id = ?", (held,))
+        report = embed_library(cat, lib, engine=Factory())
+        assert report.embedded == 1
+        assert len(rows(cat)) == 6
+    finally:
+        cat.close()
+
+
+def test_thumbnail_change_embeds_again(lib40: tuple[Catalog, int]) -> None:
+    cat, lib = lib40
+    embed_library(cat, lib, engine=Factory())
+    fid = min(thumbs(cat))
+    rel = f"thumbs/new/{fid}-changed.jpg"
+    path = thumb_path(rel)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(encode_jpeg(scene(999, 480, 320)))
+    with cat.write() as conn:
+        conn.execute("UPDATE analysis SET thumb = ? WHERE file_id = ?", (rel, fid))
+    report = embed_library(cat, lib, engine=Factory())
+    assert report.total == report.embedded == 1
+    assert rows(cat)[fid]["thumb"] == rel
+
+
+def test_version_or_model_change_embeds_again(
+    lib40: tuple[Catalog, int], home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cat, lib = lib40
+    embed_library(cat, lib, engine=Factory())
+    with monkeypatch.context() as mp:
+        mp.setattr(embedder_mod, "EMBEDDER_VERSION", 2)
+        report = embed_library(cat, lib, engine=Factory())
+        assert report.total == report.embedded == 40
+        assert {r["version"] for r in rows(cat).values()} == {2}
+    # The same model with an unknown protobuf field appended: another sha, the same output.
+    other = tmp_path / "other.onnx"
+    other.write_bytes(TINY_MODEL.read_bytes() + bytes([0xA2, 0x06, 1]) + b"x")
+    data = other.read_bytes()
+    spec2 = replace(models.DEFAULT, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    models.install_file(other, home, spec2)
+    report = embed_library(cat, lib, spec=spec2, engine=Factory())
+    assert report.total == report.embedded == 40
+    assert {r["model"] for r in rows(cat).values()} == {model_tag(spec2)}
+
+
+def test_broken_thumbnails_get_an_error_once(lib40: tuple[Catalog, int]) -> None:
+    cat, lib = lib40
+    th = sorted(thumbs(cat).items())
+    garbage_id, garbage = th[0]
+    missing_id, missing = th[1]
+    thumb_path(garbage).write_bytes(b"this is not a jpeg")
+    thumb_path(missing).unlink()
+    factory = Factory()
+    report = embed_library(cat, lib, engine=factory)
+    got = rows(cat)
+    assert got[garbage_id]["vector"] is None
+    assert got[garbage_id]["error"].startswith("Couldn't read the thumbnail: ")
+    assert missing_id not in got  # tried again on a later update
+    assert sum(r["vector"] is not None for r in got.values()) == 38
+    assert report.total == 39 and report.embedded == 38 and report.errors == 1
+    again = embed_library(cat, lib, engine=factory)
+    assert again.total == 0
+
+
+def test_missing_thumbnail_waits_and_starts_nothing(tmp_path: Path, home: Path) -> None:
+    cat, lib = embed_library_fixture(tmp_path, 1)
+    try:
+        (rel,) = thumbs(cat).values()
+        path = thumb_path(rel)
+        saved = path.read_bytes()
+        path.unlink()
+        spec = models.DEFAULT
+        assert embed_todo(cat.conn, lib, spec) == 1
+        assert embed_pending(cat.conn, lib, spec, cache_dir()) == 0
+        factory = Factory()
+        report = embed_library(cat, lib, engine=factory)
+        assert report.total == 0 and factory.engines == []
+        assert rows(cat) == {}
+        path.write_bytes(saved)
+        assert embed_pending(cat.conn, lib, spec, cache_dir()) == 1
+        report = embed_library(cat, lib, engine=factory)
+        assert report.embedded == 1
+        assert len(rows(cat)) == 1
+    finally:
+        cat.close()
+
+
+def test_skips(lib40: tuple[Catalog, int], home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cat, lib = lib40
+    spec = models.DEFAULT
+    path = models.model_path(home, spec)
+    data = path.read_bytes()
+
+    def check(reason: str) -> None:
+        factory = Factory()
+        report = embed_library(cat, lib, engine=factory)
+        assert report.skipped == reason
+        assert factory.engines == []
+        assert rows(cat) == {}
+
+    path.unlink()
+    check("no_model")
+    path.write_bytes(b"x" * len(data))
+    check("model_damaged")
+    path.write_bytes(data)
+    with monkeypatch.context() as mp:
+        mp.setattr(runtime, "installed_packages", lambda *a, **k: ())
+        check("no_add_on")
+
+    class Unusable(RecordingEngine):
+        def start(self, stop: threading.Event) -> str | None:
+            raise EngineFailed("model_unusable", "can't open it")
+
+    report = embed_library(cat, lib, engine=lambda m, h: Unusable(m, h))
+    assert report.skipped == "model_unusable"
+    assert rows(cat) == {}
+
+
+def test_last_batch_is_padded(tmp_path: Path, home: Path) -> None:
+    cat, lib = embed_library_fixture(tmp_path, 20)
+    try:
+        factory = Factory()
+        embed_library(cat, lib, engine=factory)
+        assert factory.sends == [(SHAPE, 16), (SHAPE, 4)]
+    finally:
+        cat.close()
+
+
+def test_saves_every_200(lib40: tuple[Catalog, int], monkeypatch: pytest.MonkeyPatch) -> None:
+    cat, lib = lib40
+    monkeypatch.setattr(embed_mod, "SAVE_EVERY", 16)
+    seen: list[tuple[int, int, int]] = []
+    other = Catalog(cat.path)
+
+    def progress(done: int, total: int) -> None:
+        n = other.conn.execute("SELECT count(*) FROM embeddings").fetchone()[0]
+        seen.append((done, total, n))
+
+    try:
+        embed_library(cat, lib, engine=Factory(), progress=progress)
+    finally:
+        other.close()
+    assert seen[0] == (0, 40, 0)
+    assert seen[1] == (16, 40, 16)
+    assert seen[-1][:2] == (40, 40)
+
+
+def test_stop_finishes_the_batch(lib40: tuple[Catalog, int], spec: ModelSpec) -> None:
+    cat, lib = lib40
+    stop = threading.Event()
+
+    def progress(done: int, total: int) -> None:
+        if done > 0:
+            stop.set()
+
+    report = embed_library(cat, lib, engine=Factory(), stop=stop, progress=progress)
+    assert report.stopped
+    saved = len(rows(cat))
+    assert saved in (16, 32)
+    assert report.embedded == saved
+    assert embed_todo(cat.conn, lib, spec) == 40 - saved
+
+
+def test_engine_dies_mid_run_saves_what_it_had(lib40: tuple[Catalog, int], spec: ModelSpec) -> None:
+    cat, lib = lib40
+    report = embed_library(cat, lib, engine=Factory(fail_on_receive=2))
+    assert report.skipped == "stopped_unexpectedly"
+    assert len(rows(cat)) == 16 == report.embedded
+    assert embed_todo(cat.conn, lib, spec) == 24
+
+
+def test_library_scoped(tmp_path: Path, home: Path) -> None:
+    cat, lib = embed_library_fixture(tmp_path, 4)
+    try:
+        other_root = tmp_path / "other"
+        (other_root / "x").mkdir(parents=True)
+        for i in range(3):
+            (other_root / "x" / f"O_{i}.JPG").write_bytes(encode_jpeg(scene(50 + i, 320, 240)))
+        lib2 = add_library(cat, other_root)
+        scan_library(cat, lib2)
+        analyze_library(cat, lib2, workers=0)
+        report = embed_library(cat, lib2, engine=Factory())
+        assert report.embedded == 3
+        libs = {
+            r[0]
+            for r in cat.conn.execute(
+                "SELECT f.library_id FROM embeddings e JOIN files f ON f.id = e.file_id"
+            )
+        }
+        assert libs == {lib2}
+        assert embed_todo(cat.conn, lib, models.DEFAULT) == 4
+    finally:
+        cat.close()
+
+
+def test_embeds_in_a_unicode_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "Culler Höme"
+    monkeypatch.setenv("CULLER_HOME", str(home))
+    monkeypatch.setattr(models, "DEFAULT", install_tiny(home))
+    cat, lib = embed_library_fixture(tmp_path, 5)
+    try:
+        assert cache_dir().is_relative_to(home)
+        report = embed_library(cat, lib)  # the default engine
+        assert report.embedded == 5 and report.skipped is None
+    finally:
+        cat.close()
+
+
+def test_embed_text_never_says_ai() -> None:
+    word = re.compile(r"\bAI\b")
+    for mod in (embedder_mod, engine_mod, embed_mod):
+        assert mod.__file__
+        tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not word.search(node.value), (mod.__name__, node.value)
