@@ -138,6 +138,12 @@ p {
   font-size: var(--fs-meta);
 }
 
+.hints:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-10);
+}
+
 .hints b {
   color: var(--ink);
 }
@@ -153,6 +159,25 @@ p {
   }
 
   .hints-short {
+    display: inline;
+  }
+}
+
+/* K15, as measured by test_shell.py: where no line fits the bar in one row beside the "Keys"
+   pill from 900 to 1279 px, only the pill shows there; where the long line doesn't fit from
+   1280 px (Bursts and Soft), the short one shows there too. */
+@media (min-width: 900px) and (max-width: 1279.98px) {
+  .hints-keys-only .hints-short {
+    display: none;
+  }
+}
+
+@media (min-width: 1280px) {
+  .hints-short-only .hints-long {
+    display: none;
+  }
+
+  .hints-short-only .hints-short {
     display: inline;
   }
 }
@@ -863,6 +888,67 @@ p {
   gap: var(--gap-10);
 }
 
+/* Sketch AC: the Stars row, under Keep and Set aside (above them on Every photo and Keepers).
+   Stars are --ink, not a decision colour, and never on the photo. */
+.stars-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-8);
+}
+
+.stars-label {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.stars {
+  display: flex;
+}
+
+.star {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--size-star);
+  min-height: var(--size-star);
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--r-pill);
+  color: var(--line-2);
+  cursor: pointer;
+  font-size: var(--fs-button);
+}
+
+.star.filled {
+  color: var(--ink);
+}
+
+.star-icon {
+  width: 1.5em;
+  height: 1.5em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.star.filled .star-icon {
+  fill: currentColor;
+}
+
+/* Clear mark at the right of the row; on Copies, alone. A small pill, 40 px tall all the same:
+   it is in a decision card (§11). */
+.stars-row .clear-mark {
+  min-height: var(--size-star);
+  margin-left: auto;
+}
+
+.viewer-stars {
+  color: var(--muted);
+}
+
 .about-lines {
   display: flex;
   flex-direction: column;
@@ -916,6 +1002,17 @@ p {
     flex: 1;
     max-height: none;
   }
+}
+
+/* A set with more copies than fit shows that it scrolls: the scrollbar stays drawn rather
+   than showing only while scrolling (Chromium and Safari; Firefox keeps its own). */
+.copy-list::-webkit-scrollbar {
+  width: var(--gap-6);
+}
+
+.copy-list::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: var(--r-pill);
 }
 
 .copy-row {
@@ -1473,6 +1570,25 @@ a.btn {
   overflow-y: auto;
 }
 
+/* Sketch AD: the Keys dialog's list, keys on the left. */
+.keys-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: baseline;
+  gap: var(--gap-6) var(--gap-22);
+  margin-bottom: var(--gap-10);
+}
+
+.keys-list dt {
+  font-size: var(--fs-meta);
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.keys-list dd {
+  font-size: var(--fs-body);
+}
+
 .dialog-actions {
   flex: none;
   display: flex;
@@ -1632,6 +1748,16 @@ a.btn {
   grid-template-rows: minmax(0, 1fr);
 }
 
+/* In Full screen the toast sits at the foot of the photos' area: above the strip when the strip
+   is a bottom bar (below 1280 px), never over the strip or its help line. Placed in the grid
+   area of the panels (the open dialog is its containing block), it takes no cell of its own. */
+.viewer > .toast {
+  position: absolute;
+  bottom: var(--gap-4);
+  grid-row: 1 / 2; /* both lines: an "auto" end would be the dialog's edge */
+  grid-column: 1 / span 10;
+}
+
 .viewer::backdrop {
   background: var(--photo-mat);
 }
@@ -1752,6 +1878,12 @@ a.btn {
   flex-direction: column;
   align-items: flex-start;
   gap: var(--gap-10);
+}
+
+/* In the slim strip the help and Compare's "Close to decide." each have a line of their own. */
+.viewer-help:not([hidden]) {
+  flex-direction: column;
+  align-items: flex-start;
 }
 
 .viewer-title h2 {
@@ -1893,6 +2025,10 @@ a.btn {
     grid-column: span 12;
   }
 
+  .viewer > .toast {
+    grid-column: 1 / -1;
+  }
+
   .viewer-strip {
     flex-direction: row;
     flex-wrap: wrap;
@@ -1914,7 +2050,8 @@ a.btn {
 
   .viewer-head,
   .viewer-photos,
-  .viewer-line {
+  .viewer-line,
+  .viewer-help:not([hidden]) {
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;

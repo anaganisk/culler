@@ -84,6 +84,7 @@ def held_photo(photo_id: int, *, size: int = 26_000_000, **changes: object) -> J
         "name": f"DSCF{photo_id:04d}.JPG",
         "folder": "2024/Wedding",
         "mark": "set_aside",
+        "rating": 0,
         "taken_at": f"2024-06-01 07:{photo_id // 60 % 60:02d}:{photo_id % 60:02d}.250",
         "camera": "FUJIFILM X-T5",
         "width": 6240,

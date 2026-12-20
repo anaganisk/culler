@@ -51,7 +51,8 @@ SAMPLE: Final = """async () => {
     ],
   });
   setActive("bursts", "58 left");
-  setHints(["P", "keep"], ["X", "set aside"], ["A", "keep our pick"]);
+  setHints([["P", "keep"], ["X", "set aside"], ["A", "keep our pick"]],
+           { screen: "Bursts", allKeys: [["P", "Keep the shot on show"]] });
   setScreen(
     el("section", { class: "card span-7" },
       el("h1", {}, "Burst of 3 at 7:42am"),
@@ -229,9 +230,10 @@ def test_the_count_is_on_the_active_pill_only(page: Page) -> None:
     expect(page.locator(".nav-pill[aria-current]")).to_have_text("Copies")
 
 
-def test_shortcut_hints(page: Page) -> None:
+def test_the_shortcut_line(page: Page) -> None:
     _open(page)
     expect(page.locator(".hints")).to_be_hidden()  # no keys on this screen
+    expect(page.locator("#all-keys")).to_have_count(0)
     _sample(page)
     hints = page.locator(".hints")
     expect(hints.locator(".hints-long")).to_have_text(
@@ -239,38 +241,115 @@ def test_shortcut_hints(page: Page) -> None:
     )
     # Below 1280 px the shorter line; without a short word, the word itself.
     expect(hints.locator(".hints-short")).to_have_text("P keep · X set aside · A keep our pick")
-    left = hints.bounding_box()
+    pill = page.locator("#all-keys")
+    expect(pill).to_have_text("Keys")
+    expect(pill).to_have_class("btn btn-small")
+    line = hints.locator(".hints-long").bounding_box()
+    keys = pill.bounding_box()
     toggle = page.get_by_role("button", name="Dark theme").bounding_box()
-    assert left is not None
-    assert toggle is not None
+    left = hints.bounding_box()
+    assert line is not None and keys is not None
+    assert toggle is not None and left is not None
+    assert line["x"] + line["width"] < keys["x"]  # after the line
     assert left["x"] + left["width"] < toggle["x"]
     assert toggle["x"] + toggle["width"] == pytest.approx(1440 - 22, abs=1)
+    page.evaluate("""async () => (await import("/app/js/shell.js")).setHints()""")
+    expect(hints).to_be_hidden()
+    expect(page.locator("#all-keys")).to_have_count(0)
 
 
-def test_every_photo_in_the_nav(page: Page) -> None:
-    """Sketch L: the last pill, a link to #/photos. With the shell alone every screen is a
-    stand-in ("Coming soon"); the screen itself is tested in test_every_photo.py."""
-    _open(page)
-    pills = page.get_by_role("navigation").get_by_role("link")
-    expect(pills.last).to_have_text("Every photo")
-    expect(pills.last).to_have_attribute("href", "#/photos")
-    pills.last.click()
-    expect(page.locator(".nav-pill[aria-current=page]")).to_have_text("Every photo")
-    expect(page.get_by_role("heading", level=1)).to_have_text("Every photo")
-    expect(page.locator("main")).to_contain_text("Coming soon")
-    expect(page).to_have_title("Every photo · Culler")
+# K15: each screen's lines, long and short.
+HINTS: Final = {
+    "bursts": (
+        "Shortcuts: P keep, X set aside, U clear, 1\N{EN DASH}5 stars, A keep our pick, "
+        "S sharp areas",
+        "P keep · X set aside · U clear · 1\N{EN DASH}5 stars · A our pick · S sharp",
+    ),
+    "copies": (
+        "Shortcuts: P keep, X set aside, U clear, A keep this copy",
+        "P keep · X set aside · U clear · A this copy",
+    ),
+    "soft": (
+        "Shortcuts: P keep anyway, X set aside, U clear, 1\N{EN DASH}5 stars, S sharp areas",
+        "P keep · X set aside · U clear · 1\N{EN DASH}5 stars · S sharp",
+    ),
+    "photos": (
+        "Shortcuts: P keep, X set aside, U clear, 1\N{EN DASH}5 stars",
+        "P keep · X set aside · U clear · 1\N{EN DASH}5 stars",
+    ),
+}
+HINTS["keepers"] = HINTS["photos"]
+# Measured (K15): from 900 to 1279 px no screen's shorter line fits the bar in one row beside
+# the "Keys" pill, so only the pill shows there (hints-keys-only); from 1280 px the long line
+# of Bursts and Soft doesn't fit either, so their short line shows there (hints-short-only).
+KEYS_ONLY: Final = set(HINTS)
+SHORT_ONLY: Final = {"bursts", "soft"}
 
 
-# The most a top bar holds: the longest count on any pill, and the longest shortcut line.
+@pytest.mark.parametrize("name", [*HINTS, "home", "holding"])
+def test_shortcut_hints(page: Page, name: str) -> None:
+    """K15: each screen's lines and the "Keys" pill after them; the top bar is one row at 900,
+    1024, 1279, 1280 and 1440 px, with a line or only the pill where a line would wrap it. Home
+    and the Holding area have no keys."""
+    # Here, not at the top: those modules use this one's tools.
+    from tests.browser.holding_helpers import open_holding
+    from tests.browser.test_bursts import PileWorld, _reference_world
+    from tests.browser.test_stars import ALL
+
+    page.unroute("**/app/js/main.js")  # the real screens, with made-up servers
+    page.set_viewport_size({"width": 1440, "height": 900})
+    hints = page.locator(".hints")
+    if name == "holding":
+        open_holding(page)
+    elif name == "home":
+        PileWorld(page, *_reference_world()).open("home")
+    else:
+        ALL[name](page)
+    if name not in HINTS:
+        round_trip(page)
+        expect(hints).to_be_hidden()
+        expect(page.locator("#all-keys")).to_have_count(0)
+        return
+    long, short = HINTS[name]
+    expect(hints.locator(".hints-long")).to_have_text(long)
+    expect(hints.locator(".hints-short")).to_have_text(short)
+    for width in (1440, 1280, 1279, 1024, 900):
+        page.set_viewport_size({"width": width, "height": 900})
+        wide = width >= 1280
+        expect(page.locator("#all-keys")).to_be_visible()
+        expect(hints.locator(".hints-long")).to_be_visible(visible=wide and name not in SHORT_ONLY)
+        shows_short = name in SHORT_ONLY if wide else name not in KEYS_ONLY
+        expect(hints.locator(".hints-short")).to_be_visible(visible=shows_short)
+        assert page.evaluate(ONE_ROW), width
+        bar = "document.querySelector('.top-bar')"
+        assert page.evaluate(f"{bar}.scrollWidth <= {bar}.clientWidth"), width
+    # The measure: without its class a line would wrap the bar, at 900 and at 1280 px.
+    measure = "(name) => document.querySelector('.hints').classList.toggle(name)"
+    page.evaluate(measure, "hints-keys-only")
+    expect(hints.locator(".hints-short")).to_be_visible()
+    assert not page.evaluate(ONE_ROW)
+    page.evaluate(measure, "hints-keys-only")
+    if name in SHORT_ONLY:
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.evaluate(measure, "hints-short-only")
+        expect(hints.locator(".hints-long")).to_be_visible()
+        assert not page.evaluate(ONE_ROW)
+
+
+# The most a top bar holds: the longest count on any pill, and the longest shortcut lines of
+# the screen (K15): those of Bursts, and on Every photo and Keepers those of the grid.
 LONGEST_BAR: Final = """async ([name, count]) => {
   const { setActive, setHints } = await import("/app/js/shell.js");
   setActive(name, count);
-  setHints(["P", "keep"], ["X", "set aside"], ["A", "keep our pick", "our pick"],
-           ["S", "sharp areas", "sharp"]);
+  const grid = ["photos", "keepers"].includes(name);
+  const keys = [["P", "keep"], ["X", "set aside"], ["U", "clear"], ["1\N{EN DASH}5", "stars"]];
+  if (!grid) keys.push(["A", "keep our pick", "our pick"], ["S", "sharp areas", "sharp"]);
+  setHints(keys, { screen: "Bursts", allKeys: [["P", "keep"]], keysOnly: true,
+                   shortOnly: !grid });
 }"""
 
 ONE_ROW: Final = """() => {
-  const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+  const parts = [".logo", "nav", ".hints", ".top-bar-end > .btn"]
     .map((s) => document.querySelector(s));
   const mids = parts.map((n) => { const b = n.getBoundingClientRect();
                                   return b.top + b.height / 2; });
@@ -449,7 +528,7 @@ NAMES: Final = """async (name) => {
   const { el } = await import("/app/js/dom.js");
   const { setActive, setHints, setScreen } = await import("/app/js/shell.js");
   setActive("bursts", name);
-  setHints(["P", name]);
+  setHints([["P", name]], { screen: "Bursts", allKeys: [["P", name]] });
   setScreen(
     el("section", { class: "card span-7" },
       el("h1", {}, name), el("p", {}, name),
@@ -537,7 +616,7 @@ def test_tab_reaches_everything_with_a_ring(page: Page, scheme: Any) -> None:
     _sample(page)
     ring = {"light": "rgb(45, 105, 255)", "dark": "rgb(143, 176, 255)"}[scheme]
     reached = []
-    for _ in range(len(SCREENS) + 3):
+    for _ in range(len(SCREENS) + 4):
         page.keyboard.press("Tab")
         text, *outline = page.evaluate("""() => {
           const el = document.activeElement;
@@ -556,6 +635,7 @@ def test_tab_reaches_everything_with_a_ring(page: Page, scheme: Any) -> None:
         "Keepers",
         "Holding area",
         "Every photo",
+        "Keys",
         toggle,
         "Keep our pick",
         "Set this one aside",

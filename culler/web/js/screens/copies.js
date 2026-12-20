@@ -19,6 +19,7 @@ import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
 const LABELS = { primary: "Keep this copy, set the others aside" };
+const REST = 200; // ms without an arrow before the copy moved to is looked at closer (K7)
 
 /**
  * Opens the screen, as openBursts does. `render(cards)` puts cards on it. `update({libraries,
@@ -45,6 +46,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   let slid = null; // performance.now() when the set on screen began to slide in
   let marked = null; // {id, at}: the copy marked last, and when (performance.now())
   let closed = false;
+  let resting = 0; // the timer of an arrow's rest (K7)
   const moves = openMotion(); // a mark animates in, the next one slides in
   // The big picture (B6). A file that can't be read says why, if it is on show.
   const previews = openPreviews({ onMessage: (id) => shown === id && draw() });
@@ -73,7 +75,18 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     },
     changed,
   });
-  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepThisCopy });
+  const stopKeys = onKeys(
+    {
+      p: keepShown,
+      x: setShownAside,
+      u: clearShown,
+      a: keepThisCopy,
+      space: fullScreen,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+    },
+    { repeat: ["arrowleft", "arrowright"] },
+  );
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Copies")]);
@@ -101,6 +114,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   function close() {
     closed = true;
     stopKeys();
+    clearTimeout(resting);
     previews.close();
   }
 
@@ -201,6 +215,39 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     loadPreview(id);
   }
 
+  /**
+   * K7: the copy before (-1) or after (1) in the copies card's order, none past either end,
+   * drawn at once; its preview is asked for once no arrow has come for REST ms. ← and → do
+   * this.
+   */
+  function step(direction) {
+    if (closed || state !== "set" || moving || decisions.busy() || loaded !== turn) return;
+    const { set, library } = current;
+    const at = set.photos.findIndex((one) => one.id === shown);
+    const to = at < 0 ? null : set.photos[at + direction];
+    if (!to) return;
+    const followed = document.activeElement?.id === `copy-${shown}`;
+    shown = to.id;
+    draw();
+    const alt = copyCards.altText(to, set, nameOf(library));
+    const place = `${number(at + direction + 1)} of ${number(set.photos.length)}`;
+    arrived(`copy-${to.id}`, followed, `${alt}. ${place}.`);
+    clearTimeout(resting);
+    resting = setTimeout(() => !closed && shown === to.id && loadPreview(to.id), REST);
+  }
+
+  /**
+   * K7: after a move by arrow the focus goes along to `id`, the new photo's button, if it was
+   * on the old one's (`followed`); otherwise it stays and the move is said in `words` (K16).
+   * The button is scrolled into view at once, never smoothly.
+   */
+  function arrived(id, followed, words) {
+    const button = document.getElementById(id);
+    if (followed && button) button.focus({ preventScroll: true });
+    else announce(words);
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+  }
+
   // --- Deciding: marks only, nothing moves on disk -----------------------------------------
 
   /** C7: the copy on show is kept, and the next one without a mark is shown. P does this. */
@@ -211,6 +258,17 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   /** The copy on show is set aside, and the next one without a mark is shown. X does this. */
   function setShownAside() {
     return decisions.decide("set-aside-one", () => markShown("set_aside"));
+  }
+
+  /** K11: the copy on show has no mark again, and stays on show. U and Clear mark do this; for
+   * a copy without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    const photo = state === "set" ? current.set.photos.find((one) => one.id === shown) : null;
+    if (!photo || photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the copy has no mark
   }
 
   /** The copy on show is kept and the others set aside, then the next set slides in. A does
@@ -266,14 +324,32 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
-  /** F12: the copy on show alone, "Our pick" on our pick (F13). Nothing on screen changes. */
+  /** F12: the copy on show alone, "Our pick" on our pick (F13); the keys decide there (K13).
+   * Space does this; with no set on show it is the page's own Space (false: keys.js lets it
+   * through). */
   function fullScreen() {
-    if (state !== "set") return;
+    if (state !== "set") return false;
+    openViewer({
+      ...copyView(),
+      keys: {
+        p: keepShown,
+        x: setShownAside,
+        u: clearShown,
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => (state === "set" ? copyView() : null),
+    });
+    return true;
+  }
+
+  /** The copy on show as the viewer has it. */
+  function copyView() {
     const { set, place: at, total, library } = current;
     const photo = set.photos.find((one) => one.id === shown);
     const pick = (one) => one.id === set.keeper_photo_id;
     const marks = { keep: "kept", set_aside: "set-aside" };
-    openViewer({
+    return {
       photos: [photo],
       chosen: [photo.id],
       title: { place: `${number(at)} of ${number(total)}`, text: copyCards.titleOf(set) },
@@ -283,7 +359,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
         mark: marks[one.mark] ?? null,
       }),
       alt: (one) => copyCards.altText(one, set, nameOf(library)),
-    });
+    };
   }
 
   // --- Drawing ---------------------------------------------------------------------------
@@ -355,6 +431,12 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
         keep: keepShown,
         setAside: setShownAside,
         busy: decisions.busy(),
+        row: cards.starsRow({
+          onClear: clearShown,
+          hasMark: photo.mark !== "none",
+          stars: false, // copies are the same bytes: which file to keep is the decision there
+          busy: decisions.busy(),
+        }),
       }),
       copyCards.spaceCard({
         these,
@@ -400,5 +482,5 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
   }
 
-  return { update, close };
+  return { update, close, step };
 }

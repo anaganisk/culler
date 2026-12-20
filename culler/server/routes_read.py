@@ -48,6 +48,7 @@ After = Annotated[int | None, Query(ge=1, le=_MAX_ID)]
 PhotoLimit = Annotated[int, Query(ge=1, le=500)]
 Month = Annotated[str | None, Query(pattern=r"^(\d{4}-(0[1-9]|1[0-2]))?$")]
 PileLimit = Annotated[int, Query(ge=1, le=100)]
+Stars = Annotated[int | None, Query(ge=0, le=5)]  # 0: none; 1 to 5: at least that many
 
 Show = Literal["all", "keep", "set_aside", "none"]
 
@@ -87,6 +88,7 @@ def photo_json(card: PhotoCard) -> Json:
         "pile_id": card.pile_id,
         "copy_set_id": card.copy_set_id,
         "error": card.error,
+        "rating": card.rating,
     }
 
 
@@ -180,6 +182,7 @@ def router(ctx: ServerContext) -> APIRouter:
         show: Show = "all",
         month: Month = None,
         camera: Annotated[str | None, Query()] = None,
+        stars: Stars = None,
         after: After = None,
         limit: PhotoLimit = 200,
     ) -> Json:
@@ -192,6 +195,8 @@ def router(ctx: ServerContext) -> APIRouter:
                     flag=FLAGS.get(show),
                     month=month,
                     camera=camera,
+                    rating_at_least=stars or None,
+                    no_stars=stars == 0,
                     after=after,
                     limit=limit,
                 )
@@ -207,6 +212,7 @@ def router(ctx: ServerContext) -> APIRouter:
             "no_time": found.no_time,
             "cameras": [{"camera": c, "count": n} for c, n in found.cameras],
             "no_camera": found.no_camera,
+            "ratings": [{"rating": r, "count": n} for r, n in found.ratings],
         }
 
     @api.get("/photos/{photo_id}")

@@ -96,6 +96,7 @@
   /* size */
   --w-dialog: 560px;
   --w-thumb-small: 72px;    /* Compare's chooser thumbnails, in a row */
+  --size-star: 40px;        /* a star button and Clear mark: a decision card's smallest target (§11) */
 
   /* motion */
   --t-mark: 150ms;

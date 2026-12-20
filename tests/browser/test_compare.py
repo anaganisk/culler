@@ -524,6 +524,48 @@ def test_the_screen_behind_stays(page: Page) -> None:
     expect(page.locator("main #compare")).to_be_focused()
 
 
+def test_compare_keys(page: Page) -> None:
+    """K13: in Compare P, X, U, 1 to 5 and the left and right arrows at Fit send nothing and
+    say nothing; the strip says "Close to decide."; at 100% the arrows pan; C closes Compare,
+    and so does Space, the focus back on Compare."""
+    world = _bursts(page, _five(), _plain(9))
+    _open(page, "compare")
+    strip = _viewer(page).locator(".viewer-strip")
+    expect(strip.get_by_text("Close to decide.")).to_be_visible()
+    alts = [img.get_attribute("alt") for img in _viewer(page).locator(".viewer-panel img").all()]
+    said = listen(page)
+    for key in ("p", "x", "u", "1", "2", "3", "4", "5", "ArrowLeft", "ArrowRight", "a", "s"):
+        page.keyboard.press(key)
+    page.wait_for_timeout(300)
+    round_trip(page)
+    assert world.sent == []
+    assert said() == []
+    expect(_viewer(page).locator(".viewer-panel")).to_have_count(4)
+    assert [i.get_attribute("alt") for i in _viewer(page).locator(".viewer-panel img").all()] == (
+        alts
+    )
+    expect(_viewer(page).locator(".toast")).to_have_count(0)
+
+    _zoom(page).click()
+    _all_full(page)
+    start = _fractions(page)
+    page.keyboard.press("ArrowRight")
+    moved = _fractions(page)
+    assert all(b[0] > a[0] for a, b in zip(start, moved, strict=True)), (start, moved)
+
+    page.keyboard.press("c")
+    expect(_viewer(page)).to_have_count(0)
+    expect(page.locator("main #compare")).to_be_focused()
+    page.keyboard.press("c")
+    expect(page.get_by_role("dialog", name="Compare 4 photos")).to_be_visible()
+    page.keyboard.press("Space")
+    expect(_viewer(page)).to_have_count(0)
+    round_trip(page)
+    expect(_viewer(page)).to_have_count(0)
+    expect(page.locator("main #compare")).to_be_focused()
+    assert world.sent == []
+
+
 # --- The reason row ----------------------------------------------------------------------
 
 

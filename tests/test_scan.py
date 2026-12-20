@@ -22,6 +22,7 @@ from tests import held_library
 from tests.fixtures import assert_in_temp
 from tests.fixtures.library import Manifest, build_stub_library
 from tests.held_library import HeldLibrary, nothing_new
+from tests.test_pairing import rate, ratings
 
 small = held_library.small
 
@@ -901,6 +902,43 @@ def test_a_missing_photos_mark_is_not_for_another_file(small: HeldLibrary, tmp_p
     (tmp_path / "IMG.jpg").rename(small.path("IMG.jpg"))
     small.scan()
     assert small.marks() == {"IMG.png": NONE, "IMG.jpg": KEEP}
+
+
+def test_a_rating_survives_a_file_going_away_and_back(small: HeldLibrary, tmp_path: Path) -> None:
+    """Missing meanwhile, and a new photo at its stem: the stars wait for the file, with its
+    mark, and the new photo has none."""
+    small.write("IMG.CR3", "IMG.jpg")
+    small.scan()
+    small.mark("IMG.jpg", KEEP)
+    rate(small, "IMG.jpg", 4)
+    small.path("IMG.jpg").rename(tmp_path / "IMG.jpg")
+    small.path("IMG.CR3").rename(tmp_path / "IMG.CR3")
+    small.scan()
+    small.write("IMG.png")
+    small.scan()
+    assert ratings(small) == {"IMG.png": 0}
+    (tmp_path / "IMG.jpg").rename(small.path("IMG.jpg"))
+    (tmp_path / "IMG.CR3").rename(small.path("IMG.CR3"))
+    small.scan()
+    assert ratings(small) == {"IMG.png": 0, "IMG.jpg": 4, "IMG.CR3": 4}
+    assert small.marks() == {"IMG.png": NONE, "IMG.jpg": KEEP, "IMG.CR3": KEEP}
+    assert nothing_new(small.scan())
+    assert ratings(small) == {"IMG.png": 0, "IMG.jpg": 4, "IMG.CR3": 4}
+
+
+@pytest.mark.parametrize("new", ["img.JPG", "A/IMG.jpg"])
+def test_a_file_spelt_another_way_keeps_its_rating(small: HeldLibrary, new: str) -> None:
+    old = "IMG.jpg" if new == "img.JPG" else "a/IMG.jpg"
+    small.write(old)
+    small.scan()
+    rate(small, old, 2)
+    small.path(old).rename(small.root / "moving.tmp")
+    if "/" in new:
+        small.path("a").rmdir()
+        small.path("A").mkdir()
+    (small.root / "moving.tmp").rename(small.path(new))
+    small.scan()
+    assert ratings(small) == {new: 2}
 
 
 @pytest.mark.parametrize("new", ["img.JPG", "A/IMG.jpg"])

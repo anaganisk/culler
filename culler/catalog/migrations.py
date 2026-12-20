@@ -153,6 +153,11 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE libraries ADD COLUMN sorted INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE scans ADD COLUMN closed_folders INTEGER NOT NULL DEFAULT 0;
     """,
+    # 7: stars, 0 (none) to 5, apart from the mark: a photo set aside may have stars. Every photo
+    # starts with none. Only the catalog has them: no file is written.
+    """
+    ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 5);
+    """,
 )
 
 LATEST = len(MIGRATIONS)

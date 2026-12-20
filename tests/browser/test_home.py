@@ -263,6 +263,7 @@ def _copy(photo_id: int, name: str) -> Json:
         "name": name,
         "folder": "2024",
         "mark": "none",
+        "rating": 0,
         "taken_at": None,
         "camera": None,
         "width": 300,

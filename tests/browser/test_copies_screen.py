@@ -14,7 +14,14 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from culler.server import errors, jobs, routes_decide
-from tests.browser.helpers import a_library, only_failed_requests, picture, round_trip, until
+from tests.browser.helpers import (
+    a_library,
+    answer_rate,
+    only_failed_requests,
+    picture,
+    round_trip,
+    until,
+)
 from tests.browser.shots import SCHEMES, shoot
 from tests.browser.test_bursts import _bar_is_one_row, _shown, _tab_to
 from tests.browser.test_home import _card, _css_of, _job, _listen, _rgb, _texts
@@ -25,8 +32,8 @@ pytestmark = pytest.mark.browser
 Json = dict[str, Any]
 DAY: Final = "2024-11-02"
 LINE: Final = "The same photo, byte for byte, in three places. Keep one and set the others aside."
-HINTS: Final = "Shortcuts: P keep, X set aside, A keep this copy"
-SHORT_HINTS: Final = "P keep · X set aside · A this copy"
+HINTS: Final = "Shortcuts: P keep, X set aside, U clear, A keep this copy"
+SHORT_HINTS: Final = "P keep · X set aside · U clear · A this copy"
 RAW_WHY: Final = "is our pick: it has its RAW file with it."
 INVALID: Final = {"error": {"code": "invalid", "message": errors.INVALID}}
 COPIES_CHANGED: Final = {
@@ -56,6 +63,7 @@ def _copy(
         "name": name,
         "folder": folder,
         "mark": mark,
+        "rating": 0,
         "taken_at": f"{DAY} 07:42:13.250",
         "camera": "Fujifilm X-T5",
         "width": 6240,
@@ -165,6 +173,7 @@ class CopyWorld:
         page.route(re.compile(r"/api/photos/\d+/full$"), self._full)
         page.route("**/api/job", lambda route: route.fulfill(json={"job": self.job}))
         page.route("**/api/photos/mark", self._mark)
+        page.route("**/api/photos/rate", self._rate)
         page.route(re.compile(r"/api/copy-sets/\d+/keep$"), self._keep)
 
     def open(self, screen: str = "copies") -> None:
@@ -360,6 +369,12 @@ class CopyWorld:
             photo["mark"] = body["mark"]
         route.fulfill(json={"changed": len(body["photo_ids"])})
 
+    def _rate(self, route: Route) -> None:
+        """Stars, as the server gives them (helpers.answer_rate); `refusals` first."""
+        self.sent.append(("rate", route.request.post_data_json or {}))
+        if not self._refused(route):
+            answer_rate(route, self._find)
+
     def _keep(self, route: Route) -> None:
         body: Json = route.request.post_data_json or {}
         set_id = int(route.request.url.split("/")[-2])
@@ -503,11 +518,15 @@ def test_the_copies_layout(page: Page) -> None:
     assert page.evaluate("document.documentElement.scrollHeight > innerHeight") is False
     assert max(space[3], up_next[3]) <= 900 - 20
     assert page.evaluate(STICKS_OUT) == []
-    assert page.locator(".hints").inner_text() == HINTS
+    expect(page.locator(".hints-long")).to_have_text(HINTS)
+    expect(page.locator(".hints-long")).to_be_visible()
     assert _bar_is_one_row(page)
 
+    # Below 1280 no line fits one row beside "Keys": only the pill shows (K15, 6e Task 5).
     page.set_viewport_size({"width": 1024, "height": 768})
-    assert page.locator(".hints").inner_text() == SHORT_HINTS
+    expect(page.locator(".hints-short")).to_have_text(SHORT_HINTS)
+    expect(page.locator(".hints > span:visible")).to_have_count(0)
+    expect(page.locator("#all-keys")).to_be_visible()
     assert _bar_is_one_row(page)
     photo, title, copies, decide, space, up_next = _boxes(page).values()
     assert (photo[0], photo[2]) == (22, 1002)
@@ -549,7 +568,7 @@ def test_the_first_set_left_and_its_words(page: Page) -> None:
     expect(title.locator("p:not(.pile-meta)")).to_have_text(LINE)
     expect(page.locator("nav [aria-current=page]")).to_have_text("Copies 58 left")
     expect(page.locator(".hints-long")).to_have_text(HINTS)
-    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "A"])
+    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "U", "A"])
     expect(page.locator(".hints-short")).to_have_text(SHORT_HINTS)
     expect(page.locator("main .pile-photo .pill-pick")).to_have_text("Our pick")
     expect(_reason(page)).to_have_text(f"DSCF2042.JPG {RAW_WHY}")
@@ -655,7 +674,7 @@ def test_choosing_a_copy(page: Page) -> None:
     expect(_big(page)).to_have_attribute("src", "/api/photos/2044/preview")
     expect(_big(page)).to_have_attribute("alt", "DSCF2042.JPG in Wedding copy")
     expect(_reason(page)).to_have_text(other)
-    _rows(page).first.press("Space")
+    _rows(page).first.press("Enter")  # Space opens Full screen wherever the focus is (K9)
     expect(_reason(page)).to_have_text(f"DSCF2042.JPG {RAW_WHY}")
     expect(page.locator("main .pile-photo .pill-pick")).to_have_text("Our pick")
     expect(page.locator("main .copy-row[aria-pressed=true]")).to_have_count(1)
@@ -1367,7 +1386,7 @@ def test_decide_card_hit_targets(page: Page) -> None:
     _world(page).open()
     decide = _card(page, "Decide")
     buttons = decide.get_by_role("button")
-    expect(buttons).to_have_text([KEEP_COPY, "Keep this one", "Set this one aside"])
+    expect(buttons).to_have_text([KEEP_COPY, "Keep this one", "Set this one aside", "Clear mark"])
     for button in buttons.all():
         box = button.bounding_box()
         assert box is not None

@@ -6,7 +6,7 @@ import re
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Browser, Page
+from playwright.sync_api import Browser, Page, expect
 
 from tests.browser.conftest import shell_only
 from tests.browser.helpers import only_failed_requests, until
@@ -193,6 +193,248 @@ def test_keys(page: Page) -> None:
     page.keyboard.press("p")
     page.keyboard.press("x")
     assert pressed(page) == ["p"]
+
+
+KEY_NAMES: Final = """async (events) => {
+  const { keyName, isPlainPress } = await import("/app/js/keys.js");
+  return events.map((init) => {
+    const event = new KeyboardEvent("keydown", init);
+    return [keyName(event), isPlainPress(event)];
+  });
+}"""
+
+LISTEN_TO_NAMES: Final = """async () => {
+  const { keyName, isPlainPress } = await import("/app/js/keys.js");
+  window.named = [];
+  document.addEventListener("keydown", (event) => {
+    if (["Shift", "Control", "Meta", "Alt"].includes(event.key)) return; // held for the next
+    window.named.push([keyName(event), isPlainPress(event)]);
+    event.preventDefault();
+  });
+}"""
+
+
+def test_key_names(page: Page) -> None:
+    """K5: a key's name, the same on any keyboard layout; Shift is still a plain press."""
+    ready(page)
+    page.evaluate(LISTEN_TO_NAMES)
+    for key in ("Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "P", "p", "Shift+1"):
+        page.keyboard.press(key)
+    for combo in ("Control+p", "Meta+x", "Alt+1"):
+        page.keyboard.press(combo)
+    assert page.evaluate("window.named") == [
+        ["space", True],
+        ["arrowleft", True],
+        ["arrowright", True],
+        ["arrowup", True],
+        ["arrowdown", True],
+        ["p", True],
+        ["p", True],
+        ["1", True],
+        ["p", False],
+        ["x", False],
+        ["1", False],
+    ]
+    # Other layouts: Cyrillic, AZERTY's digits without Shift, the number pad.
+    events = [
+        {"key": "з", "code": "KeyP"},
+        {"key": "&", "code": "Digit1"},
+        {"key": "4", "code": "Numpad4"},
+        {"key": "ArrowLeft", "code": "Numpad4"},
+        {"key": "Escape", "code": "Escape"},
+        {"key": "é", "code": "Digit2"},
+    ]
+    assert page.evaluate(KEY_NAMES, events) == [
+        ["p", True],
+        ["1", True],
+        ["4", True],
+        ["arrowleft", True],
+        ["escape", True],
+        ["2", True],
+    ]
+
+
+SET_UP_HELD_KEYS: Final = """async () => {
+  const { onKeys } = await import("/app/js/keys.js");
+  window.pressed = [];
+  window.stop = onKeys(
+    { arrowright: () => window.pressed.push("arrowright"), p: () => window.pressed.push("p") },
+    { repeat: ["arrowright"] },
+  );
+}"""
+
+
+def test_only_named_keys_repeat(page: Page) -> None:
+    """K6: a held arrow runs each time the browser repeats it; a held P only once (U10)."""
+    ready(page)
+    page.evaluate(SET_UP_HELD_KEYS)
+    for _ in range(3):
+        page.keyboard.down("ArrowRight")  # the second and third have `repeat` set
+    page.keyboard.up("ArrowRight")
+    for _ in range(3):
+        page.keyboard.down("p")
+    page.keyboard.up("p")
+    assert pressed(page) == ["arrowright", "arrowright", "arrowright", "p"]
+    page.evaluate("window.stop()")
+
+
+SET_UP_SPACE: Final = """async () => {
+  const { onKeys } = await import("/app/js/keys.js");
+  document.body.insertAdjacentHTML(
+    "beforeend", "<button id='pressme' type='button'>Keep</button><input id='field'>");
+  window.clicks = 0;
+  document.getElementById("pressme").addEventListener("click", () => (window.clicks += 1));
+  window.pressed = [];
+  window.stop = onKeys({ space: () => window.pressed.push("space") });
+}"""
+
+
+def test_space_presses_no_button(page: Page) -> None:
+    """K9: Space runs its binding wherever the focus is but a field, and a focused button is
+    not pressed by it, held or not; Enter still presses the button."""
+    ready(page)
+    page.evaluate(SET_UP_SPACE)
+    page.focus("#pressme")
+    page.keyboard.press("Space")
+    assert pressed(page) == ["space"]
+    assert page.evaluate("window.clicks") == 0
+    for _ in range(3):
+        page.keyboard.down("Space")  # held: one press
+    page.keyboard.up("Space")
+    assert pressed(page) == ["space", "space"]
+    assert page.evaluate("window.clicks") == 0
+    page.keyboard.press("Enter")
+    assert page.evaluate("window.clicks") == 1
+    page.focus("#field")  # a field's own
+    page.keyboard.press("Space")
+    assert page.input_value("#field") == " "
+    assert pressed(page) == ["space", "space"]
+    page.evaluate("window.stop()")
+    page.focus("#pressme")  # unbound: the button is pressed as usual
+    page.keyboard.press("Space")
+    assert page.evaluate("window.clicks") == 2
+
+
+TOAST_IN_A_VIEWER: Final = """async () => {
+  const { toast } = await import("/app/js/ui.js");
+  const { liveRegion } = await import("/app/js/live.js");
+  const viewer = document.createElement("dialog");
+  viewer.className = "viewer";
+  viewer.append(liveRegion());
+  document.body.append(viewer);
+  viewer.showModal();
+  toast("Kept DSCF2042.JPG");
+}"""
+
+
+def test_a_toast_shows_in_an_open_viewer(page: Page) -> None:
+    """K16, question 12 b: a dialog that isn't ui.js's own, such as the viewer, covers the
+    screen: the toast shows inside it and is said in its live region. Once it closes, the
+    toast is on the page again."""
+    ready(page)
+    page.evaluate(TOAST_IN_A_VIEWER)
+    expect(page.locator("dialog.viewer .toast")).to_have_text("Kept DSCF2042.JPG")
+    expect(page.locator("dialog.viewer .live")).to_have_text("Kept DSCF2042.JPG")
+    page.evaluate("document.querySelector('dialog.viewer').close()")
+    expect(page.locator("body > .toast")).to_have_text("Kept DSCF2042.JPG")
+
+
+STUB_SCREEN: Final = """
+  const { openDeciding } = await import("/app/js/deciding.js");
+  const said = [];
+  let item = { photos: [
+    { id: 7, name: "DSCF2042.JPG", mark: "keep", rating: 0 },
+    { id: 8, name: "DSCF2043.JPG", mark: "none", rating: 3 },
+  ] };
+  let shown = 7;
+  const deciding = openDeciding({
+    closed: () => false, moving: () => false, showing: () => true, settled: () => true,
+    item: () => item, photos: (one) => one.photos,
+    setPhotos: (one, photos) => { item = { ...one, photos }; said.push(["setPhotos"]); },
+    shown: () => shown, show: (id) => { shown = id; said.push(["show", id]); },
+    marked: (id) => said.push(["marked", id]),
+    reload: async () => said.push(["reload"]),
+    redraw: () => said.push(["redraw"]),
+    changed: () => said.push(["changed"]),
+  });
+  const toastText = () => document.querySelector(".toast")?.textContent ?? null;
+"""
+
+MARK_SHOWN_STAYS: Final = (
+    "async () => {"
+    + STUB_SCREEN
+    + """
+  await deciding.decide("clear-mark", () => deciding.markShown(
+    "none", (one) => `Cleared the mark on ${one.name}`, { stay: true }));
+  return [said, shown, item.photos.map((one) => one.mark), toastText()];
+}"""
+)
+
+RATE_SHOWN: Final = (
+    "async () => {"
+    + STUB_SCREEN
+    + """
+  const words = (one, n) => (n ? `${n} stars for ${one.name}` : `No stars for ${one.name}`);
+  const result = [];
+  for (const [id, n] of [[7, 4], [8, 3], [7, 5]]) {
+    shown = id;
+    said.length = 0;
+    await deciding.decide(`stars-${n}`, () => deciding.rateShown(n, words));
+    result.push([[...said], shown, item.photos.map((one) => one.rating), toastText()]);
+  }
+  return result;
+}"""
+)
+
+
+def test_mark_shown_can_stay(page: Page) -> None:
+    """K11: with `stay`, the photo on show gets its mark and stays on show."""
+    ready(page)
+    sent: list[Any] = []
+
+    def mark(route: Any) -> None:
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"marked": 1})
+
+    page.route("**/api/photos/mark", mark)
+    said, shown, marks, words = page.evaluate(MARK_SHOWN_STAYS)
+    assert sent == [{"photo_ids": [7], "mark": "none"}]
+    assert said == [["changed"], ["setPhotos"], ["marked", 7], ["redraw"]]
+    assert shown == 7
+    assert marks == ["none", "none"]
+    assert words == "Cleared the mark on DSCF2042.JPG"
+
+
+def test_rate_shown(page: Page, problems: list[str]) -> None:
+    """K12: a number gives the photo on show that many stars, or none when it has them
+    already; the photo stays on show and its words are said. A photo that has gone: its
+    words, and the same place again."""
+    ready(page)
+    sent: list[Any] = []
+    answers: list[tuple[int, dict[str, Any]]] = [(200, {"changed": 1}), (200, {"changed": 1})]
+    answers.append((404, {"error": {"code": "not_found", "message": "No."}}))
+
+    def rate(route: Any) -> None:
+        sent.append(route.request.post_data_json)
+        status, body = answers.pop(0)
+        route.fulfill(status=status, json=body)
+
+    page.route("**/api/photos/rate", rate)
+    four, again, gone = page.evaluate(RATE_SHOWN)
+    assert sent == [
+        {"photo_ids": [7], "rating": 4},
+        {"photo_ids": [8], "rating": 0},  # it had three: the same number clears them
+        {"photo_ids": [7], "rating": 5},
+    ]
+    assert four == [[["changed"], ["setPhotos"], ["redraw"]], 7, [4, 3], "4 stars for DSCF2042.JPG"]
+    assert again == [
+        [["changed"], ["setPhotos"], ["redraw"]],
+        8,
+        [4, 0],
+        "No stars for DSCF2043.JPG",
+    ]
+    assert gone == [[["changed"], ["reload"]], 7, [4, 0], "This photo isn't here any more."]
+    only_failed_requests(problems)  # the 404
 
 
 def test_the_hill_is_the_same_on_any_screen(page: Page) -> None:
@@ -1206,3 +1448,33 @@ def test_caption_of(page: Page) -> None:
         "mark": "set-aside",
     }
     assert caption(2, None) == {"text": "", "kind": "note", "mark": None}
+
+
+FAILING_KEY: Final = """async () => {
+  const { openViewer } = await import("/app/js/viewer.js");
+  const photo = { id: 7, name: "DSCF0007.JPG", folder: "2024", mark: "none", rating: 0,
+                  width: 300, height: 200, has_raw: false, has_thumb: true, error: null };
+  const shown = () => ({ photos: [photo], chosen: [7], title: "Full screen" });
+  window.ran = 0;
+  openViewer({
+    ...shown(),
+    captions: () => ({ text: "DSCF0007", kind: "note", mark: null }),
+    alt: () => "DSCF0007",
+    keys: { p: async () => { window.ran += 1; throw new Error("the screen failed"); } },
+    current: shown,
+  });
+}"""
+
+
+def test_a_key_that_fails_in_the_viewer(page: Page) -> None:
+    """K13: a screen's function that fails in Full screen leaves no error unhandled; the
+    viewer says so in its own words and still shows the screen's photo."""
+    ready(page)
+    page.route("**/api/photos/7/*", lambda route: route.fulfill(body=_picture()))
+    page.evaluate(FAILING_KEY)
+    viewer = page.locator("dialog.viewer[open]")
+    expect(viewer).to_be_visible()
+    page.keyboard.press("p")
+    until(page, lambda: page.evaluate("window.ran") == 1)
+    expect(viewer.locator(".toast")).to_have_text("Something went wrong in Culler. Try again.")
+    expect(viewer.locator(".viewer-panel img")).to_have_attribute("alt", "DSCF0007")

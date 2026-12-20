@@ -22,6 +22,7 @@ import {
   drawWhenFree,
   onHeldDropped,
   renderShell,
+  SCREENS,
   setActive,
   setHints,
   setScreen,
@@ -40,16 +41,47 @@ let later = 0; // timer: another load, while the running job's library isn't kno
 let opened = null; // the screen of OWN that is open (Bursts, Soft, …), while it is open
 
 const AGAIN = 500; // ms, as often as the job is asked for
-/** The screens that draw themselves, with their keys and what is left on their pill. */
+const STARS = ["1–5", "Stars. The same number again clears them"];
+const ROW_ARROWS = "← →"; // on a screen that goes through one photo after another
+const IN_THE_GRID = ["← → ↑ ↓", "Move through the photos"];
+const GRID_KEYS = [
+  ["P", "Keep the selected photo"],
+  ["X", "Set it aside"],
+  ["U", "Clear its mark"],
+  STARS,
+  ["Space", "Full screen"],
+  IN_THE_GRID,
+];
+/**
+ * The screens that draw themselves, with their keys in the top bar and every key in the Keys
+ * dialog (K14, sketch AD), and what is left on their pill. As measured by test_shell.py (K15),
+ * `keysOnly`: from 900 to 1279 px no line fits the top bar beside the "Keys" pill, so only the
+ * pill shows there; `shortOnly`: from 1280 px the long line doesn't fit, so the short one shows.
+ */
 const OWN = {
   bursts: {
     open: openBursts,
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
       ["A", "keep our pick", "our pick"],
       ["S", "sharp areas", "sharp"],
     ],
+    allKeys: [
+      ["P", "Keep the shot on show"],
+      ["X", "Set it aside"],
+      ["U", "Clear its mark"],
+      STARS,
+      ["A", "Keep our pick, set the rest aside"],
+      ["S", "Show sharp areas"],
+      ["Space", "Full screen"],
+      ["C", "Compare"],
+      [ROW_ARROWS, "The shot before or after"],
+    ],
+    keysOnly: true,
+    shortOnly: true,
     left: "left",
   },
   copies: {
@@ -57,8 +89,18 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
       ["A", "keep this copy", "this copy"],
     ],
+    allKeys: [
+      ["P", "Keep the copy on show"],
+      ["X", "Set it aside"],
+      ["U", "Clear its mark"],
+      ["A", "Keep this copy, set the others aside"],
+      ["Space", "Full screen"],
+      [ROW_ARROWS, "The copy before or after"],
+    ],
+    keysOnly: true,
     left: "copies_left",
   },
   soft: {
@@ -66,8 +108,22 @@ const OWN = {
     keys: [
       ["P", "keep anyway", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
       ["S", "sharp areas", "sharp"],
     ],
+    allKeys: [
+      ["P", "Keep the photo on show anyway"],
+      ["X", "Set it aside"],
+      ["U", "Clear its mark"],
+      STARS,
+      ["S", "Show sharp areas"],
+      ["Space", "Full screen"],
+      ["C", "Compare"],
+      [ROW_ARROWS, "The photo before or after"],
+    ],
+    keysOnly: true,
+    shortOnly: true,
     left: "soft_left",
   },
   keepers: {
@@ -75,7 +131,11 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
     ],
+    allKeys: GRID_KEYS,
+    keysOnly: true,
     left: null, // its pill has the kept photos of the library it shows, which it says itself
   },
   holding: {
@@ -88,7 +148,11 @@ const OWN = {
     keys: [
       ["P", "keep"],
       ["X", "set aside"],
+      ["U", "clear"],
+      ["1–5", "stars"],
     ],
+    allKeys: GRID_KEYS,
+    keysOnly: true,
     left: null, // its pill has the photos of the library it shows, which it says itself
   },
 };
@@ -203,7 +267,10 @@ function showOwn(name) {
     setHints();
     opened = own.open({
       render: (cards) => setScreen(...cards),
-      showKeys: (on) => (on ? setHints(...own.keys) : setHints()),
+      showKeys: (on) => {
+        const { keys, allKeys, keysOnly, shortOnly } = own;
+        setHints(on ? keys : [], { screen: SCREENS.get(name), allKeys, keysOnly, shortOnly });
+      },
       changed: refresh, // the counts, and what is left
       showCount: (text) => setActive(name, text),
     });

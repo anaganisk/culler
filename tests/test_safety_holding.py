@@ -48,6 +48,7 @@ from tests import held_library
 from tests import test_safety_plan as tsp
 from tests.fixtures import assert_in_temp
 from tests.held_library import HeldLibrary, nothing_new
+from tests.test_pairing import rate, ratings
 from tests.test_safety_move import (
     SPACES,
     _interrupted,
@@ -1277,6 +1278,39 @@ def test_put_back_a_raw_beside_a_new_jpeg(small: HeldLibrary, mark: int) -> None
     assert small.set_aside_files() == set()
 
 
+def test_a_held_rated_photo_put_back_keeps_its_rating(small: HeldLibrary) -> None:
+    small.write("IMG.CR3", "IMG.jpg", "other.jpg")
+    small.scan()
+    rate(small, "IMG.jpg", 3)
+    photo = small.photo("IMG.jpg")
+    batch = small.hold(photo)
+    assert small.shown(photo).photo.rating == 3  # the Holding area shows it too
+    assert put_back(small.cat, batch).restored == [photo]
+    assert ratings(small) == {"IMG.CR3": 3, "IMG.jpg": 3, "other.jpg": 0}
+    assert nothing_new(small.scan())
+    assert ratings(small) == {"IMG.CR3": 3, "IMG.jpg": 3, "other.jpg": 0}
+
+
+@pytest.mark.parametrize(("raw", "jpeg", "joined"), [(3, 5, 5), (5, 3, 5), (2, 0, 2), (0, 0, 0)])
+def test_put_back_a_rated_raw_beside_a_new_jpeg(
+    small: HeldLibrary, raw: int, jpeg: int, joined: int
+) -> None:
+    """They are one photo at once, with the higher rating."""
+    small.write("IMG.CR3")
+    small.scan()
+    rate(small, "IMG.CR3", raw)
+    held = small.photo("IMG.CR3")
+    batch = small.hold(held)
+    small.write("IMG.jpg")
+    small.scan()
+    rate(small, "IMG.jpg", jpeg)
+    assert put_back(small.cat, batch).restored == [held]
+    assert small.current() == {"IMG.CR3": held, "IMG.jpg": held}
+    assert ratings(small) == {"IMG.CR3": joined, "IMG.jpg": joined}
+    assert nothing_new(small.scan())
+    assert ratings(small) == {"IMG.CR3": joined, "IMG.jpg": joined}
+
+
 def test_put_back_a_jpeg_beside_a_new_png_and_keep_it(small: HeldLibrary, tmp_path: Path) -> None:
     photo, batch = _hold_and_take(small, ("IMG.jpg",), ("IMG.png",))
     png = small.photo("IMG.png")
@@ -1751,6 +1785,26 @@ def test_a_mark_given_after_that_stays_too(small: HeldLibrary) -> None:
     small.mark("IMG.jpg", KEEP)
     small.scan()
     assert small.marks() == {"img.JPG": KEEP}
+
+
+def test_a_rated_copy_spelt_otherwise_lends_its_rating(small: HeldLibrary) -> None:
+    """The very file, catalogued as another photo meanwhile: the higher rating wins."""
+    small.write("IMG.jpg")
+    small.scan()
+    if not small.path("img.JPG").exists():
+        pytest.skip("case-sensitive file system")
+    rate(small, "IMG.jpg", 2)
+    photo = small.photo("IMG.jpg")
+    batch = small.hold(photo)
+    shutil.copy2(small.held_path(batch, "IMG.jpg"), small.path("img.JPG"))
+    small.scan()
+    rate(small, "img.JPG", 4)
+    small.held_path(batch, "IMG.jpg").unlink()
+    small.scan()
+    assert put_back(small.cat, batch).restored == [photo]
+    assert ratings(small) == {"IMG.jpg": 4}
+    small.scan()
+    assert small.current() == {"img.JPG": photo} and ratings(small) == {"img.JPG": 4}
 
 
 def test_recovery_leaves_a_new_file_spelt_otherwise(small: HeldLibrary) -> None:

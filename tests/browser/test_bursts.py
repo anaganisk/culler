@@ -17,6 +17,7 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.helpers import (
     a_library,
+    answer_rate,
     only_failed_requests,
     picture,
     round_trip,
@@ -29,7 +30,9 @@ from tests.browser.test_shell import PAIRS, STICKS_OUT, _luminance
 pytestmark = pytest.mark.browser
 
 Json = dict[str, Any]
-HINTS: Final = "Shortcuts: P keep, X set aside, A keep our pick, S sharp areas"
+HINTS: Final = (
+    "Shortcuts: P keep, X set aside, U clear, 1\N{EN DASH}5 stars, A keep our pick, S sharp areas"
+)
 LINE: Final = "Three shots in just over a second. Keep a favourite and set the others aside."
 DAY: Final = "2024-11-02"
 SORRY: Final = {
@@ -57,6 +60,7 @@ def _photo(
         "name": name,
         "folder": "2024/11",
         "mark": mark,
+        "rating": 0,
         "taken_at": taken,
         "camera": "Fujifilm X-T5",
         "width": 6240,
@@ -187,6 +191,7 @@ class PileWorld:
         self.sent: list[tuple[str, Json]] = []  # marks: ("mark" or "keep-pick {id}", body)
         self.refusals: list[tuple[int, Json]] = []  # answers to the next marks, before any is made
         page.route("**/api/photos/mark", self._mark)
+        page.route("**/api/photos/rate", self._rate)
         page.route(re.compile(r"/api/piles/\d+/keep-pick$"), self._keep_pick)
         self.holding_marks = False  # marks wait, unmade, until `release_marks`
         self.held_marks: list[Route] = []
@@ -370,6 +375,12 @@ class PileWorld:
             self._set(photo_id, body["mark"])
         route.fulfill(json={"changed": len(body["photo_ids"])})
 
+    def _rate(self, route: Route) -> None:
+        """Stars, as the server gives them (helpers.answer_rate); `refusals` first."""
+        self.sent.append(("rate", route.request.post_data_json or {}))
+        if not self._refused(route):
+            answer_rate(route, self._find)
+
     def _keep_pick(self, route: Route) -> None:
         body: Json = route.request.post_data_json or {}
         pile_id = int(route.request.url.split("/")[-2])
@@ -461,18 +472,20 @@ def _per_row(page: Page) -> int:
     return sum(1 for top in tops if abs(top - tops[0]) < 1)
 
 
-SHORT_HINTS: Final = "P keep · X set aside · A our pick · S sharp"
+SHORT_HINTS: Final = "P keep · X set aside · U clear · 1\N{EN DASH}5 stars · A our pick · S sharp"
 
 
 def _hints_seen(page: Page) -> str:
-    return page.locator(".hints").inner_text()
+    """The shortcut line in sight, without the "Keys" pill after it, which is always there."""
+    expect(page.locator("#all-keys")).to_be_visible()
+    return " ".join(page.locator(".hints > span:visible").all_inner_texts())
 
 
 def _bar_is_one_row(page: Page) -> bool:
     """The logo, the nav, the hints and the theme button share one line."""
     return bool(
         page.evaluate("""() => {
-          const parts = [".logo", "nav", ".hints", ".top-bar-end .btn"]
+          const parts = [".logo", "nav", ".hints", ".top-bar-end > .btn"]
             .map((s) => document.querySelector(s)).filter(Boolean);
           const mids = parts.map((n) => { const b = n.getBoundingClientRect();
                                           return b.top + b.height / 2; });
@@ -584,13 +597,15 @@ def test_the_reference_layout(page: Page) -> None:
     assert page.evaluate(STICKS_OUT) == []
 
     assert _per_row(page) == 3
-    assert _hints_seen(page) == HINTS
+    assert _hints_seen(page) == SHORT_HINTS  # the long line doesn't fit beside "Keys" (K15)
     assert _bar_is_one_row(page)
 
     page.set_viewport_size({"width": 1024, "height": 768})
-    # Below 1280 the shorter line, and the top bar stays one row; two shots a row.
-    assert _hints_seen(page) == SHORT_HINTS
-    expect(page.locator(".hints b:visible")).to_have_text(["P", "X", "A", "S"])
+    # Below 1280 the shorter line doesn't fit one row with U and 1-5 in it (K15): the bar keeps
+    # only the keys behind "Keys" (6e Task 5), and stays one row; two shots a row.
+    assert _hints_seen(page) == ""
+    expect(page.locator(".hints b:visible")).to_have_count(0)
+    expect(page.locator(".hints-short")).to_have_text(SHORT_HINTS)
     assert _bar_is_one_row(page)
     assert _per_row(page) == 2
     photo, title, shots, decide, progress, so_far, about, up_next = _boxes(page).values()
@@ -615,10 +630,11 @@ def test_the_reference_layout(page: Page) -> None:
 
 @pytest.mark.parametrize("width", [1279, 1024])
 def test_the_top_bar_stays_one_row(page: Page, width: int) -> None:
-    """User's choice (18 Dec): below 1280 the shorter line, and the top bar is one row."""
+    """User's choice (18 Dec): below 1280 the top bar is one row. Bursts' shorter line doesn't
+    fit it beside "Keys", so only the pill shows there (K15)."""
     _world(page).open()
     page.set_viewport_size({"width": width, "height": 800})
-    assert _hints_seen(page) == SHORT_HINTS
+    assert _hints_seen(page) == ""
     assert _bar_is_one_row(page)
     assert page.evaluate(STICKS_OUT) == []
     fits = "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
@@ -635,7 +651,7 @@ def test_the_first_pile_left_and_its_words(page: Page) -> None:
     expect(title.locator("p:not(.pile-meta)")).to_have_text(LINE)
     expect(page.locator("nav [aria-current=page]")).to_have_text("Bursts 58 left")
     expect(page.locator(".hints-long")).to_have_text(HINTS)
-    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "A", "S"])
+    expect(page.locator(".hints-long b")).to_have_text(["P", "X", "U", "1\N{EN DASH}5", "A", "S"])
     assert _texts(_card(page, "So far")) == [
         "So far", "Kept", "1,094", "Set aside", "603", "Space back", "21.4 GB",
     ]  # fmt: skip
@@ -1542,7 +1558,9 @@ def test_decide_card_hit_targets(page: Page) -> None:
     _world(page).open()
     decide = _card(page, "Decide")
     buttons = decide.get_by_role("button")
-    expect(buttons).to_have_text([KEEP_PICK, "Keep this one", "Set this one aside"])
+    expect(buttons).to_have_text(
+        [KEEP_PICK, "Keep this one", "Set this one aside", "", "", "", "", "", "Clear mark"]
+    )  # five stars, named by aria-label
     for button in buttons.all():
         box = button.bounding_box()
         assert box is not None

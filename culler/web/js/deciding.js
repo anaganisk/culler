@@ -53,8 +53,9 @@ export function openDeciding(screen) {
   const overtaken = (at) => screen.item() !== at || !screen.settled();
 
   /** The photo on show gets `mark`, said in `words(photo, mark)`, and the next one without a
-   * mark is shown. A photo that has gone loads the same place again. */
-  async function markShown(mark, words) {
+   * mark is shown; with `stay`, the photo stays on show (Clear mark). A photo that has gone
+   * loads the same place again. */
+  async function markShown(mark, words, { stay = false } = {}) {
     const at = screen.item();
     const id = screen.shown();
     if (!(await postMark(mark, words))) return;
@@ -63,14 +64,40 @@ export function openDeciding(screen) {
       await screen.reload();
       if (screen.closed() || !screen.showing()) return;
       screen.marked(id);
-      if (screen.shown() === id) screen.show(nextWithoutMark(screen.photos(screen.item()), id));
+      if (!stay && screen.shown() === id) {
+        screen.show(nextWithoutMark(screen.photos(screen.item()), id));
+      }
       screen.redraw();
       return;
     }
     const photos = screen.photos(at).map((one) => (one.id === id ? { ...one, mark } : one));
     screen.setPhotos(at, photos);
     screen.marked(id);
-    if (screen.shown() === id) screen.show(nextWithoutMark(photos, id));
+    if (!stay && screen.shown() === id) screen.show(nextWithoutMark(photos, id));
+    screen.redraw();
+  }
+
+  /**
+   * The photo on show gets `rating` stars, or none if it has that many already, said in
+   * `words(photo, stars)`; it stays on show. A photo that has gone loads the same place again.
+   */
+  async function rateShown(rating, words) {
+    const at = screen.item();
+    const id = screen.shown();
+    const photo = screen.photos(at).find((one) => one.id === id);
+    const stars = photo?.rating === rating ? 0 : rating;
+    if (!(await post404Again("/api/photos/rate", { photo_ids: [id], rating: stars }))) return;
+    screen.changed();
+    toast(words(photo, stars));
+    if (overtaken(at)) {
+      // Asked for again now, it has the stars: whatever was asked for before is left behind.
+      await screen.reload();
+      if (screen.closed() || !screen.showing()) return;
+      screen.redraw();
+      return;
+    }
+    const rated = (one) => (one.id === id ? { ...one, rating: stars } : one);
+    screen.setPhotos(at, screen.photos(at).map(rated));
     screen.redraw();
   }
 
@@ -124,8 +151,19 @@ export function openDeciding(screen) {
   async function postMark(mark, words) {
     const id = screen.shown();
     const photo = screen.photos(screen.item()).find((one) => one.id === id);
+    if (!(await post404Again("/api/photos/mark", { photo_ids: [id], mark }))) return false;
+    screen.changed();
+    toast(words(photo, mark));
+    return true;
+  }
+
+  /**
+   * POSTs `body` to `path`, for the photo on show. True if it was done and the screen is still
+   * open; false if not. A photo that has gone (404): its words, and the same place again.
+   */
+  async function post404Again(path, body) {
     try {
-      await post("/api/photos/mark", { photo_ids: [id], mark });
+      await post(path, body);
     } catch (error) {
       if (!(error instanceof ApiError && error.status === 404) || screen.closed()) throw error;
       toast(PHOTO_GONE);
@@ -133,11 +171,8 @@ export function openDeciding(screen) {
       await screen.reload();
       return false;
     }
-    if (screen.closed()) return false;
-    screen.changed();
-    toast(words(photo, mark));
-    return true;
+    return !screen.closed();
   }
 
-  return { decide, markShown, markAndMoveOn, keepAll, busy: () => deciding };
+  return { decide, markShown, rateShown, markAndMoveOn, keepAll, busy: () => deciding };
 }

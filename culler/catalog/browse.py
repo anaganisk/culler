@@ -116,6 +116,7 @@ class PhotoCard:
     name: str
     folder: str
     flag: int
+    rating: int  # stars, 0 (none) to 5
     taken_at: str | None
     camera: str | None
     width: int | None
@@ -334,7 +335,7 @@ def _cards_from(
     copies = _groups_of(conn, ids, "copy_members", "copy_set_id")
     out: dict[int, PhotoCard] = {}
     for r in conn.execute(
-        f"SELECT id, library_id, folder, key, flag FROM photos WHERE id IN {_IDS}", (ids,)
+        f"SELECT id, library_id, folder, key, flag, rating FROM photos WHERE id IN {_IDS}", (ids,)
     ):
         pid = int(r["id"])
         mine = files.get(pid, [])
@@ -345,6 +346,7 @@ def _cards_from(
             name=main_name(mine) if mine else str(r["key"]),
             folder=original(str(r["folder"])),  # a held photo may have given it up
             flag=int(r["flag"]),
+            rating=int(r["rating"]),
             taken_at=a["taken_at"] if a else None,
             camera=a["camera"] if a else None,
             width=a["width"] if a else None,
@@ -433,16 +435,23 @@ def photos_page(
     flag: int | None = None,
     month: str | None = None,
     camera: str | None = None,
+    rating_at_least: int | None = None,
+    no_stars: bool = False,
     after: int | None = None,
     limit: int,
 ) -> PhotoPage:
     """Current photos by capture time, then id; photos without a time come last. `month` is
-    `YYYY-MM` and `camera` exact text; `""` for either means the photos without one. `after`
-    may have left the list since. Raises NotFound if it isn't a photo of this library."""
+    `YYYY-MM` and `camera` exact text; `""` for either means the photos without one. Only those
+    with `rating_at_least` stars or more, or with none if `no_stars`. `after` may have left the
+    list since. Raises NotFound if it isn't a photo of this library."""
     where = f"p.library_id = ? AND {CURRENT_SQL}"
     args: tuple[int | str, ...] = (library_id,)
     if flag is not None:
         where, args = f"{where} AND p.flag = ?", (*args, flag)
+    if rating_at_least is not None:
+        where, args = f"{where} AND p.rating >= ?", (*args, rating_at_least)
+    if no_stars:
+        where = f"{where} AND p.rating = 0"
     with one_moment(conn):
         start = ("", 0)
         if after is not None:
@@ -473,26 +482,30 @@ class PhotoFilters:
     no_time: int
     cameras: tuple[tuple[str, int], ...]  # most photos first, then by name
     no_camera: int
+    ratings: tuple[tuple[int, int], ...]  # (stars, photos) for 0 to 5, each of them
 
 
 def photo_filters(
     conn: sqlite3.Connection, library_id: int, *, flag: int | None = None
 ) -> PhotoFilters:
-    """The months and cameras of a library's current photos (only those with this mark, if
-    `flag` is given), and how many have none. A time with no real month counts as no time."""
+    """The months, cameras and stars of a library's current photos (only those with this mark,
+    if `flag` is given), and how many have no month or camera. A time with no real month counts
+    as no time."""
     marked = "" if flag is None else "AND p.flag = ?"
     args = (library_id,) if flag is None else (library_id, flag)
     with one_moment(conn):
         found = conn.execute(
-            f"SELECT CASE WHEN {_HAS_MONTH} THEN substr(at, 1, 7) END, camera, count(*) "
-            f"FROM (SELECT {_AT} AS at, {_CAMERA} AS camera FROM {_FROM_PICK} "
-            f"WHERE p.library_id = ? AND {CURRENT_SQL} {marked}) GROUP BY 1, 2",
+            f"SELECT CASE WHEN {_HAS_MONTH} THEN substr(at, 1, 7) END, camera, rating, count(*) "
+            f"FROM (SELECT {_AT} AS at, {_CAMERA} AS camera, p.rating FROM {_FROM_PICK} "
+            f"WHERE p.library_id = ? AND {CURRENT_SQL} {marked}) GROUP BY 1, 2, 3",
             args,
         ).fetchall()
     months: dict[str, int] = {}
     cameras: dict[str, int] = {}
+    ratings = dict.fromkeys(range(6), 0)
     no_time = no_camera = 0
-    for month, camera, n in found:
+    for month, camera, rating, n in found:
+        ratings[int(rating)] += int(n)
         if month is None:
             no_time += int(n)
         else:
@@ -506,6 +519,7 @@ def photo_filters(
         no_time=no_time,
         cameras=tuple(sorted(cameras.items(), key=lambda c: (-c[1], c[0]))),
         no_camera=no_camera,
+        ratings=tuple(ratings.items()),
     )
 
 

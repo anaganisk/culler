@@ -19,6 +19,8 @@ import * as cards from "./pile_cards.js";
 import { problem } from "./problem.js";
 
 const NO_SHARP_AREAS = "Culler has no sharp areas for this photo.";
+const REST = 200; // ms without an arrow before the shot moved to is looked at closer (K7)
+const ARROWS = ["arrowleft", "arrowright"];
 
 /**
  * Opens the screen. `render(cards)` puts cards on it. `update({libraries, job})` gives it the
@@ -46,6 +48,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
   let shotsKept = null; // {key, card}: the shots card, kept while the pile looks the same
+  let resting = 0; // the timer of an arrow's rest (K7)
   // The sharp areas (B9), off at the start, and the details of the photo on show.
   const sharp = openSharpView({ isShown: (id) => shown === id, redraw: () => draw() });
   const moves = openMotion(); // a mark animates in, the next one slides in
@@ -77,7 +80,21 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     },
     changed,
   });
-  const stopKeys = onKeys({ p: keepShown, x: setShownAside, a: keepOurPick, s: toggleSharp });
+  const stopKeys = onKeys(
+    {
+      p: keepShown,
+      x: setShownAside,
+      u: clearShown,
+      ...cards.starKeys(rateShown),
+      a: keepOurPick,
+      s: toggleSharp,
+      space: fullScreen,
+      c: compareShown,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+    },
+    { repeat: ARROWS },
+  );
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Bursts")]);
@@ -106,6 +123,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   function close() {
     closed = true;
     stopKeys();
+    clearTimeout(resting);
     sharp.close();
     previews.close();
   }
@@ -208,6 +226,38 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     lookCloser(id);
   }
 
+  /**
+   * K7: the shot before (-1) or after (1) in the shots card's order, none past either end. It
+   * is drawn at once with its thumbnail; its preview and details are asked for once no arrow
+   * has come for REST ms, so a held arrow asks for those of one shot. ← and → do this.
+   */
+  function step(direction) {
+    if (closed || state !== "pile" || moving || decisions.busy() || loaded !== turn) return;
+    const { photos, pick_photo_id: pick } = pile.pile;
+    const at = photos.findIndex((one) => one.id === shown);
+    const to = at < 0 ? null : photos[at + direction];
+    if (!to) return;
+    const followed = document.activeElement?.id === `shot-${shown}`;
+    shown = to.id;
+    draw();
+    const place = `${number(at + direction + 1)} of ${number(photos.length)}`;
+    arrived(`shot-${to.id}`, followed, `${cards.altText(to, pick)}. ${place}.`);
+    clearTimeout(resting);
+    resting = setTimeout(() => !closed && shown === to.id && lookCloser(to.id), REST);
+  }
+
+  /**
+   * K7: after a move by arrow the focus goes along to `id`, the new photo's button, if it was
+   * on the old one's (`followed`); otherwise it stays and the move is said in `words` (K16).
+   * The button is scrolled into view at once, never smoothly.
+   */
+  function arrived(id, followed, words) {
+    const button = document.getElementById(id);
+    if (followed && button) button.focus({ preventScroll: true });
+    else announce(words);
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+  }
+
   // --- Deciding: marks only, nothing moves on disk -----------------------------------------
 
   /** B5: the shot on show is kept, and the next one without a mark is shown. P does this. */
@@ -218,6 +268,22 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   /** The shot on show is set aside, and the next one without a mark is shown. X does this. */
   function setShownAside() {
     return decisions.decide("set-aside-one", () => markShown("set_aside"));
+  }
+
+  /** K11: the shot on show has no mark again, and stays on show. U and Clear mark do this; for
+   * a shot without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    const photo = state === "pile" ? pile.pile.photos.find((one) => one.id === shown) : null;
+    if (!photo || photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the shot has no mark
+  }
+
+  /** K12: `n` stars for the shot on show, none if it has `n` already. 1 to 5 do this. */
+  function rateShown(n) {
+    return decisions.decide(`stars-${n}`, () => decisions.rateShown(n, cards.starsSaid));
   }
 
   /** Our pick is kept and the rest set aside, then the next pile slides in. A does this. */
@@ -273,11 +339,12 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
-  // --- Full screen and Compare (F12, F13): look only ---------------------------------------
+  // --- Full screen and Compare (F12, F13) -------------------------------------------------
 
-  /** Full screen: the shot on show, with the rest of the pile to add from. */
+  /** Full screen: the shot on show, with the rest of the pile to add from. Space does this;
+   * with no pile on show it is the page's own Space (false: keys.js lets it through). */
   function fullScreen() {
-    openPile(() => [shown]);
+    return openPile(() => [shown]);
   }
 
   /** Compare: our pick, the shot on show, then the pile's order, up to 4. */
@@ -285,16 +352,39 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     openPile((photos) => photos.slice(0, 4).map((photo) => photo.id));
   }
 
-  /** The viewer on the pile on screen: its photos in that order, B4's captions. */
+  /** K10: C is Compare where its pill is, with two shots or more. */
+  function compareShown() {
+    if (state === "pile" && pile.pile.photos.length > 1) compare();
+  }
+
+  /** The viewer on the pile on screen. With one shot shown, the keys decide there (K13).
+   * False with no pile on screen. */
   function openPile(choose) {
-    if (closed || state !== "pile") return;
+    if (closed || state !== "pile") return false;
+    openViewer({
+      ...pileView(choose),
+      keys: {
+        p: keepShown,
+        x: setShownAside,
+        u: clearShown,
+        ...cards.starKeys(rateShown),
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => (state === "pile" ? pileView(() => [shown]) : null),
+    });
+    return true;
+  }
+
+  /** The pile on screen as the viewer has it: its photos in that order, B4's captions. */
+  function pileView(choose) {
     const { pile: current, place: at, total } = pile;
     const first = new Set([current.pick_photo_id, shown]);
     const photos = [
       ...[...first].map((id) => current.photos.find((photo) => photo.id === id)).filter(Boolean),
       ...current.photos.filter((photo) => !first.has(photo.id)),
     ];
-    openViewer({
+    return {
       photos,
       chosen: choose(photos),
       title: {
@@ -303,7 +393,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       },
       captions: (photo) => cards.captionOf(photo, current),
       alt: (photo) => cards.altText(photo, current.pick_photo_id),
-    });
+    };
   }
 
   // --- Drawing ---------------------------------------------------------------------------
@@ -380,6 +470,13 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
         keep: keepShown,
         setAside: setShownAside,
         busy: decisions.busy(),
+        row: cards.starsRow({
+          rating: photo.rating,
+          onRate: rateShown,
+          onClear: clearShown,
+          hasMark: photo.mark !== "none",
+          busy: decisions.busy(),
+        }),
       }),
       progressCard({
         piles: sum("piles"),
@@ -398,11 +495,17 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
   }
 
   /**
-   * The same card while the pile and its marks and notes are the same, so the shots stay where
+   * The same card while the pile and its marks, stars and notes are the same, so the shots stay where
    * they were scrolled to and keep the pointer: only which one is on show changes.
    */
   function shotsCard(current) {
-    const look = current.photos.map(({ id, mark, note, has_thumb }) => [id, mark, note, has_thumb]);
+    const look = current.photos.map(({ id, mark, rating, note, has_thumb }) => [
+      id,
+      mark,
+      rating,
+      note,
+      has_thumb,
+    ]);
     const key = JSON.stringify([current.id, look]);
     if (shotsKept?.key !== key) {
       shotsKept = { key, card: cards.shotsCard({ pile: current, shown, onChoose: choose }) };
@@ -451,5 +554,5 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
   }
 
-  return { update, close };
+  return { update, close, step };
 }

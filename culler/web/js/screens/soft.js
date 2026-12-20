@@ -41,6 +41,7 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   let state = null; // "photo", "not known", "none", "done" or "problem"; null until loaded
   let failure = null; // the ApiError of "problem"
   let turn = 0; // counts loads: only the last one counts
+  let loaded = 0; // the turn of the last load that ended: below `turn`, one is under way
   let moving = false; // Back or Next photo is under way
   let slid = null; // performance.now() when the photo on screen began to slide in
   let closed = false;
@@ -63,16 +64,34 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     showing: () => state === "photo",
     item: () => current?.photo ?? null,
     photos: (item) => [item],
+    setPhotos: (item, [photo]) => (current = { ...current, photo }),
     shown: shownId,
+    show: () => {}, // U and the stars leave the photo on show (K11, K12)
+    marked: () => {},
+    settled: () => loaded === turn,
     reload: () => load(place),
     leaving: () => {
       const { from, to } = walk.next();
       return { from, target: to ?? place };
     },
     moveOn: (target, from) => move(target, { from, slide: true }),
+    redraw: () => draw(),
     changed,
   });
-  const stopKeys = onKeys({ p: keepAnyway, x: setAside, s: toggleSharp });
+  const stopKeys = onKeys(
+    {
+      p: keepAnyway,
+      x: setAside,
+      u: clearShown,
+      ...cards.starKeys(rateShown),
+      s: toggleSharp,
+      space: fullScreen,
+      c: compare,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+    },
+    { repeat: ["arrowleft", "arrowright"] },
+  );
   const thisYear = new Date().getFullYear();
 
   render([el("h1", { class: "visually-hidden" }, "Soft")]);
@@ -124,12 +143,14 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       if (mine !== turn || closed) return;
+      loaded = mine;
       state = "problem";
       failure = error;
       draw();
       return;
     }
     if (mine !== turn || closed) return;
+    loaded = mine;
     const before = current;
     if (!found) {
       current = null;
@@ -177,14 +198,21 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   }
 
   function nextPhoto() {
-    if (moving || decisions.busy() || !next) return;
+    if (moving || decisions.busy() || !next) return undefined;
     const { from, to } = walk.next();
-    move(to, { from });
+    return move(to, { from });
   }
 
   function back() {
-    if (moving || decisions.busy() || !walk.history.length) return;
-    move(walk.back(), { exact: true });
+    if (moving || decisions.busy() || !walk.history.length) return undefined;
+    return move(walk.back(), { exact: true });
+  }
+
+  /** ← is Back and → is Next photo, as the two buttons: only with a photo on screen. Settles
+   * once the photo is there (Full screen follows it, K13). */
+  function step(direction) {
+    if (state !== "photo") return undefined;
+    return direction < 0 ? back() : nextPhoto();
   }
 
   function goThroughAgain() {
@@ -202,6 +230,21 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   /** S8: the photo on show is set aside, then the next one slides in. X does this. */
   function setAside() {
     return decisions.decide("set-aside-one", () => mark("set_aside"));
+  }
+
+  /** K11: the photo on show has no mark again, and stays on show. U and Clear mark do this;
+   * for a photo without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    if (state !== "photo" || current.photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the photo has no mark
+  }
+
+  /** K12: `n` stars for the photo on show, none if it has `n` already. 1 to 5 do this. */
+  function rateShown(n) {
+    return decisions.decide(`stars-${n}`, () => decisions.rateShown(n, cards.starsSaid));
   }
 
   /** "Kept DSCF2041", "Set aside DSCF2041" (B10). */
@@ -226,30 +269,46 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     previews.load(id);
   }
 
-  // --- Full screen and Compare (F12, F13): look only ---------------------------------------
+  // --- Full screen and Compare (F12, F13) -------------------------------------------------
 
   /** S2: the sharpest of the soft photo's pile, or null when it is alone (or has none). */
   function sharpestOf(photo) {
     return photo.why === "pile" ? (photo.sharpest ?? null) : null;
   }
 
-  /** Full screen: the soft photo alone. */
+  /** Full screen: the soft photo alone; the keys decide there, and it follows the screen on
+   * to the next one (K13). Space does this; with no photo on show it is the page's own Space
+   * (false: keys.js lets it through). */
   function fullScreen() {
-    if (closed || state !== "photo") return;
-    openSoftViewer([current.photo]);
+    if (closed || state !== "photo") return false;
+    openViewer({
+      ...softView([current.photo]),
+      keys: {
+        p: keepAnyway,
+        x: setAside,
+        u: clearShown,
+        ...cards.starKeys(rateShown),
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => (state === "photo" ? softView([current.photo]) : null),
+    });
+    return true;
   }
 
-  /** Compare: the soft photo beside the sharpest of its pile; no chooser. */
+  /** Compare: the soft photo beside the sharpest of its pile; no chooser. C does this, only
+   * where the pill is (K10). */
   function compare() {
     if (closed || state !== "photo") return;
     const sharpest = sharpestOf(current.photo);
-    if (sharpest) openSoftViewer([current.photo, sharpest]);
+    if (sharpest) openViewer(softView([current.photo, sharpest]));
   }
 
-  function openSoftViewer(photos) {
+  /** The soft photo on show, and the sharpest with it for Compare, as the viewer has them. */
+  function softView(photos) {
     const { photo: soft, place: at, total } = current;
     const isSoft = (one) => one.id === soft.id;
-    openViewer({
+    return {
       photos,
       chosen: photos.map((one) => one.id),
       title: { place: `${number(at)} of ${number(total)}`, text: softCards.titleOf(soft) },
@@ -259,7 +318,7 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
         kind: "note",
       }),
       alt: (one) => (isSoft(one) ? softCards.altText(one) : sharpestAlt(one)),
-    });
+    };
   }
 
   /** "DSCF2042, the sharpest", as the why card says it, then ", kept" or ", set aside". */
@@ -335,6 +394,13 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
         keep: keepAnyway,
         setAside,
         busy: decisions.busy(),
+        row: cards.starsRow({
+          rating: photo.rating,
+          onRate: rateShown,
+          onClear: clearShown,
+          hasMark: photo.mark !== "none",
+          busy: decisions.busy(),
+        }),
       }),
       progressCard({
         piles: sum("soft"),
@@ -384,5 +450,5 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     return el("a", { class: "btn", href: "#/holding" }, "Go to the Holding area");
   }
 
-  return { update, close };
+  return { update, close, step };
 }

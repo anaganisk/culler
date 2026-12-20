@@ -1,4 +1,5 @@
-"""Photo flags: Keep, none, Set aside (stored in `photos.flag`)."""
+"""Photo flags: Keep, none, Set aside (stored in `photos.flag`); and stars, 0 to 5
+(`photos.rating`), which are apart from them."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from culler.catalog import browse
 from culler.catalog.db import Catalog
 from culler.catalog.flags import KEEP as KEEP  # `as`: other modules import them from here
+from culler.catalog.flags import MOST_STARS, NO_STARS
 from culler.catalog.flags import NONE as NONE
 from culler.catalog.flags import SET_ASIDE as SET_ASIDE
 
@@ -66,6 +68,29 @@ def mark_photos(catalog: Catalog, photo_ids: Iterable[int], flag: int) -> int:
         return conn.execute(
             "UPDATE photos SET flag = ? WHERE id IN (SELECT value FROM json_each(?)) AND flag != ?",
             (flag, ids, flag),
+        ).rowcount
+
+
+def rate_photos(catalog: Catalog, photo_ids: Iterable[int], rating: int) -> int:
+    """Give photos the user can see this many stars (0 for none), all or none of them. Their
+    marks stay as they are. Returns how many changed. Raises browse.NotFound if any is unknown,
+    gone or in the holding area."""
+    if not NO_STARS <= rating <= MOST_STARS:
+        raise ValueError(f"Not a rating: {rating}")
+    wanted = set(photo_ids)
+    ids = json.dumps(list(wanted))
+    with catalog.write() as conn:
+        found = conn.execute(
+            "SELECT count(*) FROM photos p WHERE p.id IN (SELECT value FROM json_each(?)) "
+            f"AND {browse.CURRENT_SQL}",
+            (ids,),
+        ).fetchone()[0]
+        if found != len(wanted):
+            raise browse.NotFound("Not every photo is there to rate")
+        return conn.execute(
+            "UPDATE photos SET rating = ? WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND rating != ?",
+            (rating, ids, rating),
         ).rowcount
 
 

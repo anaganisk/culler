@@ -45,6 +45,8 @@ const SHOWS = [
 const NOTHING = "No photos match these filters.";
 const NONE = "No photos found.";
 const CHOOSE = "Choose a photo to see it here.";
+const REST = 200; // ms without an arrow before the photo moved to is looked at closer (K7)
+const ARROWS = ["arrowleft", "arrowright", "arrowup", "arrowdown"];
 
 /**
  * What tells Every photo and Keepers apart. `title`: the heading. `show`: the mark every
@@ -91,11 +93,22 @@ function monthName(month) {
   return `${MONTHS[Number(n) - 1]} ${year}`;
 }
 
-/** ["kept"] or ["set aside"]: the user's mark, in words. */
+/** The Stars filter's words for `stars` (sketch AC): "5 stars", "4 stars or more", … */
+function starsChoice(stars) {
+  if (stars === 0) return "No stars";
+  if (stars === 5) return "5 stars";
+  return `${cards.starWords(stars)} or more`;
+}
+
+/** ["kept", "4 stars"]: the user's mark and stars, in words. */
 function states(photo) {
-  if (photo.mark === "keep") return ["kept"];
-  if (photo.mark === "set_aside") return ["set aside"];
-  return [];
+  const mark = { keep: "kept", set_aside: "set aside" }[photo.mark];
+  return [mark, cards.starWords(photo.rating)].filter(Boolean);
+}
+
+/** "DSCF2042.JPG, kept, 4 stars": the selected photo's picture, in words. */
+function altOf(photo) {
+  return [photo.name, ...states(photo)].join(", ");
 }
 
 /** Every photo: every photo of the library shown, with the Show filter. */
@@ -128,7 +141,8 @@ export function openPhotoGrid({
   let library = null; // the id of the one shown
   let seen = null; // its id and last scan, when its page was loaded: a new scan loads it again
   let named = null; // the libraries' ids and names, as the cards show them
-  let filters = { month: null, camera: null, show: view.show ?? "all" }; // null: any; "": none
+  // null: any; "": none. `stars`: 0 none, 1 to 5 at least that many.
+  let filters = { month: null, camera: null, stars: null, show: view.show ?? "all" };
   let found = null; // GET /photo-filters for the library shown, once it is there
   let cursors = [null]; // the `after` of every page up to the one on screen; null for the first
   let page = null; // on screen: {photos, next, total}, the same object until it changes
@@ -141,6 +155,7 @@ export function openPhotoGrid({
   let tiles = new Map(); // photo id -> its tile's list item
   let marked = null; // {id, at}: the photo marked last, and when (performance.now())
   let closed = false;
+  let resting = 0; // the timer of an arrow's rest (K7)
   const details = new Map(); // photo id -> GET /api/photos/{id}, for B7's files
   const asking = new Set(); // photo ids whose details are on their way
   let scans = 0; // counts new scans and libraries: details asked for before one are left behind
@@ -166,7 +181,20 @@ export function openPhotoGrid({
     redraw: draw,
     changed,
   });
-  const stopKeys = onKeys({ p: keep, x: setAside });
+  const stopKeys = onKeys(
+    {
+      p: keep,
+      x: setAside,
+      u: clearShown,
+      ...cards.starKeys(rateShown),
+      space: fullScreenSelected,
+      arrowleft: () => step(-1),
+      arrowright: () => step(1),
+      arrowup: () => stepRow(-1),
+      arrowdown: () => stepRow(1),
+    },
+    { repeat: ARROWS },
+  );
 
   render([el("h1", { class: "visually-hidden" }, view.title)]);
 
@@ -203,6 +231,7 @@ export function openPhotoGrid({
   function close() {
     closed = true;
     stopKeys();
+    clearTimeout(resting);
     previews.close();
   }
 
@@ -214,6 +243,7 @@ export function openPhotoGrid({
     if (filters.show !== "all") query.set("show", filters.show);
     if (filters.month !== null) query.set("month", filters.month);
     if (filters.camera !== null) query.set("camera", filters.camera);
+    if (filters.stars !== null) query.set("stars", filters.stars);
     if (cursors.at(-1) !== null) query.set("after", cursors.at(-1));
     query.set("limit", PAGE);
     return `/api/libraries/${library}/photos?${query}`;
@@ -346,6 +376,53 @@ export function openPhotoGrid({
     previews.load(id);
   }
 
+  /** K8: the photo before (-1) or after (1) on the page. ← and → do this. */
+  function step(direction) {
+    moveBy(direction);
+  }
+
+  /** K8: the photo a row up (-1) or down (1), the row as the tiles are laid out. ↑ and ↓ do
+   * this. */
+  function stepRow(direction) {
+    if (state !== "page" || !page.photos.length) return;
+    const items = [...tileList.children];
+    const row = items.filter((item) => item.offsetTop === items[0].offsetTop).length;
+    moveBy(direction * Math.max(1, row));
+  }
+
+  /**
+   * K7, K8: the photo `by` places on, on this page only: none before its first or after its
+   * last, and no page turn. With none selected, the first. It is drawn at once with its
+   * thumbnail; its preview and details are asked for once no arrow has come for REST ms, so a
+   * held arrow asks for those of one photo. While a page loads or a mark is made, nothing.
+   */
+  function moveBy(by) {
+    if (closed || state !== "page" || loaded !== turn || decisions.busy()) return;
+    const photos = page.photos;
+    const at = photos.findIndex((one) => one.id === selected);
+    const to = at < 0 ? photos[0] : photos[at + by];
+    if (!to) return;
+    const followed = document.activeElement?.id === `tile-${selected}`;
+    selected = to.id;
+    draw();
+    const place = `${number(photos.indexOf(to) + 1)} of ${number(photos.length)}`;
+    arrived(`tile-${to.id}`, followed, `${altOf(to)}. ${place}.`);
+    clearTimeout(resting);
+    resting = setTimeout(() => !closed && selected === to.id && lookCloser(to.id), REST);
+  }
+
+  /**
+   * K7: after a move by arrow the focus goes along to `id`, the new photo's button, if it was
+   * on the old one's (`followed`); otherwise it stays and the move is said in `words` (K16).
+   * The button is scrolled into view at once, never smoothly.
+   */
+  function arrived(id, followed, words) {
+    const button = document.getElementById(id);
+    if (followed && button) button.focus({ preventScroll: true });
+    else announce(words);
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+  }
+
   /** B7's files come with the photo on its own. Until then, or if it can't be had, the lines
    * are those the page has. An answer asked for before a new scan is left behind, and the
    * files are asked for again if the photo is still selected (as bursts.js does). */
@@ -385,6 +462,26 @@ export function openPhotoGrid({
   /** The selected photo is set aside. X does this. */
   function setAside() {
     return decisions.decide("set-aside-one", () => decisions.markShown("set_aside", words));
+  }
+
+  /** K11: the selected photo has no mark again, and stays selected. U and Clear mark do this;
+   * for a photo without a mark they do nothing and say nothing. */
+  async function clearShown() {
+    const photo = state === "page" ? page.photos.find((one) => one.id === selected) : null;
+    if (!photo || photo.mark === "none") return;
+    await decisions.decide("clear-mark", () =>
+      decisions.markShown("none", cards.clearedWords, { stay: true }),
+    );
+    draw(); // Clear mark is off again, now that the photo has no mark
+  }
+
+  /** K12: `n` stars for the selected photo, none if it has `n` already. 1 to 5 do this. The
+   * Stars filter's counts are asked for again (`filterTurn` leaves an older answer behind). */
+  function rateShown(n) {
+    return decisions.decide(`stars-${n}`, async () => {
+      await decisions.rateShown(n, cards.starsSaid);
+      if (!closed) loadFilters();
+    });
   }
 
   // --- Drawing -----------------------------------------------------------------------------
@@ -438,7 +535,10 @@ export function openPhotoGrid({
 
   const nameOf = (id) => all.find((one) => one.id === id)?.name ?? "";
   const isFiltered = () =>
-    filters.month !== null || filters.camera !== null || filters.show !== (view.show ?? "all");
+    filters.month !== null ||
+    filters.camera !== null ||
+    filters.stars !== null ||
+    filters.show !== (view.show ?? "all");
 
   function gridCard() {
     const head = el(
@@ -473,7 +573,7 @@ export function openPhotoGrid({
     if (!photo) {
       return el("section", { class: look }, heading, el("p", { class: "note" }, CHOOSE));
     }
-    const alt = [photo.name, ...states(photo)].join(", ");
+    const alt = altOf(photo);
     const pill = cards.markPill(photo);
     const since = marked?.id === photo.id ? marked.at : null;
     if (pill) moves.inMotion(pill, "just-marked", since, "--t-mark");
@@ -482,7 +582,7 @@ export function openPhotoGrid({
       const busy = decisions.busy() === id ? "true" : null;
       return el("button", { class: kind, id, type: "button", onclick, ariaDisabled: busy }, label);
     };
-    const open = () => fullScreen(photo, alt);
+    const open = () => fullScreen(photo);
     return el(
       "section",
       { class: look },
@@ -506,6 +606,13 @@ export function openPhotoGrid({
         message && el("p", { class: "note" }, message),
       ),
       cards.aboutLines({ ...photo, files: details.get(photo.id)?.files }),
+      cards.starsRow({
+        rating: photo.rating,
+        onRate: rateShown,
+        onClear: clearShown,
+        hasMark: photo.mark !== "none",
+        busy: decisions.busy(),
+      }),
       el(
         "div",
         { class: "decide-pair" },
@@ -516,16 +623,49 @@ export function openPhotoGrid({
     );
   }
 
-  /** F12: the selected photo alone, with its mark (F13). The screen behind stays as it is. */
-  function fullScreen(photo, alt) {
-    const marks = { keep: "kept", set_aside: "set-aside" };
+  function selectedPhoto() {
+    return state === "page" ? (page.photos.find((one) => one.id === selected) ?? null) : null;
+  }
+
+  /** K9: Space opens Full screen on the selected photo, as its "Full screen" pill does. With
+   * none selected it is the page's own Space (false: keys.js lets it through). */
+  function fullScreenSelected() {
+    const photo = selectedPhoto();
+    if (closed || !photo) return false;
+    fullScreen(photo);
+    return true;
+  }
+
+  /** F12: the selected photo alone, with its mark (F13). The screen behind stays as it is; the
+   * keys decide there, and it follows the selection (K13). */
+  function fullScreen(photo) {
     openViewer({
+      ...gridView(photo),
+      keys: {
+        p: keep,
+        x: setAside,
+        u: clearShown,
+        ...cards.starKeys(rateShown),
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => {
+        const one = selectedPhoto();
+        return one && gridView(one);
+      },
+    });
+  }
+
+  /** The selected photo as the viewer has it. */
+  function gridView(photo) {
+    const marks = { keep: "kept", set_aside: "set-aside" };
+    return {
       photos: [photo],
       chosen: [photo.id],
       title: photo.name,
       captions: (one) => ({ text: "", kind: "note", mark: marks[one.mark] ?? null }),
-      alt: () => alt,
-    });
+      alt: altOf,
+    };
   }
 
   /** Sketch J: a labelled select each. Library only with more than one. The card is made
@@ -542,6 +682,7 @@ export function openPhotoGrid({
       ],
       ["when", "When", whenChoices(), filters.month, (month) => filter({ month })],
       ["camera", "Camera", cameraChoices(), filters.camera, (camera) => filter({ camera })],
+      ["stars", "Stars", starsChoices(), filters.stars, (stars) => filter({ stars })],
       view.show === null && ["show", "Show", SHOWS, filters.show, (show) => filter({ show })],
     ].filter(Boolean);
     const key = JSON.stringify(fields.map(([name, , list, value]) => [name, list, value]));
@@ -579,6 +720,18 @@ export function openPhotoGrid({
     return choices([null, "Any camera"], cameras, none, filters.camera, words);
   }
 
+  /** Sketch AC: "5 stars", then "4 stars or more" down to "1 star or more", then "No stars",
+   * each with its count. */
+  function starsChoices() {
+    const words = (stars, n) => [stars, `${starsChoice(stars)} (${number(n)})`];
+    const counts = found?.ratings ?? [];
+    const atLeast = (stars) =>
+      counts.reduce((sum, { rating, count: n }) => (rating >= stars ? sum + n : sum), 0);
+    const some = found ? [5, 4, 3, 2, 1].map((stars) => words(stars, atLeast(stars))) : [];
+    const none = found && words(0, counts.find(({ rating }) => rating === 0)?.count ?? 0);
+    return choices([null, "Any stars"], some, none, filters.stars, words);
+  }
+
   /** A native select with its label above it. Keys typed in it are its own (keys.js). */
   function field(name, label, list, value, onChoose) {
     const id = `filter-${name}`;
@@ -591,5 +744,5 @@ export function openPhotoGrid({
     return el("div", { class: "filter" }, el("label", { htmlFor: id }, label), select);
   }
 
-  return { update, close };
+  return { update, close, step, stepRow };
 }

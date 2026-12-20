@@ -33,6 +33,7 @@ from culler.analyze.cache import cache_dir
 from culler.analyze.decode import DecodeError
 from culler.analyze.full import full_path
 from culler.analyze.preview import preview_path
+from culler.catalog import marks
 from culler.catalog.db import Catalog
 from culler.catalog.marks import KEEP, SET_ASIDE, set_flag
 from culler.paths import data_dir
@@ -64,7 +65,7 @@ NO_ACCESS = "Culler isn't allowed to open that folder."
 
 PHOTO_KEYS = {
     "id", "name", "folder", "mark", "taken_at", "camera", "width", "height", "has_raw",
-    "has_thumb", "pile_id", "copy_set_id", "error",
+    "has_thumb", "pile_id", "copy_set_id", "error", "rating",
 }  # fmt: skip
 PILE_PHOTO_KEYS = {"score", "sharpness", "highlights", "shadows", "note", "line"}
 SOFT_KEYS = {"place", "left", "why", "line", "pile_kind", "sharpest"}
@@ -757,6 +758,7 @@ def test_a_photo_in_the_list(seen: Api) -> None:
         "pile_id": frame["pile_id"],
         "copy_set_id": None,
         "error": None,
+        "rating": 0,
     }
     assert {photos[f]["pile_id"] for f in burst.frames} == {frame["pile_id"]}
     assert frame["pile_id"] is not None
@@ -1092,7 +1094,7 @@ def test_photos_bad_month(seen: Api, month: str) -> None:
 def test_photo_filters(seen: Api) -> None:
     every = seen.all("photos", "photos", limit=50)
     got = seen.get(f"/api/libraries/{seen.lib.lib}/photo-filters")
-    assert list(got) == ["months", "no_time", "cameras", "no_camera"]
+    assert list(got) == ["months", "no_time", "cameras", "no_camera", "ratings"]
     assert all(list(m) == ["month", "count"] for m in got["months"])
     assert all(list(c) == ["camera", "count"] for c in got["cameras"])
     months = [m["month"] for m in got["months"]]
@@ -1130,6 +1132,72 @@ def test_filter_counts_of_kept_photos_without_month_or_camera(api: Api) -> None:
     assert (got["no_time"], got["no_camera"]) == (2, 2)
     assert got["months"] == [{"month": dated["taken_at"][:7], "count": 1}]
     assert got["cameras"] == [{"camera": dated["camera"], "count": 1}]
+
+
+# --- Stars ----------------------------------------------------------------------------------
+
+
+def _all_photo_json(api: Api) -> list[Any]:
+    """Every photo card the server gives for the library: pages, piles, copies, soft and the
+    photo itself."""
+    here = f"/api/libraries/{api.lib.lib}"
+    found = api.all("photos", "photos", limit=500)
+    found += [m for pile in api.get(f"{here}/piles", limit=100)["piles"] for m in pile["photos"]]
+    found += [c for s in api.get(f"{here}/copies", limit=100)["sets"] for c in s["photos"]]
+    for soft in api.get(f"{here}/soft", limit=100)["soft"]:
+        found += [soft] + ([soft["sharpest"]] if soft["sharpest"] else [])
+    found += [api.get(f"/api/photos/{p['id']}") for p in found[:20]]
+    return found
+
+
+def test_rating_in_every_photo(api: Api) -> None:
+    every = _all_photo_json(api)
+    assert {p["rating"] for p in every} == {0}
+    ids = sorted({p["id"] for p in every})
+    rated = {pid: 1 + i % 5 for i, pid in enumerate(ids)}
+    for pid, rating in rated.items():
+        marks.rate_photos(api.lib.cat, [pid], rating)
+    again = _all_photo_json(api)
+    assert len(again) == len(every)
+    assert all(type(p["rating"]) is int and p["rating"] == rated[p["id"]] for p in again)
+    held = api.lib.m.raw_only[0]
+    batch = _move(api.lib, [held])
+    [shown] = api.get(f"/api/batches/{batch}/photos")["photos"]
+    assert shown["rating"] == rated[api.lib.photo_of(held)]
+
+
+def test_stars_query(api: Api) -> None:
+    path = f"/api/libraries/{api.lib.lib}/photos"
+    photos = [p["id"] for p in api.all("photos", "photos", limit=500)]
+    for i, pid in enumerate(photos):
+        marks.rate_photos(api.lib.cat, [pid], i % 6)
+    by = {s: [p for i, p in enumerate(photos) if i % 6 == s] for s in range(6)}
+    assert [p["id"] for p in api.all("photos", "photos", limit=7, stars=0)] == by[0]
+    for stars in range(1, 6):
+        shown = api.all("photos", "photos", limit=7, stars=stars)
+        assert [p["id"] for p in shown] == [p for i, p in enumerate(photos) if i % 6 >= stars]
+        assert {p["rating"] for p in shown} == set(range(stars, 6))
+    assert [p["id"] for p in api.all("photos", "photos", limit=7)] == photos
+    set_flag(api.lib.cat, by[5][:2], KEEP)
+    kept = api.get(path, show="keep", stars=4)
+    assert [p["id"] for p in kept["photos"]] == by[5][:2]
+    for bad in ("6", "-1", "x", "", "1.5", "true"):
+        _refused(api.http.get(path, params={"stars": bad}), 422, "invalid")
+
+
+def test_rating_counts_in_the_filters(api: Api) -> None:
+    path = f"/api/libraries/{api.lib.lib}/photo-filters"
+    photos = [p["id"] for p in api.all("photos", "photos", limit=500)]
+    assert api.get(path)["ratings"] == [
+        {"rating": n, "count": len(photos) if n == 0 else 0} for n in range(6)
+    ]
+    marks.rate_photos(api.lib.cat, photos[:3], 4)
+    marks.rate_photos(api.lib.cat, photos[3:4], 1)
+    set_flag(api.lib.cat, photos[2:4], KEEP)
+    got = api.get(path)["ratings"]
+    assert all(list(r) == ["rating", "count"] for r in got)
+    assert [r["count"] for r in got] == [len(photos) - 4, 1, 0, 0, 3, 0]
+    assert [r["count"] for r in api.get(path, show="keep")["ratings"]] == [0, 1, 0, 0, 1, 0]
 
 
 # --- Soft ----------------------------------------------------------------------------------

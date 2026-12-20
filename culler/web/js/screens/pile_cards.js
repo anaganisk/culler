@@ -285,7 +285,7 @@ export function shotsCard({ pile, shown, onChoose }) {
         // One name, said once: the picture inside has none of its own (alt="").
         "aria-label": buttonName(
           [names.get(photo.id), caption.text],
-          [stem(photo.name), ...states(photo, pile.pick_photo_id)],
+          [stem(photo.name), ...states(photo, pile.pick_photo_id), starWords(photo.rating)],
         ),
         "aria-pressed": String(photo.id === shown),
         onclick: () => onChoose(photo.id),
@@ -319,7 +319,7 @@ const DECIDE = {
 /**
  * The three ways to decide. `actions` are {keepPick, keep, setAside}, the buttons' onclick,
  * `busy`, the id of the button whose action runs, and `labels`, their words: {primary, keep,
- * setAside}, those of Bursts when left out.
+ * setAside}, those of Bursts when left out. `row`, the Stars row, goes under Keep and Set aside.
  */
 export function decideCard(actions = {}) {
   const labels = { ...DECIDE, ...actions.labels };
@@ -338,7 +338,75 @@ export function decideCard(actions = {}) {
       button("keep-one", "btn", labels.keep, actions.keep),
       button("set-aside-one", "btn btn-set-aside", labels.setAside, actions.setAside),
     ),
+    actions.row,
     el("p", { class: "reassure" }, REASSURE),
+  );
+}
+
+/** "1 star", "4 stars"; null for none. */
+export function starWords(rating) {
+  if (!rating) return null;
+  return rating === 1 ? "1 star" : `${number(rating)} stars`;
+}
+
+/** K19: "4 stars for DSCF2042", "1 star for DSCF2042", "No stars for DSCF2042". */
+export function starsSaid(photo, stars) {
+  return `${starWords(stars) ?? "No stars"} for ${stem(photo.name)}`;
+}
+
+/** K19: "Cleared the mark on DSCF2042". */
+export function clearedWords(photo) {
+  return `Cleared the mark on ${stem(photo.name)}`;
+}
+
+/** The keys 1 to 5, each giving `rate(n)`, for onKeys. */
+export function starKeys(rate) {
+  return Object.fromEntries([1, 2, 3, 4, 5].map((n) => [String(n), () => rate(n)]));
+}
+
+function starIcon() {
+  return svg(
+    "svg",
+    { class: "star-icon", viewBox: "0 0 16 16", "aria-hidden": "true" },
+    svg("path", { d: "M8 1.5l1.9 4.1 4.5.5-3.4 3 1 4.4L8 11.3l-3.9 2.2 1-4.4-3.4-3 4.5-.5z" }),
+  );
+}
+
+/**
+ * Sketch AC: "Stars", five star buttons and "Clear mark". `rating`: the stars the photo has;
+ * `onRate(n)` a star button's press, `onClear()` Clear mark's, off (`aria-disabled`) when the
+ * photo has no mark (`hasMark`). Without `stars` (Copies), Clear mark alone. `busy`: the id of
+ * the button whose action runs.
+ */
+export function starsRow({ rating = 0, onRate, onClear, hasMark, stars = true, busy = null }) {
+  const clear = el(
+    "button",
+    { class: "btn btn-small clear-mark", id: "clear-mark", type: "button", onclick: onClear },
+    "Clear mark",
+  );
+  if (!hasMark || busy === "clear-mark") clear.ariaDisabled = "true";
+  if (!stars) return el("div", { class: "stars-row clear-only" }, clear);
+  const buttons = [1, 2, 3, 4, 5].map((n) =>
+    el(
+      "button",
+      {
+        class: n <= rating ? "star filled" : "star",
+        id: `stars-${n}`,
+        type: "button",
+        "aria-label": starWords(n),
+        "aria-pressed": String(n === rating),
+        ariaDisabled: busy === `stars-${n}` ? "true" : null,
+        onclick: () => onRate(n),
+      },
+      starIcon(),
+    ),
+  );
+  return el(
+    "div",
+    { class: "stars-row" },
+    el("span", { class: "stars-label", id: "stars-label" }, "Stars"),
+    el("div", { class: "stars", role: "group", "aria-labelledby": "stars-label" }, ...buttons),
+    clear,
   );
 }
 

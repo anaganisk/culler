@@ -43,7 +43,7 @@ from tests.browser.test_shell import STICKS_OUT
 
 pytestmark = pytest.mark.browser
 
-HINTS: Final = "Shortcuts: P keep, X set aside"
+HINTS: Final = "Shortcuts: P keep, X set aside, U clear, 1\N{EN DASH}5 stars"
 NOTE_TITLE: Final = "Using Lightroom or another editor?"
 NOTE: Final = (
     "Culler keeps your marks in its own catalog for now. Lightroom, Capture One and darktable "
@@ -323,7 +323,7 @@ def test_keepers_filters(page: Page) -> None:
     assert _options(when) == ["Any time", "June 2024 (78)", "July 2024 (6)", "No date (1)"]
     assert _options(camera) == ["Any camera", "FUJIFILM X-T5 (79)", "iPhone 15 (6)"]
     labels = page.locator("main .filters label")
-    expect(labels).to_have_text(["Library", "When", "Camera"])
+    expect(labels).to_have_text(["Library", "When", "Camera", "Stars"])
     shoot(page, "keepers-filters")
 
     when.select_option(label="July 2024 (6)")
