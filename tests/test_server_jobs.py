@@ -633,7 +633,8 @@ def test_update_scans_analyses_and_groups(
         analysis = analyze_library(other, other_id)
         groups = group_library(other, other_id)
     result = ended["result"]
-    assert list(result) == ["scan", "analyse", "group"]
+    assert list(result) == ["scan", "analyse", "embed", "group"]
+    assert result["embed"]["skipped"] == "no_model"  # this home has no model: no embed step
     for name, report in (("scan", scan), ("analyse", analysis), ("group", groups)):
         expected = _counts(report)
         assert {k: result[name][k] for k in expected} == expected
@@ -676,7 +677,7 @@ def test_stopping_an_update(
     ctx.jobs.shutdown()
     assert ended.state == "stopped"
     assert ended.result is not None
-    ran = ["scan", "analyse", "group"]
+    ran = ["scan", "analyse", "embed", "group"]
     ran = ran[: ran.index(step) + 1]
     assert [k for k, v in ended.result.items() if v is not None] == ran
 

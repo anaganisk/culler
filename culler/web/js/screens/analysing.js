@@ -72,6 +72,12 @@ function describe({ kind, step, done, total }, name) {
     const what = total === 1 ? "file that may be a copy" : "files that may be copies";
     return [title, `${number(done)} of ${number(total)} ${what}`, done / total];
   }
+  if (step === "embed") {
+    // One lookalike vector per photo, made from its thumbnail.
+    const title = "Looking for lookalikes";
+    if (total === 0) return [title, "Getting ready", 0];
+    return [title, `${number(done)} of ${count(total, "photo")}`, done / total];
+  }
   if (step === "group") {
     return ["Putting piles together", `Culler has looked at every file in ${name}.`, 1];
   }

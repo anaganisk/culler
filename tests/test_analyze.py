@@ -16,7 +16,7 @@ import pytest
 from PIL import Image
 
 from culler.analyze import cache as cache_mod
-from culler.analyze import runner
+from culler.analyze import runner, signals
 from culler.analyze.cache import cache_dir, write_jpeg
 from culler.analyze.decode import DecodeError, DecoderMissing, decode
 from culler.analyze.hashing import CHUNK, HashStopped, full_hash, quick_hash
@@ -392,7 +392,7 @@ if sys.platform != "win32":  # it has no signal masks
 
         monkeypatch.setattr(signal, "pthread_sigmask", interrupted)
         try:
-            with pytest.raises(KeyboardInterrupt), runner._terminal_signals_blocked():
+            with pytest.raises(KeyboardInterrupt), signals.terminal_signals_blocked():
                 pytest.fail("not reached")
             assert real(signal.SIG_BLOCK, ()) == before
         finally:

@@ -24,7 +24,7 @@ import numpy.typing as npt
 
 from culler.ai import embedder, models, runtime
 from culler.ai.embedder import CROP, VECTOR_DTYPE, ThumbError, ThumbMissing, model_tag, prepare
-from culler.ai.engine import Engine, EngineFailed, InlineEngine, SkipReason
+from culler.ai.engine import Engine, EngineFailed, SkipReason, SpawnedEngine
 from culler.ai.models import ModelSpec
 from culler.analyze.cache import cache_dir
 from culler.analyze.runner import _NOT_HELD, IS_SOURCE_SQL, Progress
@@ -170,7 +170,7 @@ def embed_library(
     if progress:
         progress(0, report.total)
 
-    eng = (engine or InlineEngine)(state.path, home)
+    eng = (engine or SpawnedEngine)(state.path, home)
     now = True
     try:
         provider = eng.start(stop)

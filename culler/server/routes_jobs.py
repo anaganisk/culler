@@ -11,6 +11,7 @@ from typing import Final
 
 from fastapi import APIRouter, HTTPException
 
+from culler.analyze.embed import EmbedReport, embed_library
 from culler.analyze.runner import AnalyzeReport, analyze_library
 from culler.catalog import names
 from culler.catalog.db import Catalog
@@ -26,10 +27,11 @@ from culler.server.routes_read import Id
 log = logging.getLogger(__name__)
 
 COMPARE: Final = "compare"  # the step of an update that compares possible copies whole
+EMBED: Final = "embed"  # the step of an update that looks for lookalikes (one vector per photo)
 CANT_STOP: Final = "This can't be stopped partway. It will finish soon."
 
 
-def _counts(report: ScanReport | AnalyzeReport | GroupReport) -> dict[str, object]:
+def _counts(report: ScanReport | AnalyzeReport | EmbedReport | GroupReport) -> dict[str, object]:
     """The report with how many, not which: its lists can name thousands of files."""
     return {k: len(v) if isinstance(v, list) else v for k, v in asdict(report).items()}
 
@@ -89,16 +91,20 @@ def start_recovery(ctx: ServerContext) -> None:
         log.error("Can't finish the moves that were cut short", exc_info=exc)
 
 
-def update_work(catalog: Catalog, library_id: int) -> Callable[[JobControl], dict[str, object]]:
-    """Scan, analyse (which ends in comparing possible copies whole) and group a library. A
-    step that stopping left out is None in the result; what was saved before that stays
-    saved, and the next update goes on from there.
+def update_work(
+    catalog: Catalog, library_id: int, *, home: Path | None = None
+) -> Callable[[JobControl], dict[str, object]]:
+    """Scan, analyse (which ends in comparing possible copies whole), embed and group a library.
+    A step that stopping left out is None in the result; what was saved before that stays
+    saved, and the next update goes on from there. Embedding never fails an update: if it
+    can't run, or goes wrong, the result says why and grouping still runs. `home` is Culler's
+    data folder, where the model is (the default one if None).
     Removal plans go first, however the update ends. Then moves that were cut short are
     finished or undone, or the scan would miss those photos. Fails with LibraryUnreachable
     if the library's drive isn't there, or goes away meanwhile."""
 
     def work(control: JobControl) -> dict[str, object]:
-        result: dict[str, object] = {"scan": None, "analyse": None, "group": None}
+        result: dict[str, object] = {"scan": None, "analyse": None, "embed": None, "group": None}
         _drop_plans(catalog, library_id)
         if library_id in _interrupted(catalog):
             control.step(RECOVER)
@@ -129,11 +135,35 @@ def update_work(catalog: Catalog, library_id: int) -> Callable[[JobControl], dic
         )
         if control.stop.is_set():
             return result
+        result["embed"] = _embed(catalog, library_id, home, control)
+        if control.stop.is_set():
+            return result
         control.step("group")
         result["group"] = _counts(group_library(catalog, library_id))
         return result
 
     return work
+
+
+def _embed(
+    catalog: Catalog, library_id: int, home: Path | None, control: JobControl
+) -> dict[str, object]:
+    """The embed step's counts. Its step shows only once there is something to embed, so a
+    skipped step never does. Never raises."""
+
+    def embedding(done: int, total: int) -> None:
+        if done == 0:
+            control.step(EMBED)
+        control.progress(done, total)
+
+    try:
+        report = embed_library(
+            catalog, library_id, home=home, stop=control.stop, progress=embedding
+        )
+    except Exception as exc:
+        log.error("Looking for lookalikes failed in library %s", library_id, exc_info=exc)
+        report = EmbedReport(skipped="failed")
+    return _counts(report)
 
 
 def router(ctx: ServerContext) -> APIRouter:
