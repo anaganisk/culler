@@ -569,6 +569,17 @@ p {
   display: none;
 }
 
+/* Sketch AG: the consent dialog, what is downloaded with its labels on the left. */
+.consent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+}
+
+.consent-list {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
 /* Bursts: one pile at a time (docs/DESIGN.md §6, the reference layout) */
 
 @media (min-width: 1280px) {

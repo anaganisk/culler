@@ -11,6 +11,7 @@ from typing import Any, Final
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from culler.ai import models
 from culler.paths import LibraryUnreachable
 from culler.server import errors, jobs
 from tests.browser.helpers import (
@@ -162,13 +163,17 @@ class World:
         self.groups: list[str] = []  # the piles, copies and soft asked for, as path?query
         self.no_picture: set[int] = set()  # photos whose thumbnail isn't there
         self.ai = _ai()  # GET /api/ai
+        self.ai_gets = 0  # how many times it was asked for
+        self.ai_step = 4_000_000  # bytes a download moves on at each GET
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?"), self._library)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route("**/api/job", self._job)
         page.route("**/api/libraries/*/update", self._update)
         page.route("**/api/job/*/stop", self._stop)
-        page.route("**/api/ai", lambda route: route.fulfill(json=self.ai))
+        page.route("**/api/ai", self._ai)
+        page.route("**/api/ai/download", self._download)
+        page.route("**/api/ai/download/stop", self._stop_download)
 
     def open(self, screen: str = "home") -> None:
         self.page.goto(f"/#/{screen}")
@@ -270,6 +275,40 @@ class World:
         assert self.job is not None
         self.job = {**self.job, "state": "stopping"}
         route.fulfill(json=self.job)
+
+    def _ai(self, route: Route) -> None:
+        """GET /api/ai. While the model downloads, each answer has `ai_step` more of it."""
+        self.ai_gets += 1
+        model = self.ai["model"]
+        if model["state"] == "downloading":
+            done = min(model["done"] + self.ai_step, model["total"])
+            self.ai = {**self.ai, "model": {**model, "done": done}}
+        route.fulfill(json=self.ai)
+
+    def _download(self, route: Route) -> None:
+        """POST /api/ai/download as ai.download answers it, from where the partial file is."""
+        self.sent.append(f"ai/download {route.request.post_data}")
+        model = self.ai["model"]
+        if model["state"] == "downloading":
+            busy = "Culler is already downloading the model. Wait for it to finish."
+            route.fulfill(status=409, json={"error": {"code": "busy", "message": busy}})
+            return
+        downloading = {"state": "downloading", "done": model["partial"], "error": None}
+        self.ai = {**self.ai, "model": {**model, **downloading}}
+        route.fulfill(status=202, json=self.ai)
+
+    def _stop_download(self, route: Route) -> None:
+        """POST /api/ai/download/stop: the download ends at once, with the server's words."""
+        self.sent.append("ai/download/stop")
+        model = self.ai["model"]
+        if model["state"] != "downloading":
+            nothing = {"error": {"code": "cant_stop", "message": "Nothing is downloading."}}
+            route.fulfill(status=409, json=nothing)
+            return
+        error = models.STOPPED_MESSAGE.format(done=model["done"] / 1e6)
+        stopped = {"state": "not_downloaded", "partial": model["done"], "error": error}
+        self.ai = {**self.ai, "model": {**model, **stopped}}
+        route.fulfill(json=self.ai)
 
     def polled(self, times: int = 2) -> None:
         """So many more answers about the job have been given."""

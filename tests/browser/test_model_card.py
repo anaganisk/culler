@@ -8,9 +8,22 @@ from datetime import date, datetime
 from typing import Any, Final
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Browser, Locator, Page, Route, expect
 
-from tests.browser.helpers import card_titled, requests_from_now, texts_of
+from culler.ai import models
+from tests.browser.conftest import new_tab
+from tests.browser.helpers import (
+    card_titled,
+    css_of,
+    focus_by_keyboard,
+    listen,
+    only_failed_requests,
+    requests_from_now,
+    round_trip,
+    texts_of,
+    toast_of,
+    until,
+)
 from tests.browser.shots import shoot
 from tests.browser.test_home import BUSY, FULL, World, _ai, _empty, _job, _library
 
@@ -225,7 +238,7 @@ def test_bottom_row_layout(page: Page, width: int) -> None:
         assert {round(box["x"]) for box in (hill, space, model)} == {22}
 
 
-@pytest.mark.parametrize("state", ["off", "fell back + problem", "downloading"])
+@pytest.mark.parametrize("state", ["off", "fell back + problem", "downloading", "failed"])
 def test_home_still_fits_1440(page: Page, state: str) -> None:
     """Four photos on every count card and the longest library lines, whatever the card says."""
     page.set_viewport_size({"width": 1440, "height": 900})
@@ -233,7 +246,13 @@ def test_home_still_fits_1440(page: Page, state: str) -> None:
         model=READY,
         device={**STATES["fell back to CPU"]["device"], "problem": "stopped_unexpectedly"},
     )
-    ai = {"off": _ai(), "fell back + problem": worst, "downloading": STATES["downloading"]}[state]
+    failed = _ai(model={"error": models.CERTIFICATE_MESSAGE})  # the longest of the server's
+    ai = {
+        "off": _ai(),
+        "fell back + problem": worst,
+        "downloading": STATES["downloading"],
+        "failed": failed,
+    }[state]
     other = _library(2, "2024", sorted=False, waiting=1)
     card = _open(page, ai, _library(soft=310, shots=FULL), other)
     expect(page.locator(".hero img")).to_have_count(16)
@@ -263,3 +282,362 @@ def test_device_names(page: Page) -> None:
         "OpenVINO",
         "MIGraphX",
     ]
+
+
+# --- Getting the model: consent, progress, Stop and what went wrong (sketches AG, AH, AI) ------
+
+GET: Final = "Get the model"
+CONSENT: Final = 'ai/download {"consent":true}'  # what the dialog and "Download again" send
+DOWNLOADING: Final = "Downloading the model"
+MEANWHILE: Final = "You can use Culler meanwhile."
+DOWNLOADED: Final = "Downloaded. Culler uses the model the next time it looks through a library."
+STOPPED: Final = "Stopped. Download again to go on from 41.2 MB."
+FROM: Final = "88.5 MB from Hugging Face."
+COULDNT_CHECK: Final = "Culler couldn't check the model just now."
+RING: Final = ["solid", "2px", "2px", "rgb(45, 105, 255)"]  # the light theme's --focus
+
+
+def _home(page: Page, ai: Json | None = None, *, job: Json | None = None) -> World:
+    """Home with the card drawn from `ai` (the downloads standing still unless the test moves
+    them, so that the numbers can be checked)."""
+    world = World(page, _library(), job=job)
+    world.ai = ai if ai is not None else _ai()
+    world.ai_step = 0
+    world.open()
+    expect(card_titled(page, TITLE).locator("p:not([hidden])").first).not_to_be_empty()
+    return world
+
+
+def _dialog(page: Page) -> Locator:
+    return page.get_by_role("dialog")
+
+
+def _done(world: World, done: int) -> None:
+    """The server's download has got so far."""
+    world.ai = {**world.ai, "model": {**world.ai["model"], "done": done}}
+
+
+def _ai_posts(world: World) -> list[str]:
+    return [sent for sent in world.sent if sent.startswith("ai/")]
+
+
+def test_consent_dialog_says_what_where_and_licence(page: Page) -> None:
+    """Every word about the file is the server's, none the page's own."""
+    other = {
+        "name": "DINOv2-tiny",
+        "size": 50_000_000,
+        "total": 50_000_000,
+        "source": "Elsewhere, someone/dinov2-tiny",
+        "licence": "MIT",
+        "licence_note": "someone's own",
+    }
+    world = _home(page, _ai(model=other))
+    page.locator("#model-get").click()
+    dialog = _dialog(page)
+    expect(dialog).to_be_visible()
+    install = "Already have the file? In a terminal: culler model install FILE"
+    assert texts_of(dialog) == [
+        "Download the lookalike model?",
+        "Culler downloads one file, once. After that it works without the internet again.",
+        "File",
+        "DINOv2-tiny, 50 MB",
+        "From",
+        "Elsewhere, someone/dinov2-tiny",
+        "Licence",
+        "MIT (someone's own)",
+        "It runs only on this computer. Your photos never leave it.",
+        install,
+        "Cancel",
+        "Download 50 MB",
+    ]
+    expect(dialog.get_by_text(install)).to_have_class("note")
+    expect(dialog.locator("dl")).to_have_class(re.compile(r"\bstat-list\b"))
+    expect(dialog.get_by_role("button", name="Download 50 MB")).to_have_class("btn btn-primary")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    shoot(page, "home-model-consent")
+    round_trip(page)
+    assert _ai_posts(world) == []
+
+
+def test_cancel_and_escape_send_nothing(page: Page) -> None:
+    """No network without consent: opening and closing the dialog downloads nothing."""
+    asked = requests_from_now(page)
+    world = _home(page)
+    get = page.locator("#model-get")
+    get.click()
+    _dialog(page).get_by_role("button", name="Cancel").click()
+    expect(_dialog(page)).to_have_count(0)
+    expect(get).to_be_focused()
+    get.click()
+    expect(_dialog(page)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(_dialog(page)).to_have_count(0)
+    expect(get).to_be_focused()
+    page.wait_for_timeout(600)  # time for a poll, if there were one
+    round_trip(page)
+    assert _ai_posts(world) == []
+    assert not [path for path in asked() if path.startswith("/api/ai/")]
+    assert texts_of(card_titled(page, TITLE))[-1] == GET
+
+
+def test_download_sends_consent(page: Page) -> None:
+    """Once, however the button is pressed: a double click and a held Enter are one press."""
+    world = _home(page)
+    said = listen(page)
+    page.locator("#model-get").click()
+    _dialog(page).get_by_role("button", name="Download 88.5 MB").dblclick()
+    expect(_dialog(page)).to_have_count(0)
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text(DOWNLOADING)).to_be_visible()
+    expect(card.locator("#model-stop")).to_be_visible()
+    until(page, lambda: DOWNLOADING in said())
+    round_trip(page)
+    assert _ai_posts(world) == [CONSENT]
+
+    world.ai = _ai()
+    world.sent.clear()
+    page.reload()
+    page.locator("#model-get").click()
+    page.keyboard.press("Tab")  # from Cancel
+    expect(_dialog(page).get_by_role("button", name="Download 88.5 MB")).to_be_focused()
+    for _ in range(4):
+        page.keyboard.down("Enter")  # a held key repeats
+    page.keyboard.up("Enter")
+    expect(card.get_by_text(DOWNLOADING)).to_be_visible()
+    round_trip(page)
+    assert _ai_posts(world) == [CONSENT]
+
+
+def test_progress_moves_in_place(page: Page) -> None:
+    world = _home(page, STATES["downloading"])
+    world.ai_step = 4_000_000
+    card = card_titled(page, TITLE)
+    stop = card.locator("#model-stop")
+    bar = card.locator("progress")
+    of = card.get_by_text(re.compile(r" of 88\.5 MB$"))
+    expect(of).to_be_visible()
+    assert texts_of(card)[1:2] == [DOWNLOADING]
+    assert texts_of(card)[-2:] == ["Stop", MEANWHILE]
+    expect(bar).to_have_attribute("aria-label", "Download")
+    expect(stop).to_have_class("btn")
+    page.evaluate("window.firstStop = document.getElementById('model-stop')")
+    stop.focus()
+    before = (bar.evaluate("bar => bar.value"), of.inner_text())
+    gets = world.ai_gets
+    until(page, lambda: world.ai_gets >= gets + 2)
+    expect(of).not_to_have_text(before[1])
+    assert bar.evaluate("bar => bar.value") > before[0]
+    assert page.evaluate("document.getElementById('model-stop') === window.firstStop")
+    expect(stop).to_be_focused()
+    shoot(page, "home-model-progress")
+
+    world.ai = _ai(model=READY)
+    expect(card.get_by_text(NOT_RUN_YET)).to_be_visible()
+    page.wait_for_timeout(600)  # an answer that was on its way
+    gets = world.ai_gets
+    page.wait_for_timeout(2000)
+    assert world.ai_gets == gets
+
+
+def test_ready_after_download_is_announced(page: Page) -> None:
+    world = _home(page, STATES["downloading"])
+    said = listen(page)
+    world.ai = _ai(model=READY)
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text(NOT_RUN_YET)).to_be_visible()
+    until(page, lambda: DOWNLOADED in said())
+    assert texts_of(card) == [TITLE, NOT_RUN_YET, "Remove the model"]
+    # Ready from the start is no news.
+    page.reload()
+    said = listen(page)
+    expect(card.get_by_text(NOT_RUN_YET)).to_be_visible()
+    page.wait_for_timeout(300)
+    assert DOWNLOADED not in said()
+
+
+def test_stop(page: Page) -> None:
+    world = _home(page, STATES["downloading"])
+    said = listen(page)
+    card = card_titled(page, TITLE)
+    stop = card.locator("#model-stop")
+    held: list[Route] = []
+    page.route("**/api/ai/download/stop", held.append)
+    stop.click()
+    until(page, lambda: len(held) == 1)
+    expect(stop).to_have_attribute("aria-disabled", "true")
+    expect(stop).to_be_focused()
+    stop.click(force=True)
+    page.keyboard.press("Enter")
+    round_trip(page)
+    assert len(held) == 1
+    held[0].fallback()  # the server's answer: the download has stopped
+    expect(card.get_by_text(STOPPED)).to_be_visible()
+    assert texts_of(card) == [TITLE, STOPPED, "Download again", FROM]
+    expect(card.get_by_text(STOPPED)).not_to_have_class(re.compile("trouble"))
+    expect(card.get_by_text(FROM)).to_have_class("note")
+    expect(card.locator("#model-again")).to_be_focused()  # not lost with the button
+    until(page, lambda: STOPPED in said())
+    assert _ai_posts(world) == ["ai/download/stop"]
+    shoot(page, "home-model-stopped")
+
+
+def test_a_failed_download_says_why(page: Page) -> None:
+    """Question 6: "Download again" goes on at once; the user said yes to this file already."""
+    offline = models.OFFLINE_MESSAGE
+    world = _home(page, _ai(model={"error": offline, "partial": 41_200_000}))
+    card = card_titled(page, TITLE)
+    assert texts_of(card) == [TITLE, offline, "Download again", FROM]
+    expect(card.get_by_text(offline)).to_have_class("note trouble")
+    expect(card.locator("#model-again")).to_have_class(re.compile(r"\bbtn btn-small\b"))
+    shoot(page, "home-model-failed")
+    card.locator("#model-again").click()
+    expect(card.get_by_text(DOWNLOADING)).to_be_visible()
+    expect(card.get_by_text("41.2 of 88.5 MB")).to_be_visible()
+    expect(_dialog(page)).to_have_count(0)
+    round_trip(page)
+    assert _ai_posts(world) == [CONSENT]
+    said = listen(page)
+    world.ai = _ai(model={"error": offline, "partial": 41_200_000})  # it failed again
+    expect(card.get_by_text(offline)).to_be_visible()
+    until(page, lambda: offline in said())
+
+
+def test_a_refused_download_is_a_toast(page: Page, problems: list[str]) -> None:
+    world = _home(page)
+    busy = {"error": {"code": "busy", "message": models.BUSY_MESSAGE}}
+    page.route("**/api/ai/download", lambda route: route.fulfill(status=409, json=busy))
+    page.locator("#model-get").click()
+    _dialog(page).get_by_role("button", name="Download 88.5 MB").click()
+    expect(toast_of(page)).to_have_text(models.BUSY_MESSAGE)
+    expect(_dialog(page)).to_have_count(0)
+    card = card_titled(page, TITLE)
+    assert texts_of(card) == [TITLE, OFF, "A one-time download of 88.5 MB.", GET]
+    assert _ai_posts(world) == []
+    only_failed_requests(problems)
+
+
+def _polls_stop(page: Page, world: World) -> None:
+    """Away from Home, nobody asks about the model any more: an answer already on its way, at
+    most, and then none."""
+    page.wait_for_timeout(700)
+    gets = world.ai_gets
+    page.wait_for_timeout(1500)
+    assert world.ai_gets == gets
+
+
+def _go(page: Page, screen: str) -> None:
+    page.evaluate(f"location.hash = '#/{screen}'")
+
+
+def _left_home(page: Page, problems: list[str]) -> None:
+    """The test went to Bursts, whose photos and previews it doesn't make up: Culler has none
+    of them (404)."""
+    only_failed_requests(problems)
+
+
+def test_download_goes_on_across_screens(page: Page, problems: list[str]) -> None:
+    """Review Focus 3: the download runs on the server; the card shows where it is now."""
+    world = _home(page)
+    page.locator("#model-get").click()
+    _dialog(page).get_by_role("button", name="Download 88.5 MB").click()
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text(DOWNLOADING)).to_be_visible()
+    _go(page, "bursts")
+    expect(card).to_have_count(0)
+    _polls_stop(page, world)
+    _done(world, 70_000_000)
+    _go(page, "home")
+    expect(card.get_by_text("70 of 88.5 MB")).to_be_visible()
+    expect(card.locator("progress")).to_have_js_property("value", 70_000_000 / 88_532_934)
+    round_trip(page)
+    assert _ai_posts(world) == [CONSENT]
+    _left_home(page, problems)
+
+
+def test_polling_stops_away_from_home_after_it_is_drawn_again(
+    page: Page, problems: list[str]
+) -> None:
+    """Home drawn again (here: a move ended) with the same answer as before, then left."""
+    world = _home(page, STATES["downloading"], job=_job(kind="move", step=None))
+    look = page.get_by_role("button", name="Look again")
+    expect(look).to_be_disabled()
+    world.job = _job("done", kind="move", step=None)
+    expect(look).to_be_enabled()
+    page.wait_for_timeout(700)  # the card has heard of the model again: the same
+    _go(page, "bursts")
+    expect(card_titled(page, TITLE)).to_have_count(0)
+    _polls_stop(page, world)
+    _left_home(page, problems)
+
+
+def test_a_reload_shows_the_download(
+    page: Page, chromium: Browser, culler_app: str, problems: list[str]
+) -> None:
+    """Review Focus 3: a reload or a second tab shows the server's numbers; nothing is sent."""
+    world = _home(page, STATES["downloading"])
+    shown = [TITLE, DOWNLOADING, "41.2 of 88.5 MB", "Stop", MEANWHILE]
+    page.reload()
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text("41.2 of 88.5 MB")).to_be_visible()
+    assert texts_of(card) == shown
+    with new_tab(chromium, culler_app, problems) as other:
+        second = _home(other, world.ai)
+        assert texts_of(card_titled(other, TITLE)) == shown
+        round_trip(other)
+        assert _ai_posts(second) == []
+    round_trip(page)
+    assert _ai_posts(world) == []
+
+
+def test_download_while_an_update_runs(page: Page) -> None:
+    """The update has Analysing; the download goes on, untouched, and Home shows it after."""
+    world = World(page, _library(), job=_job(step="analyse"))
+    world.ai = STATES["downloading"]
+    world.ai_step = 0
+    world.open()
+    expect(page.locator("main h1")).not_to_have_text("Home")
+    expect(card_titled(page, TITLE)).to_have_count(0)
+    _done(world, 60_000_000)
+    world.job = _job("done", step="analyse")
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text("60 of 88.5 MB")).to_be_visible()
+    assert texts_of(card)[1] == DOWNLOADING
+    round_trip(page)
+    assert _ai_posts(world) == []
+
+
+def test_focus_ring_on_the_card_buttons(page: Page) -> None:
+    world = _home(page)
+    card = card_titled(page, TITLE)
+    for button in ("#model-get", "#model-stop"):
+        if button == "#model-stop":
+            world.ai = STATES["downloading"]
+            page.reload()
+        target = card.locator(button)
+        focus_by_keyboard(page, target)
+        names = ("outlineStyle", "outlineWidth", "outlineOffset", "outlineColor")
+        assert [css_of(target, name) for name in names] == RING, button
+
+
+def test_a_failed_first_check(page: Page, problems: list[str]) -> None:
+    """Culler didn't answer about the model: one muted line, no buttons, until it does."""
+    world = World(page, _library())
+    world.ai_step = 0
+    unexpected = {"error": {"code": "unexpected", "message": "Something went wrong."}}
+
+    def refuse(route: Route) -> None:
+        route.fulfill(status=500, json=unexpected)
+
+    page.route("**/api/ai", refuse)
+    world.open()
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text(COULDNT_CHECK)).to_be_visible()
+    assert texts_of(card) == [TITLE, COULDNT_CHECK]
+    expect(card.get_by_text(COULDNT_CHECK)).to_have_class("note")
+    expect(card.get_by_role("button")).to_have_count(0)
+    assert re.search(r"\bAI\b", card.inner_text()) is None
+    page.unroute("**/api/ai", refuse)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the tab shows again
+    expect(card.get_by_text(OFF)).to_be_visible()
+    assert texts_of(card) == [TITLE, OFF, "A one-time download of 88.5 MB.", GET]
+    only_failed_requests(problems)
