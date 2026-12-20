@@ -90,7 +90,7 @@ Split into reviewable steps; each needs its own approval.
 ### Phase 7: AI similarity
 - [x] Opt-in: the user approves a one-time model download (DINOv2-small, ONNX; chosen over CLIP ViT-B/32 on 2026-12-20, see DECISIONS) (7b, merged 2026-12-20: `culler model download` and `/api/ai`)
 - [x] Provider auto-selection and CPU fallback; `culler doctor` reports what was chosen and why (7a, merged 2026-12-20; checked on real models in 7f)
-- [ ] Embeddings computed from cached thumbnails
+- [x] Embeddings computed from cached thumbnails (7c, merged 2026-12-20: one spawned process per update; Core ML 122.8 photos/s on an M3)
 - [x] pip extras: `cpu`, `cuda`, `directml`, `openvino`; ROCm documented (7a, 2026-12-20: AMD through MIGraphX only, see DECISIONS)
 - **Done when:** verified on real hardware for each platform the user can test (Apple Silicon at least).
 
