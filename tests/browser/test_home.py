@@ -1010,13 +1010,24 @@ def test_the_steps(page: Page, job: Json, heading: str, line: str, share: float 
     expect(page.get_by_text("You can stop and go on later.")).to_be_visible(
         visible=bool(job["stoppable"])
     )
-    expect(_card(page, "Nothing is deleted until you say so")).to_be_visible()
+    assert texts_of(_card(page, "Nothing is deleted until you say so")) == [
+        "Nothing is deleted until you say so",
+        "What you set aside goes to the Holding area first.",
+    ]
     assert 2 <= _card(page, "What happens next").get_by_role("listitem").count() <= 3
     if heading == "Comparing copies" and share:
         shoot(page, "analysing-compare")
     if heading == "Looking for lookalikes" and share:
         stop.focus()
         shoot(page, "analysing-embed")
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1024, 768)])
+def test_the_reassurance_fits(page: Page, size: tuple[int, int]) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    World(page, _library(), job=_job(done=1000, total=2000)).open()
+    expect(page.get_by_text("What you set aside goes to the Holding area first.")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
 
 
 def test_the_numbers_move_and_the_button_stays(page: Page) -> None:
