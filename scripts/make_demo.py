@@ -7,11 +7,15 @@
     uv run python scripts/make_demo.py logo             # write docs/images/logo.svg
     uv run python scripts/make_demo.py credits          # write docs/images/CREDITS.md
     uv run python scripts/make_demo.py hero             # record the hero, light and dark
-    uv run python scripts/make_demo.py encode           # GIFs and MP4s, the logo and credits
-    uv run python scripts/make_demo.py                  # all of it: fetch, hero, encode
+    uv run python scripts/make_demo.py clips            # record the four clips in the real app
+    uv run python scripts/make_demo.py stills           # re-shoot the README's six stills
+    uv run python scripts/make_demo.py encode [--only hero|clips]  # GIFs, MP4s, logo, credits
+    uv run python scripts/make_demo.py                  # all of it: fetch, hero, clips, stills,
+                                                        # encode
 
-`--review DIR` (hero, encode) also copies what a step made into DIR, to look at before
-committing. ffmpeg is needed for `encode`.
+`--review DIR` also copies what a step made into DIR, to look at before committing. ffmpeg is
+needed for `clips` and `encode`. `clips` and `stills` each start a real Culler on a fresh demo
+library in a temp folder; nothing of yours is touched.
 
 The photos go to the git-ignored .cache/demo/ and are never committed. The script lowers its
 own priority so it runs gently next to other work.
@@ -23,12 +27,15 @@ import argparse
 import os
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
+
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from scripts.demo import DemoError, encode, manifest, record, verify  # noqa: E402
+from scripts.demo import DemoError, app, clips, encode, manifest, record, verify  # noqa: E402
 from scripts.demo import credits as credits_step  # noqa: E402
 from scripts.demo import fetch as fetch_step  # noqa: E402
 from scripts.demo import logo as logo_step  # noqa: E402
@@ -42,6 +49,10 @@ HERO_GIF = encode.GifSettings(fps=15, colours=256, width=1280)
 HERO_NARROW = 960
 HERO_MP4_WIDTH = 1280
 HERO_SECONDS = (5.0, 7.0)
+CLIP_GIF = encode.GifSettings(fps=15, colours=256, width=1000)
+CLIP_NARROW = 800
+CLIP_MP4_WIDTH = 1440  # as recorded
+STILLS_SHEET = record.DEMO / "stills-sheet.png"
 FONT = ROOT / "culler" / "web" / "fonts" / "NunitoSans.woff2"
 
 
@@ -128,57 +139,150 @@ def _hero(args: argparse.Namespace) -> int:
     if found:
         print("\n".join(["problems:", *found]), file=sys.stderr)
         return 1
-    tiles = record.make_tiles(manifest.load())
-    for scheme in SCHEMES:
-        frames = record.record_hero(tiles, scheme, record.FRAMES / f"hero-{scheme}")
-        print(f"hero, {scheme}: {len(list(frames.glob('*.png')))} frames in {frames}")
-        beats = record.strip(frames, record.BEATS_MS, record.DEMO / f"hero-beats-{scheme}.png")
-        stills = record.strip(frames, record.STRIP_MS, record.DEMO / f"hero-stills-{scheme}.png")
-        _review(args, beats, stills)
+    try:
+        tiles = record.make_tiles(manifest.load())
+        for scheme in SCHEMES:
+            frames = record.record_hero(tiles, scheme, record.FRAMES / f"hero-{scheme}")
+            print(f"hero, {scheme}: {len(list(frames.glob('*.png')))} frames in {frames}")
+            beats = record.strip(frames, record.BEATS_MS, record.DEMO / f"hero-beats-{scheme}.png")
+            stills = record.strip(
+                frames, record.STRIP_MS, record.DEMO / f"hero-stills-{scheme}.png"
+            )
+            _review(args, beats, stills)
+    except DemoError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     return 0
 
 
+def _clips(args: argparse.Namespace) -> int:
+    """Record the four clips in one video of a real Culler, then cut each one out of it."""
+    found = _photos_ready()
+    if found:
+        print("\n".join(["problems:", *found]), file=sys.stderr)
+        return 1
+    try:
+        encode.ffmpeg()
+        m = manifest.load()
+        with clips.session(m) as s:
+            _scan_and_check(s)
+            spans = clips.record_clips(s.address, clips.CLIPS)
+        for name, (webm, start, end) in spans.items():
+            print(f"clip {name}: {start:.2f}-{end:.2f} s of {webm}, {end - start:.2f} s")
+        made: list[Path] = []
+        for name, (webm, start, end) in spans.items():
+            out = clips.CLIPS / f"{name}.mp4"
+            encode.run_ffmpeg(clips.trim_args(webm, out, start, end))
+            made.append(out)
+    except DemoError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    _review(args, *made)
+    return 0
+
+
+def _scan_and_check(s: clips.Session) -> None:
+    """Add the demo library and scan it, then check Culler grouped it as planned."""
+    app.scan(s.address, s.library)
+    clips.check_library(s.address, s.manifest)
+
+
+def _stills(args: argparse.Namespace) -> int:
+    """Re-shoot the README's six stills from a real Culler, at their old size."""
+    found = _photos_ready()
+    if found:
+        print("\n".join(["problems:", *found]), file=sys.stderr)
+        return 1
+    try:
+        with clips.session(manifest.load()) as s:
+            shots = clips.shoot_stills(s.address, clips.STILLS)
+    except DemoError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    made: list[Path] = []
+    for shot in shots:
+        out = IMAGES / shot.name
+        with Image.open(shot) as img:
+            clips.fit_still(img).save(out, optimize=True)
+        print(f"{out}: {out.stat().st_size} bytes")
+        made.append(out)
+    made.append(clips.contact_sheet(made, STILLS_SHEET))
+    _review(args, *made)
+    return 0
+
+
+def _encode_clips() -> list[Path]:
+    made: list[Path] = []
+    for name in clips.NAMES:
+        src = clips.CLIPS / f"{name}.mp4"
+        if not src.is_file():
+            raise DemoError(f"no clip in {src}: run the clips step first")
+        gif = IMAGES / f"clip-{name}.gif"
+        mp4 = MEDIA / f"clip-{name}.mp4"
+        MEDIA.mkdir(parents=True, exist_ok=True)
+
+        def length(path: Path) -> None:
+            encode.check_duration(path, *clips.CLIP_SECONDS)
+
+        used = encode.make_gif(
+            src, gif, encode.CLIP_GIF_CAP, CLIP_GIF, CLIP_NARROW, frames=False, check=length
+        )
+        crf = encode.make_mp4(src, mp4, CLIP_MP4_WIDTH, frames=False, check=length)
+        print(f"{gif}: {gif.stat().st_size} bytes, {used}, {encode.duration(gif):.2f} s")
+        print(f"{mp4}: {mp4.stat().st_size} bytes, CRF {crf}, {encode.duration(mp4):.2f} s")
+        made += [gif, mp4]
+    return made
+
+
 def _encode(args: argparse.Namespace) -> int:
+    only: str | None = getattr(args, "only", None)
     try:
         encode.ffmpeg()
         made: list[Path] = []
-        for scheme in SCHEMES:
+        for scheme in SCHEMES if only in (None, "hero") else ():
             frames = record.FRAMES / f"hero-{scheme}"
             if not any(frames.glob("*.png")):
                 raise DemoError(f"no hero frames in {frames}: run the hero step first")
             gif = IMAGES / f"hero-{scheme}.gif"
             mp4 = MEDIA / f"hero-{scheme}.mp4"
             MEDIA.mkdir(parents=True, exist_ok=True)
+
+            def length(path: Path) -> None:
+                encode.check_duration(path, *HERO_SECONDS)
+
             used = encode.make_gif(
-                frames, gif, encode.HERO_GIF_CAP, HERO_GIF, HERO_NARROW, frames=True
+                frames, gif, encode.HERO_GIF_CAP, HERO_GIF, HERO_NARROW, frames=True, check=length
             )
-            crf = encode.make_mp4(frames, mp4, HERO_MP4_WIDTH, frames=True)
-            for out in (gif, mp4):
-                encode.check_duration(out, *HERO_SECONDS)
+            crf = encode.make_mp4(frames, mp4, HERO_MP4_WIDTH, frames=True, check=length)
             print(f"{gif}: {gif.stat().st_size} bytes, {used}, {encode.duration(gif):.2f} s")
             print(f"{mp4}: {mp4.stat().st_size} bytes, CRF {crf}, {encode.duration(mp4):.2f} s")
             made += [gif, mp4]
+        if only in (None, "clips"):
+            made += _encode_clips()
+        made += [write_logo(), write_credits()]
     except DemoError as exc:
         print(exc, file=sys.stderr)
         return 1
-    made += [write_logo(), write_credits()]
     _review(args, *made)
     return 0
 
 
+ALL: tuple[Callable[[argparse.Namespace], int], ...] = (_hero, _clips, _stills, _encode)
+
+
 def _all(args: argparse.Namespace) -> int:
-    for step in (_hero, _encode):
+    for step in ALL:
         code = step(args)
         if code:
             return code
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    if sys.platform != "win32":
-        os.nice(19)
+def parser() -> argparse.ArgumentParser:
+    """The command line. `--review` may come before or after the step."""
+    review = "also copy what is made into this folder"
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--review", type=Path, help="also copy what is made into this folder")
+    parser.add_argument("--review", type=Path, default=None, help=review)
     parser.set_defaults(run=_all)
     steps = parser.add_subparsers(dest="step")
     p_fetch = steps.add_parser("fetch", help="download the photos in scripts/demo/pexels.json")
@@ -194,12 +298,23 @@ def main(argv: list[str] | None = None) -> int:
     steps.add_parser("credits", help="write docs/images/CREDITS.md").set_defaults(run=_credits)
     for name, run, text in (
         ("hero", _hero, "record the hero, light and dark"),
+        ("clips", _clips, "record the four clips in a real Culler"),
+        ("stills", _stills, "re-shoot the README's six stills in a real Culler"),
         ("encode", _encode, "make the GIFs and MP4s, the logo and the credits"),
     ):
         step = steps.add_parser(name, help=text)
-        step.add_argument("--review", type=Path, help="also copy what is made into this folder")
+        # SUPPRESS: given only after the step, it doesn't overwrite the one before it.
+        step.add_argument("--review", type=Path, default=argparse.SUPPRESS, help=review)
+        if name == "encode":
+            step.add_argument("--only", choices=("hero", "clips"), help="only these")
         step.set_defaults(run=run)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    if sys.platform != "win32":
+        os.nice(19)
+    args = parser().parse_args(argv)
     code: int = args.run(args)
     return code
 

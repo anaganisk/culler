@@ -30,6 +30,7 @@ MISSING = (
 )
 
 Runner = Callable[[list[str]], None]
+Check = Callable[[Path], None]
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ def ffmpeg() -> tuple[str, str]:
     return found[0], found[1]
 
 
-def _run(args: list[str]) -> None:
+def run_ffmpeg(args: list[str]) -> None:
     """Run ffmpeg with `args` (everything after the program name)."""
     done = subprocess.run([ffmpeg()[0], *args], capture_output=True, text=True, check=False)
     if done.returncode != 0:
@@ -141,9 +142,11 @@ def make_gif(
     narrow: int,
     *,
     frames: bool,
-    run: Runner = _run,
+    run: Runner = run_ffmpeg,
+    check: Check | None = None,
 ) -> GifSettings:
-    """Write the GIF at the first settings that fit `cap`; return those settings."""
+    """Write the GIF at the first settings that fit `cap`; return those settings. `check`
+    (its length, say) is run on the new file before it replaces the old one."""
     part = _part(out)
     size = 0
     try:
@@ -151,6 +154,8 @@ def make_gif(
             run(gif_args(src, part, s, frames=frames))
             size = part.stat().st_size
             if size <= cap:
+                if check is not None:
+                    check(part)
                 part.replace(out)
                 return s
         raise _too_big(out, size, cap, str(s))
@@ -165,9 +170,11 @@ def make_mp4(
     *,
     frames: bool,
     cap: int = MP4_CAP,
-    run: Runner = _run,
+    run: Runner = run_ffmpeg,
+    check: Check | None = None,
 ) -> int:
-    """Write the MP4 at the first CRF that fits `cap`; return that CRF."""
+    """Write the MP4 at the first CRF that fits `cap`; return that CRF. `check` is run on the
+    new file before it replaces the old one."""
     part = _part(out)
     size = 0
     try:
@@ -175,6 +182,8 @@ def make_mp4(
             run(mp4_args(src, part, crf, width, frames=frames))
             size = part.stat().st_size
             if size <= cap:
+                if check is not None:
+                    check(part)
                 part.replace(out)
                 return crf
         raise _too_big(out, size, cap, f"CRF {CRFS[-1]}")

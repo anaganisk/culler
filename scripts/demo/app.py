@@ -170,6 +170,11 @@ def _token(address: str) -> str:
     return found[1]
 
 
+def post(address: str, path: str, body: Any) -> Any:
+    """A POST with the page's token, as the page sends it (marks, for the stills)."""
+    return _call(address, "POST", path, _token(address), body)
+
+
 def scan(address: str, library: Path) -> int:
     """Add `library` and scan it; returns the library id once the job has ended well."""
     assert_temp(library)

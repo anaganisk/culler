@@ -26,9 +26,11 @@ import pytest
 from PIL import Image
 from PIL.ExifTags import IFD, Base
 
+from scripts import make_demo
 from scripts.demo import (
     DemoError,
     app,
+    clips,
     credits,
     encode,
     fetch,
@@ -793,3 +795,140 @@ def test_hero_uses_tokens_only() -> None:
         assert not re.search(r"font-size:\s*\d", text)
     html = (folder / "hero.html").read_text(encoding="utf-8")
     assert "../../culler/web/tokens.css" in html
+
+
+def test_make_gif_and_mp4_check_the_part_first(tmp_path: Path) -> None:
+    """A file that fits its cap but fails its check (its length) never replaces the old one."""
+    for name in ("clip-soft.gif", "clip-soft.mp4"):
+        out = tmp_path / name
+        out.write_bytes(b"the old file")
+        checked: list[Path] = []
+
+        def wrong_length(path: Path, checked: list[Path] = checked) -> None:
+            checked.append(path)
+            raise DemoError(f"{path} lasts 9.00 s")
+
+        def small(args: list[str]) -> None:
+            Path(args[-1]).write_bytes(b"x" * 10)
+
+        with pytest.raises(DemoError):
+            if name.endswith(".gif"):
+                encode.make_gif(
+                    tmp_path,
+                    out,
+                    100,
+                    HERO_START,
+                    800,
+                    frames=False,
+                    run=small,
+                    check=wrong_length,
+                )
+            else:
+                encode.make_mp4(tmp_path, out, 1440, frames=False, run=small, check=wrong_length)
+        assert checked == [out.with_name(name + ".part")]
+        assert out.read_bytes() == b"the old file"
+        assert not out.with_name(name + ".part").exists()
+
+
+# --- clips and stills (Task 5, D17, D18) -----------------------------------------------------
+
+
+def test_recorder_refuses_empty() -> None:
+    """Review Focus 5: Empty on a real Culler would reach the real Trash. The recorder's route
+    guard aborts it, and the run fails afterwards."""
+    for path in ("/api/batches/3/empty", "/empty?x=1", "http://127.0.0.1:8123/api/batches/1/empty"):
+        assert clips.EMPTY.search(path), path
+    for path in ("/api/libraries/1/holding", "/api/emptying", "/empty-ish", "/api/job"):
+        assert not clips.EMPTY.search(path), path
+
+    routes: list[tuple[re.Pattern[str], Callable[[Any], None]]] = []
+
+    class Context:
+        def route(self, pattern: re.Pattern[str], handler: Callable[[Any], None]) -> None:
+            routes.append((pattern, handler))
+
+    class Route:
+        aborted = False
+
+        class request:  # Playwright's shape
+            url = "http://127.0.0.1:8123/api/batches/3/empty"
+
+        def abort(self) -> None:
+            self.aborted = True
+
+    context = Context()
+    clips.guard_routes(context)  # type: ignore[arg-type]
+    clips.check_guard(context)  # type: ignore[arg-type]  # nothing refused yet: fine
+    [(pattern, handler)] = routes
+    assert pattern is clips.EMPTY
+    route = Route()
+    handler(route)
+    assert route.aborted
+    with pytest.raises(DemoError) as caught:
+        clips.check_guard(context)  # type: ignore[arg-type]
+    assert "/api/batches/3/empty" in str(caught.value)
+
+
+def test_trim_args(tmp_path: Path) -> None:
+    src, out = tmp_path / "recording.webm", tmp_path / "bursts.mp4"
+    args = clips.trim_args(src, out, 12.25, 17.0)
+    assert args[args.index("-ss") + 1] == "12.250"
+    assert args[args.index("-to") + 1] == "17.000"
+    assert args.index("-ss") < args.index("-i") and args.index("-to") < args.index("-i")
+    assert args[args.index("-i") + 1] == str(src)
+    assert "-an" in args
+    assert args[-1] == str(out)
+    clips.trim_args(src, out, 1.0, 5.0)  # 4 s and 6 s are fine
+    clips.trim_args(src, out, 1.0, 7.0)
+    for start, end in ((1.0, 4.9), (1.0, 7.1), (5.0, 5.0)):
+        with pytest.raises(DemoError) as caught:
+            clips.trim_args(src, out, start, end)
+        assert "4-6 s" in str(caught.value)
+
+
+def test_recorder_marks_seconds_from_the_start() -> None:
+    now = iter([100.0, 101.5, 104.25])
+
+    class Page:
+        def wait_for_timeout(self, ms: float) -> None:
+            pass
+
+    rec = clips.Recorder(Page(), clock=lambda: next(now))  # type: ignore[arg-type]
+    rec.mark("bursts-start")
+    rec.mark("bursts-end")
+    assert rec.marks == {"bursts-start": 1.5, "bursts-end": 4.25}
+    assert rec.span("bursts") == (1.5, 4.25)
+
+
+def test_still_is_saved_at_the_old_size() -> None:
+    shot = Image.new("RGB", (2880, 1800), (200, 100, 50))
+    small = clips.fit_still(shot)
+    assert small.size == (1200, 750)
+    with pytest.raises(DemoError):
+        clips.fit_still(Image.new("RGB", (2880, 1700)))
+
+
+def test_pointer_is_styled_only_through_element_style() -> None:
+    """D17: the pointer keeps the app's CSP as it is: no style element, no style attribute, no
+    hex colour, and it never sends a request."""
+    js = (Path(__file__).resolve().parent.parent / "scripts" / "demo" / "pointer.js").read_text(
+        encoding="utf-8"
+    )
+    assert "element.style" in js or ".style" in js
+    for banned in ('createElement("style")', 'setAttribute("style"', "fetch(", "XMLHttpRequest"):
+        assert banned not in js, banned
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b", js)
+
+
+def test_review_option_on_either_side() -> None:
+    parser = make_demo.parser()
+    review = Path("review")
+    assert parser.parse_args(["hero", "--review", "review"]).review == review
+    assert parser.parse_args(["--review", "review", "clips"]).review == review
+    assert parser.parse_args(["--review", "review"]).review == review
+    assert parser.parse_args(["stills"]).review is None
+    assert parser.parse_args(["encode", "--only", "clips"]).only == "clips"
+
+
+def test_all_runs_every_step() -> None:
+    assert [step.__name__ for step in make_demo.ALL] == ["_hero", "_clips", "_stills", "_encode"]
