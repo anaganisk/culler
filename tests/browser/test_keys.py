@@ -30,7 +30,7 @@ from tests.browser.holding_helpers import (
     wedding_copy,
 )
 from tests.browser.shots import shoot
-from tests.browser.test_bursts import PileWorld, _reference
+from tests.browser.test_bursts import PileWorld, _plain, _reference
 from tests.browser.test_bursts import _reference_world as _bursts_world
 from tests.browser.test_compare import _five
 from tests.browser.test_copies_screen import CopyWorld
@@ -664,6 +664,18 @@ def test_space_scrolls_with_no_photo_selected(page: Page) -> None:
     world = PhotoWorld(page, (a_library(2, "Wedding copy"), []))
     world.open("photos")
     round_trip(page)
+    page.evaluate(WATCH_KEYS)
+    page.keyboard.press("Space")
+    round_trip(page)
+    assert page.evaluate("window.prevented") == [False]
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def test_space_scrolls_with_no_pile_on_show(page: Page) -> None:
+    """K9: on Bursts with no pile on show (every pile decided) Space is the page's own."""
+    world = PileWorld(page, (a_library(1, "2023", keep=1, set_aside=1), [_plain(1, decided=True)]))
+    world.open()
+    expect(page.locator("main h1")).to_have_text("Every pile is decided")
     page.evaluate(WATCH_KEYS)
     page.keyboard.press("Space")
     round_trip(page)

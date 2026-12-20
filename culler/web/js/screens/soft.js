@@ -277,9 +277,10 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   }
 
   /** Full screen: the soft photo alone; the keys decide there, and it follows the screen on
-   * to the next one (K13). Space does this. */
+   * to the next one (K13). Space does this; with no photo on show it is the page's own Space
+   * (false: keys.js lets it through). */
   function fullScreen() {
-    if (closed || state !== "photo") return;
+    if (closed || state !== "photo") return false;
     openViewer({
       ...softView([current.photo]),
       keys: {
@@ -292,6 +293,7 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
       },
       current: () => (state === "photo" ? softView([current.photo]) : null),
     });
+    return true;
   }
 
   /** Compare: the soft photo beside the sharpest of its pile; no chooser. C does this, only

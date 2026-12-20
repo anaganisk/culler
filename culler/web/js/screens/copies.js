@@ -245,7 +245,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     const button = document.getElementById(id);
     if (followed && button) button.focus({ preventScroll: true });
     else announce(words);
-    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
   }
 
   // --- Deciding: marks only, nothing moves on disk -----------------------------------------
@@ -325,9 +325,10 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
   }
 
   /** F12: the copy on show alone, "Our pick" on our pick (F13); the keys decide there (K13).
-   * Space does this. */
+   * Space does this; with no set on show it is the page's own Space (false: keys.js lets it
+   * through). */
   function fullScreen() {
-    if (state !== "set") return;
+    if (state !== "set") return false;
     openViewer({
       ...copyView(),
       keys: {
@@ -339,6 +340,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
       },
       current: () => (state === "set" ? copyView() : null),
     });
+    return true;
   }
 
   /** The copy on show as the viewer has it. */

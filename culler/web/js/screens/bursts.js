@@ -255,7 +255,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     const button = document.getElementById(id);
     if (followed && button) button.focus({ preventScroll: true });
     else announce(words);
-    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
   }
 
   // --- Deciding: marks only, nothing moves on disk -----------------------------------------
@@ -341,9 +341,10 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
 
   // --- Full screen and Compare (F12, F13) -------------------------------------------------
 
-  /** Full screen: the shot on show, with the rest of the pile to add from. Space does this. */
+  /** Full screen: the shot on show, with the rest of the pile to add from. Space does this;
+   * with no pile on show it is the page's own Space (false: keys.js lets it through). */
   function fullScreen() {
-    openPile(() => [shown]);
+    return openPile(() => [shown]);
   }
 
   /** Compare: our pick, the shot on show, then the pile's order, up to 4. */
@@ -356,9 +357,10 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     if (state === "pile" && pile.pile.photos.length > 1) compare();
   }
 
-  /** The viewer on the pile on screen. With one shot shown, the keys decide there (K13). */
+  /** The viewer on the pile on screen. With one shot shown, the keys decide there (K13).
+   * False with no pile on screen. */
   function openPile(choose) {
-    if (closed || state !== "pile") return;
+    if (closed || state !== "pile") return false;
     openViewer({
       ...pileView(choose),
       keys: {
@@ -371,6 +373,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       },
       current: () => (state === "pile" ? pileView(() => [shown]) : null),
     });
+    return true;
   }
 
   /** The pile on screen as the viewer has it: its photos in that order, B4's captions. */

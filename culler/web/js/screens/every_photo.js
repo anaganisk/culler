@@ -420,7 +420,7 @@ export function openPhotoGrid({
     const button = document.getElementById(id);
     if (followed && button) button.focus({ preventScroll: true });
     else announce(words);
-    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    button?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
   }
 
   /** B7's files come with the photo on its own. Until then, or if it can't be had, the lines
