@@ -25,6 +25,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from scripts.demo import DemoError
 from scripts.demo.manifest import ROOT
 
 CULLER_HOME = "culler home"
@@ -36,7 +37,7 @@ _RUNNING = re.compile(r"Culler is running at (http://127\.0\.0\.1:\d+)\. Press C
 _TOKEN = re.compile(r'<meta name="culler-token" content="([\w-]+)">')
 
 
-class NotTemp(Exception):
+class NotTemp(DemoError):
     """A path the demo would write to, or hand to `culler`, isn't a folder in the temp dir."""
 
 
@@ -49,14 +50,17 @@ _EXTRA_TEMPS: list[Path] = []
 
 @contextmanager
 def also_temp(path: Path) -> Iterator[None]:
-    """For the length of the block, `path` (a short temp folder such as /tmp) is a temp dir
-    the guard accepts beside the real one. It must be an absolute folder that holds no home."""
-    if not path.is_absolute() or not path.is_dir():
-        raise NotTemp(f"{path} is not an absolute folder")
+    """For the length of the block, `path` (/tmp or /private/tmp, or the system temp dir) is a
+    temp dir the guard accepts beside the real one. Nothing else, and nothing near home."""
+    if not path.is_absolute():
+        raise NotTemp(f"{path} is not an absolute path")
     resolved = path.resolve()
+    allowed = {Path("/tmp").resolve(), Path("/private/tmp").resolve(), _temp()}
+    if resolved not in allowed:
+        raise NotTemp(f"{path} is not a temp folder (only /tmp and the system temp dir)")
     home = Path.home().resolve()
-    if home == resolved or home.is_relative_to(resolved):
-        raise NotTemp(f"{path} holds the home folder")
+    if home == resolved or home.is_relative_to(resolved) or resolved.is_relative_to(home):
+        raise NotTemp(f"{path} is the home folder, holds it or is inside it")
     _EXTRA_TEMPS.append(resolved)
     try:
         yield

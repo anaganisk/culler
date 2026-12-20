@@ -947,22 +947,42 @@ def test_short_temp_session_folder() -> None:
     assert clips.library_in(Path("/tmp/x")) == Path("/tmp/x/home/Pictures/Summer 2026")
 
 
-def test_also_temp_accepts_a_short_temp_only_for_the_block(tmp_path: Path) -> None:
-    short = tmp_path / "short"
-    short.mkdir()
-    inside = short / "work"
-    inside.mkdir()
-    with app.also_temp(short):
-        app.assert_temp(inside)
-        assert [short.resolve()] == app._EXTRA_TEMPS
+@pytest.mark.skipif(not Path("/tmp").is_dir(), reason="no /tmp")
+def test_also_temp_accepts_tmp_only_for_the_block() -> None:
+    tmp = Path("/tmp")
+    with app.also_temp(tmp):
+        assert [tmp.resolve()] == app._EXTRA_TEMPS
+        app.assert_temp(tmp / "Culler demo x")
         with pytest.raises(app.NotTemp):
             app.assert_temp(Path.home() / "Pictures")
     assert app._EXTRA_TEMPS == []
 
 
-def test_also_temp_refuses_home_and_relative() -> None:
-    with pytest.raises(app.NotTemp), app.also_temp(Path.home()):
+@pytest.mark.parametrize(
+    "bad",
+    [
+        Path.home(),
+        Path.home() / "Pictures",
+        Path("/usr"),
+        Path("/Volumes/Photos"),
+        Path("/"),
+        Path("/tmp/not-a-root"),
+    ],
+)
+def test_also_temp_refuses_anything_but_temp_roots(bad: Path) -> None:
+    with pytest.raises(app.NotTemp), app.also_temp(bad):
         pass
+    assert app._EXTRA_TEMPS == []
+
+
+def test_also_temp_refuses_when_home_is_inside(monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp = Path(tempfile.gettempdir())
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp / "me"))
+    with pytest.raises(app.NotTemp), app.also_temp(tmp):
+        pass
+
+
+def test_also_temp_refuses_relative() -> None:
     with pytest.raises(app.NotTemp), app.also_temp(Path("relative")):
         pass
     assert app._EXTRA_TEMPS == []
