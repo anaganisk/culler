@@ -1,0 +1,384 @@
+{
+  "source": "Pexels (https://www.pexels.com), free to use under the Pexels licence",
+  "note": "Demo photos for the README hero and clips. Not made or owned by Culler and never committed: `uv run python scripts/make_demo.py fetch` downloads them into .cache/demo/pexels/. Photographers credited in docs/images/CREDITS.md.",
+  "photos": [
+    {
+      "id": 16549956,
+      "page": "https://www.pexels.com/photo/vault-of-rua-augusta-arch-in-lisbon-16549956/",
+      "url": "https://images.pexels.com/photos/16549956/pexels-photo-16549956.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Masood Aslami",
+      "photographer_url": "https://www.pexels.com/@masoodaslami/",
+      "sha256": "b0cdf35bf8540e807887da3857aa443f1c72c902ebbdc02007bf99e5bb1ec330",
+      "alt": "Carved stone vault of an arch against blue sky",
+      "folder": "2026-06 Lisbon",
+      "role": "burst",
+      "burst": 1,
+      "frames": 4,
+      "soft_frame": false
+    },
+    {
+      "id": 7148377,
+      "page": "https://www.pexels.com/photo/photo-of-a-flying-seagull-7148377/",
+      "url": "https://images.pexels.com/photos/7148377/pexels-photo-7148377.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Kindel Media",
+      "photographer_url": "https://www.pexels.com/@kindelmedia/",
+      "sha256": "18901f1ae8448f5dcece7b9db524d607f6b7ca28adc4c9e587ecdd42fba64f59",
+      "alt": "Seagull in flight over a harbour town",
+      "folder": "2026-06 Lisbon",
+      "role": "burst",
+      "burst": 2,
+      "frames": 5,
+      "soft_frame": false
+    },
+    {
+      "id": 1549198,
+      "page": "https://www.pexels.com/photo/architectural-photography-of-building-under-blue-sky-1549198/",
+      "url": "https://images.pexels.com/photos/1549198/pexels-photo-1549198.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Elle Hughes",
+      "photographer_url": "https://www.pexels.com/@elletakesphotos/",
+      "sha256": "06d1b0691f0ec2870232863602647f3de0f244298f9c4d5c50daebf936efad70",
+      "alt": "Pastel houses under a blue sky",
+      "folder": "2026-06 Lisbon",
+      "role": "soft_alone"
+    },
+    {
+      "id": 39400251,
+      "page": "https://www.pexels.com/photo/modern-architecture-at-parque-das-nacoes-lisbon-39400251/",
+      "url": "https://images.pexels.com/photos/39400251/pexels-photo-39400251.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Igor Passchier",
+      "photographer_url": "https://www.pexels.com/@igor-passchier-111147847/",
+      "sha256": "b404ad492d300b7f6da84e49391d1b317d1a19ce1dea2372a77a0f94de35fa57",
+      "alt": "White modern colonnade with teal walls",
+      "folder": "2026-06 Lisbon",
+      "role": "copy"
+    },
+    {
+      "id": 32245888,
+      "page": "https://www.pexels.com/photo/elegant-yellow-facade-with-balconies-in-lisbon-32245888/",
+      "url": "https://images.pexels.com/photos/32245888/pexels-photo-32245888.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Jan Arve Pettersen",
+      "photographer_url": "https://www.pexels.com/@jan-arve-pettersen-61077019/",
+      "sha256": "e949c6419e04c5e99f55dfa54ba0f4d802ea5d2eff968b574930bb22b74160f7",
+      "alt": "Yellow facade with curved iron balconies",
+      "folder": "2026-06 Lisbon",
+      "role": "keeper"
+    },
+    {
+      "id": 16549951,
+      "page": "https://www.pexels.com/photo/facade-of-lisbon-buildings-16549951/",
+      "url": "https://images.pexels.com/photos/16549951/pexels-photo-16549951.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Masood Aslami",
+      "photographer_url": "https://www.pexels.com/@masoodaslami/",
+      "sha256": "aaf6429aee80bb0b18623ac87ee079f08c3291c98924bf9fff5aef7e183ac712",
+      "alt": "Facades with iron balconies and laundry",
+      "folder": "2026-06 Lisbon",
+      "role": "keeper"
+    },
+    {
+      "id": 17330288,
+      "page": "https://www.pexels.com/photo/blue-villa-with-balconies-17330288/",
+      "url": "https://images.pexels.com/photos/17330288/pexels-photo-17330288.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Pascal B.",
+      "photographer_url": "https://www.pexels.com/@pascal-b-117219084/",
+      "sha256": "32ae2a683b76ffa7066a027787aac4c2d65cda8b0f8c7950cd5fba80066fd154",
+      "alt": "Blue tiled facade with balconies",
+      "folder": "2026-06 Lisbon",
+      "role": "keeper"
+    },
+    {
+      "id": 20147019,
+      "page": "https://www.pexels.com/photo/facade-of-hieronymites-monastery-in-lisbon-20147019/",
+      "url": "https://images.pexels.com/photos/20147019/pexels-photo-20147019.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Mateus Castro",
+      "photographer_url": "https://www.pexels.com/@mateus-castro-817372214/",
+      "sha256": "88773f43236c45278a681079d7552f7de06758f73a57f83bfb7ba59da4aa7898",
+      "alt": "Carved stone facade of a monastery",
+      "folder": "2026-06 Lisbon",
+      "role": "keeper"
+    },
+    {
+      "id": 36486510,
+      "page": "https://www.pexels.com/photo/elegant-lisbon-architecture-with-glass-dome-36486510/",
+      "url": "https://images.pexels.com/photos/36486510/pexels-photo-36486510.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Brent Singleton",
+      "photographer_url": "https://www.pexels.com/@brentsingletonphoto/",
+      "sha256": "bffb713d58450173583405fabafa2e85008e723e73e718bebc640e4c64efb7cc",
+      "alt": "White glass dome above a balconied street",
+      "folder": "2026-06 Lisbon",
+      "role": "keeper"
+    },
+    {
+      "id": 36338758,
+      "page": "https://www.pexels.com/photo/traditional-portuguese-azulejo-tile-wall-in-lisbon-36338758/",
+      "url": "https://images.pexels.com/photos/36338758/pexels-photo-36338758.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Hectic Studio",
+      "photographer_url": "https://www.pexels.com/@hectic-studio-905235/",
+      "sha256": "67c3d84f5e5eddab4faefbca1242b96ecdf69b98b8b7c478c85fda0d48ebf299",
+      "alt": "Patterned azulejo tile wall",
+      "folder": "2026-06 Lisbon",
+      "role": "keeper"
+    },
+    {
+      "id": 34321914,
+      "page": "https://www.pexels.com/photo/harbor-seal-on-the-shores-of-friesland-34321914/",
+      "url": "https://images.pexels.com/photos/34321914/pexels-photo-34321914.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Marije Kouyzer",
+      "photographer_url": "https://www.pexels.com/@marije-kouyzer-3828951/",
+      "sha256": "73053a714f867e83ee136dbb51feec62bb271b4659437767b42743ad1a21e0ec",
+      "alt": "Harbour seal in the surf",
+      "folder": "2026-07 Coast",
+      "role": "burst",
+      "burst": 3,
+      "frames": 4,
+      "soft_frame": false
+    },
+    {
+      "id": 18925060,
+      "page": "https://www.pexels.com/photo/waves-on-sea-coast-18925060/",
+      "url": "https://images.pexels.com/photos/18925060/pexels-photo-18925060.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Jan van der Wolf",
+      "photographer_url": "https://www.pexels.com/@jan-van-der-wolf-11680885/",
+      "sha256": "259cc953fb5692e6f48d867936d687280d65a5031c9c0336011de3bca799c1f3",
+      "alt": "Green wave curling over white surf",
+      "folder": "2026-07 Coast",
+      "role": "burst",
+      "burst": 4,
+      "frames": 5,
+      "soft_frame": true
+    },
+    {
+      "id": 27536600,
+      "page": "https://www.pexels.com/photo/the-cliffs-of-etretat-france-27536600/",
+      "url": "https://images.pexels.com/photos/27536600/pexels-photo-27536600.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "AXP Photography",
+      "photographer_url": "https://www.pexels.com/@axp-photography-500641970/",
+      "sha256": "2f713852d6663636f056468b6e816ce06c783a02029c826c1b5982daadd6eaa2",
+      "alt": "Chalk cliffs and arch above a blue sea",
+      "folder": "2026-07 Coast",
+      "role": "copy"
+    },
+    {
+      "id": 17086032,
+      "page": "https://www.pexels.com/photo/close-up-of-waves-on-the-sea-17086032/",
+      "url": "https://images.pexels.com/photos/17086032/pexels-photo-17086032.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Luke Miller",
+      "photographer_url": "https://www.pexels.com/@bylukemiller/",
+      "sha256": "a3a3f8cc9ee73cad4d82b4b26464d7500615ed545c7f3949c0c5a9ce11401afb",
+      "alt": "Dark sea with breaking waves",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 27608793,
+      "page": "https://www.pexels.com/photo/seagull-in-flight-27608793/",
+      "url": "https://images.pexels.com/photos/27608793/pexels-photo-27608793.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Joost van Os",
+      "photographer_url": "https://www.pexels.com/@joostvanos/",
+      "sha256": "89f7e45d64c99ae1af319581ceee13ac24022f3f83ce733462d858e9c85fd28d",
+      "alt": "Gull gliding over a calm sea",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 770933,
+      "page": "https://www.pexels.com/photo/white-albatros-flying-over-body-of-water-770933/",
+      "url": "https://images.pexels.com/photos/770933/pexels-photo-770933.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Magda Ehlers",
+      "photographer_url": "https://www.pexels.com/@magda-ehlers-pexels/",
+      "sha256": "39789cf6a242d394049686363897e5f593130f98374c79927d1e8f7be24bd573",
+      "alt": "Gull over surf and dark rocks",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 18720266,
+      "page": "https://www.pexels.com/photo/rocks-and-cliff-on-sea-coast-18720266/",
+      "url": "https://images.pexels.com/photos/18720266/pexels-photo-18720266.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Philippe Serrand",
+      "photographer_url": "https://www.pexels.com/@philippe-serrand-337910945/",
+      "sha256": "a32f4c0917965ccaa6d1be3b01de662439ecba8bd6cbac010f4052c95183a811",
+      "alt": "Cliffs and a hidden beach",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 3533909,
+      "page": "https://www.pexels.com/photo/cliff-beside-ocean-3533909/",
+      "url": "https://images.pexels.com/photos/3533909/pexels-photo-3533909.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Almada Studio",
+      "photographer_url": "https://www.pexels.com/@almadastudio/",
+      "sha256": "f02965ce31f99b15429e922c8a8ac58ef92784d44e23ee21f6779b1ad11f4d76",
+      "alt": "Red cliffs under a streaked sky",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 7694094,
+      "page": "https://www.pexels.com/photo/rough-cliff-near-endless-water-of-ocean-under-cloudy-sky-7694094/",
+      "url": "https://images.pexels.com/photos/7694094/pexels-photo-7694094.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Dmitriy Ganin",
+      "photographer_url": "https://www.pexels.com/@ganinph/",
+      "sha256": "1b5167a1c2d39026ee4b9e609b432529a53d3064638c4445cb933e718e3211ae",
+      "alt": "Rocky headland over a grey sea",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 8194521,
+      "page": "https://www.pexels.com/photo/gray-bird-perched-on-a-branch-on-a-swamp-8194521/",
+      "url": "https://images.pexels.com/photos/8194521/pexels-photo-8194521.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Joost van Os",
+      "photographer_url": "https://www.pexels.com/@joostvanos/",
+      "sha256": "908fca104109226179c7e35e86ed7f443db179ed7613cf0f8d6a75d9e4df747d",
+      "alt": "Heron at the edge of a green marsh",
+      "folder": "2026-07 Coast",
+      "role": "keeper"
+    },
+    {
+      "id": 11208194,
+      "page": "https://www.pexels.com/photo/bird-perched-on-a-tree-branch-11208194/",
+      "url": "https://images.pexels.com/photos/11208194/pexels-photo-11208194.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Phil Mitchell",
+      "photographer_url": "https://www.pexels.com/@phil-mitchell-161192924/",
+      "sha256": "9911b97ae1e7d8b155ab05986b56e43fc37ee2c73408f5c03aaa12c8bfb7b0dd",
+      "alt": "Robin on a pale branch",
+      "folder": "2026-08 Garden",
+      "role": "burst",
+      "burst": 5,
+      "frames": 4,
+      "soft_frame": false
+    },
+    {
+      "id": 13044292,
+      "page": "https://www.pexels.com/photo/close-up-shot-of-a-bumblebee-on-purple-flower-13044292/",
+      "url": "https://images.pexels.com/photos/13044292/pexels-photo-13044292.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Horst Joachims",
+      "photographer_url": "https://www.pexels.com/@horst-joachims-282933937/",
+      "sha256": "bde59596cd80909647dbd8195534ecbfbea5e09ca20679fee608d4917c227497",
+      "alt": "Bumblebee on a pink cosmos flower",
+      "folder": "2026-08 Garden",
+      "role": "burst",
+      "burst": 6,
+      "frames": 3,
+      "soft_frame": true
+    },
+    {
+      "id": 94438,
+      "page": "https://www.pexels.com/photo/food-spoon-spices-dish-94438/",
+      "url": "https://images.pexels.com/photos/94438/pexels-photo-94438.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Markus Spiske",
+      "photographer_url": "https://www.pexels.com/@markusspiske/",
+      "sha256": "e2856ebfde37cef285bcc67dbec3d0bb6acadce812b5daf7d91c7b10a2546745",
+      "alt": "Spiced dish in a green bowl",
+      "folder": "2026-08 Garden",
+      "role": "soft_alone"
+    },
+    {
+      "id": 4870431,
+      "page": "https://www.pexels.com/photo/close-up-photo-of-a-gourmet-dish-4870431/",
+      "url": "https://images.pexels.com/photos/4870431/pexels-photo-4870431.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Roman Odintsov",
+      "photographer_url": "https://www.pexels.com/@roman-odintsov/",
+      "sha256": "3283d557687ba38c8c4c8d089bab311e17aa493eaa1cd6f498b4d783cffffaf0",
+      "alt": "Plated dish with red garnish",
+      "folder": "2026-08 Garden",
+      "role": "copy"
+    },
+    {
+      "id": 1146584,
+      "page": "https://www.pexels.com/photo/black-and-brown-bee-on-pink-flower-selective-focus-photography-1146584/",
+      "url": "https://images.pexels.com/photos/1146584/pexels-photo-1146584.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Dennis Leinarts",
+      "photographer_url": "https://www.pexels.com/@dennisleinarts/",
+      "sha256": "882f54c4f471ca3bdf321658f453d3322952c08e401f07a4c9669470785a3e58",
+      "alt": "Bee among bramble flowers",
+      "folder": "2026-08 Garden",
+      "role": "keeper"
+    },
+    {
+      "id": 27407560,
+      "page": "https://www.pexels.com/photo/biene-auf-rosa-blume-27407560/",
+      "url": "https://images.pexels.com/photos/27407560/pexels-photo-27407560.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Leon Aschemann",
+      "photographer_url": "https://www.pexels.com/@leon-aschemann-734730704/",
+      "sha256": "fe6d8006675d174a466b3b7e21f028b1f643e20f84bb52e80509ac4c1f3e2fe8",
+      "alt": "Honeybee on a thistle flower",
+      "folder": "2026-08 Garden",
+      "role": "keeper"
+    },
+    {
+      "id": 28952592,
+      "page": "https://www.pexels.com/photo/scarce-swallowtail-butterfly-on-vibrant-flowers-28952592/",
+      "url": "https://images.pexels.com/photos/28952592/pexels-photo-28952592.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Erik Karits",
+      "photographer_url": "https://www.pexels.com/@erik-karits-2093459/",
+      "sha256": "968c10d67cb8e9f719d537588f74df68c19eb4f6a97ca13e59d3183c319f3d4b",
+      "alt": "Swallowtail butterfly on lantana",
+      "folder": "2026-08 Garden",
+      "role": "keeper"
+    },
+    {
+      "id": 14069430,
+      "page": "https://www.pexels.com/photo/bowl-with-freshly-harvested-red-peppers-14069430/",
+      "url": "https://images.pexels.com/photos/14069430/pexels-photo-14069430.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Gabriel Groza",
+      "photographer_url": "https://www.pexels.com/@gabriel-groza-3907895/",
+      "sha256": "76af5fc2a834ac22acecd06a1b979a74ac5778d1bfd82e1d1f48b53600b26028",
+      "alt": "Bowl of red peppers on a garden bench",
+      "folder": "2026-08 Garden",
+      "role": "keeper"
+    },
+    {
+      "id": 1414650,
+      "page": "https://www.pexels.com/photo/sweetcorn-and-bell-pepper-1414650/",
+      "url": "https://images.pexels.com/photos/1414650/pexels-photo-1414650.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Adonyi Gábor",
+      "photographer_url": "https://www.pexels.com/@adonyi-foto/",
+      "sha256": "1a5f284893119b05664aa35858b3b5c67620d6e50ede87197e612af6c37804b7",
+      "alt": "Sweetcorn, peppers and cucumbers on wood",
+      "folder": "2026-08 Garden",
+      "role": "keeper"
+    },
+    {
+      "id": 2346785,
+      "page": "https://www.pexels.com/photo/selective-focus-photo-of-ladybird-on-green-leaf-2346785/",
+      "url": "https://images.pexels.com/photos/2346785/pexels-photo-2346785.jpeg?auto=compress&cs=tinysrgb&w=3000",
+      "photographer": "Lisa Fotios",
+      "photographer_url": "https://www.pexels.com/@fotios-photos/",
+      "sha256": "d90cff6e227ec0fcb1f70af3b19c8913029f7ea9a987e56ab98b6b9a6013ca9f",
+      "alt": "Ladybird on a dark green leaf",
+      "folder": "2026-08 Garden",
+      "role": "keeper"
+    }
+  ],
+  "hero": {
+    "piles": [
+      [
+        34321914,
+        34321914,
+        34321914
+      ],
+      [
+        16549956,
+        16549956,
+        16549956
+      ],
+      [
+        11208194,
+        11208194,
+        11208194
+      ]
+    ],
+    "soft": [
+      1549198,
+      94438
+    ],
+    "copy": 27536600,
+    "loose": [
+      18720266,
+      17330288,
+      28952592
+    ],
+    "pick": 11208194
+  }
+}
