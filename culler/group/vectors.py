@@ -13,7 +13,11 @@ pairs, even for thousands of identical vectors (copies, flat frames).
 Memory at 100,000 photos of 384 dimensions: the matrix ``n * 384 * 2`` bytes (77 MB),
 the top-k state ``n * max_neighbours * 8`` (40 MB), and one tile's work at the default
 block of 2048: two float32 slices (3 MB each), the 16 MB score tile, its 4 MB mask and an
-int64 key tile of at most 32 MB, about 60 MB. So well under 210 MB in all.
+int64 key tile of at most 32 MB, about 60 MB. So well under 210 MB in all, not counting
+the returned pairs: with
+clustered photos they are few, but in the dense worst case (every photo near thousands
+of others, about 5 million pairs) they take about 120 MB as arrays and about 700 MB as
+tuples.
 Benchmarks: 20,000 vectors under 15 s and a slow 100,000-vector run that checks the
 peak (``tests/test_vectors.py``).
 
