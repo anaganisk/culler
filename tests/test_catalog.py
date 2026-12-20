@@ -104,7 +104,7 @@ def test_upgrade_from_v1_goes_straight_to_latest_and_keeps_data(tmp_path: Path) 
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 7
+    assert cat.version == LATEST == 8
     row = cat.conn.execute(
         "SELECT rel_path, size, needs_analysis, quick_hash FROM files"
     ).fetchone()
@@ -124,7 +124,7 @@ def test_upgrade_from_v2_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == 7
+    assert cat.version == 8
     assert cat.conn.execute("SELECT root FROM libraries").fetchone()[0] == "/x"
     cat.close()
 
@@ -140,7 +140,7 @@ def test_upgrade_from_v3_keeps_data(tmp_path: Path) -> None:
     raw.commit()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 7
+    assert cat.version == LATEST == 8
     row = cat.conn.execute("SELECT key, flag, held_batch_id FROM photos").fetchone()
     assert tuple(row) == ("a", 0, None)
     for table in ("batches", "batch_files", "removal_plans", "removal_plan_photos"):
@@ -183,7 +183,7 @@ def test_upgrade_from_v4_keeps_marks_and_the_holding_area(tmp_path: Path) -> Non
     before = rows(raw)
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 7
+    assert cat.version == LATEST == 8
     assert rows(cat.conn) == before
     assert [r[0] for r in cat.conn.execute("SELECT flag FROM photos ORDER BY id")] == [1, 0, -1, -1]
     assert preferences.load(cat) == preferences.Preferences()
@@ -273,7 +273,7 @@ def test_migration_7_adds_rating(tmp_path: Path) -> None:
     before = raw.execute(f"SELECT {', '.join(columns)} FROM photos ORDER BY id").fetchall()
     raw.close()
     cat = Catalog(path)
-    assert cat.version == LATEST == 7
+    assert cat.version == LATEST == 8
     after = cat.conn.execute(f"SELECT {', '.join(columns)} FROM photos ORDER BY id").fetchall()
     assert [tuple(r) for r in after] == before
     assert [r[0] for r in cat.conn.execute("SELECT rating FROM photos ORDER BY id")] == [0] * 5
@@ -287,6 +287,45 @@ def test_migration_7_adds_rating(tmp_path: Path) -> None:
     with cat.write() as conn:
         conn.execute("UPDATE photos SET rating = 5 WHERE id = 1")
     assert cat.conn.execute("SELECT rating, flag FROM photos WHERE id = 1").fetchone()[:] == (5, 1)
+    cat.close()
+
+
+def test_migration_8_notes_every_measure_as_version_1(tmp_path: Path) -> None:
+    """A version-7 catalog with measured photos and an error: every row reads version 1, keeps
+    what it had, and no file is queued by the migration itself (the version check does that)."""
+    path = tmp_path / "c.sqlite"
+    raw = sqlite3.connect(path)
+    for script in MIGRATIONS[:7]:
+        raw.executescript(script)
+    raw.execute("INSERT INTO libraries (id, root, added_at, sorted) VALUES (1, '/x', 1.0, 1)")
+    for number, (name, sharpness, error) in enumerate(
+        [("a.jpg", 12.5, None), ("b.jpg", 3.25, None), ("c.jpg", None, "The photo is too small")],
+        1,
+    ):
+        raw.execute(
+            "INSERT INTO files (id, library_id, rel_path, role, size, mtime_ns, needs_analysis) "
+            "VALUES (?, 1, ?, 'jpeg', 5, 6, 0)",
+            (number, name),
+        )
+        raw.execute(
+            "INSERT INTO analysis (file_id, sharpness, error, analyzed_at) VALUES (?, ?, ?, 1.0)",
+            (number, sharpness, error),
+        )
+    raw.execute("PRAGMA user_version = 7")
+    raw.commit()
+    columns = [r[1] for r in raw.execute("PRAGMA table_info(analysis)")]
+    before = raw.execute(f"SELECT {', '.join(columns)} FROM analysis ORDER BY file_id").fetchall()
+    raw.close()
+    cat = Catalog(path)
+    assert cat.version == LATEST == 8
+    after = cat.conn.execute(f"SELECT {', '.join(columns)} FROM analysis ORDER BY file_id")
+    assert [tuple(r) for r in after] == before
+    versions = cat.conn.execute("SELECT version FROM analysis ORDER BY file_id")
+    assert [r[0] for r in versions] == [1, 1, 1]
+    assert cat.conn.execute("SELECT sum(needs_analysis) FROM files").fetchone()[0] == 0
+    assert cat.conn.execute("SELECT sorted FROM libraries").fetchone()[0] == 1
+    with pytest.raises(sqlite3.IntegrityError), cat.write() as conn:
+        conn.execute("UPDATE analysis SET version = NULL WHERE file_id = 1")
     cat.close()
 
 

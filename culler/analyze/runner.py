@@ -7,6 +7,7 @@
 - A file that the disk won't give gets one too, but stays queued: the next run tries again. The
   same if its thumbnail can't be saved. If the library itself is gone (an unplugged drive), the
   run ends there.
+- A photo measured by an older way of measuring (ANALYZER_VERSION) is measured again, once.
 - Afterwards, files whose quick hashes collide get a full hash (copy candidates only).
 """
 
@@ -34,6 +35,7 @@ from pathlib import Path
 from culler.analyze.cache import cache_dir
 from culler.analyze.decode import can_open_heic
 from culler.analyze.hashing import HashStopped, full_hash
+from culler.analyze.metrics import ANALYZER_VERSION
 from culler.analyze.worker import Result, Task, run
 from culler.catalog.db import Catalog
 from culler.paths import LibraryUnreachable, check_reachable, reachable
@@ -60,11 +62,17 @@ _NOT_HELD = """NOT EXISTS (
     AND (f.photo_id IS NULL OR f.photo_id NOT IN (
         SELECT b.photo_id FROM batches t JOIN batch_files b ON b.batch_id = t.id
         WHERE t.state = 'moving' AND b.moved = 0))"""
+# Files the next run reads: queued ones, and measured files with no measures of the current
+# version (none yet, or older ones). A file that isn't its photo's measured file is never read
+# for its old measures: it is only hashed, so they would stay old and it would come back on
+# every run.
 _TODO = f"""
     FROM files f
     WHERE f.library_id = ? AND f.state = 'present' AND f.role != 'xmp' AND {_NOT_HELD}
       AND (f.needs_analysis = 1
-           OR ({IS_SOURCE_SQL} AND NOT EXISTS (SELECT 1 FROM analysis a WHERE a.file_id = f.id)))
+           OR ({IS_SOURCE_SQL} AND NOT EXISTS (
+               SELECT 1 FROM analysis a
+               WHERE a.file_id = f.id AND a.version >= {ANALYZER_VERSION})))
 """
 
 
@@ -203,8 +211,8 @@ def _save(catalog: Catalog, library_id: int, results: list[Result], report: Anal
                 conn.execute(
                     "INSERT OR REPLACE INTO analysis (file_id, width, height, taken_at, tz_offset, "
                     "camera, phash, sharpness, sharp_tiles, highlights, shadows, noise, thumb, "
-                    "error, analyzed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                    "unixepoch('subsec'))",
+                    "error, version, analyzed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                    "?, ?, unixepoch('subsec'))",
                     (
                         res.file_id,
                         res.width,
@@ -220,6 +228,7 @@ def _save(catalog: Catalog, library_id: int, results: list[Result], report: Anal
                         res.noise,
                         res.thumb,
                         res.error,
+                        ANALYZER_VERSION,  # errors too: the photo isn't tried again for it
                     ),
                 )
 

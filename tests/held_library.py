@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from culler.analyze.metrics import ANALYZER_VERSION
 from culler.catalog import browse
 from culler.catalog.db import Catalog
 from culler.catalog.marks import SET_ASIDE, set_flag
@@ -52,9 +53,10 @@ class HeldLibrary:
         report = scan_library(self.cat, self.lib)
         with self.cat.write() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO analysis (file_id, taken_at, thumb, analyzed_at) "
-                "SELECT id, '2024-06-01 10:00:' || id, 'thumbs/' || id || '-' || size, 1 "
-                "FROM files WHERE needs_analysis = 1 AND role != 'xmp'"
+                "INSERT OR REPLACE INTO analysis (file_id, taken_at, thumb, version, analyzed_at) "
+                "SELECT id, '2024-06-01 10:00:' || id, 'thumbs/' || id || '-' || size, ?, 1 "
+                "FROM files WHERE needs_analysis = 1 AND role != 'xmp'",
+                (ANALYZER_VERSION,),
             )
             conn.execute("UPDATE files SET needs_analysis = 0")
         return report

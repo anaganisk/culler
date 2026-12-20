@@ -16,6 +16,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from culler.analyze import decode, hashing, worker
+from culler.analyze.metrics import ANALYZER_VERSION
 from culler.analyze.runner import analyze_library, source_file
 from culler.catalog import browse
 from culler.catalog.browse import PhotoFile
@@ -71,12 +72,13 @@ class Rows:
         found = source_file(self.catalog, photo)
         if found is not None:
             self._insert(
-                "INSERT INTO analysis (file_id, taken_at, camera, thumb, analyzed_at) "
-                "VALUES (?, ?, ?, ?, 1)",
+                "INSERT INTO analysis (file_id, taken_at, camera, thumb, version, analyzed_at) "
+                "VALUES (?, ?, ?, ?, ?, 1)",
                 found[0],
                 taken,
                 camera,
                 f"thumbs/{found[0]}.jpg",
+                ANALYZER_VERSION,
             )
         return photo
 
@@ -1064,6 +1066,37 @@ def test_waiting_is_what_an_update_would_look_at(
     assert update.says() == (0, 2, 0)  # a kind of RAW it doesn't know
 
 
+def test_old_measures_count_as_waiting(
+    update: Update, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Photos measured by an older Culler wait for the next update, like new ones. A photo
+    Culler couldn't open still counts as that meanwhile. A HEIC measured before waits for the
+    extra if it has gone: it can't be measured again without it."""
+    update.write(
+        damaged_jpg=b"not a photo",
+        pair_jpg=encode_jpeg(scene(1, 160, 128)),
+        pair_cr3=fake_raw("CR3", 1),
+        one_heic=encode_heic(scene(2, 160, 128)),
+    )
+    scan_library(catalog, update.library)
+    assert update.look() == 4
+    assert update.says() == (0, 1, 0)
+    with catalog.write() as conn:
+        conn.execute("UPDATE analysis SET version = 1")
+    assert update.says() == (3, 1, 0)  # not the RAW half of the pair: it has no measures
+    with monkeypatch.context() as patched:
+        patched.setattr(decode, "_heif_registered", False)
+        patched.setattr(decode, "_optional", lambda name: None)
+        assert update.says() == (2, 1, 1)
+        assert update.look() == 3
+        assert update.says() == (0, 1, 1)
+        assert update.look() == 1  # stays queued, but no update gets any further
+    assert update.says() == (1, 1, 0)  # the extra is there now
+    assert update.look() == 1
+    assert update.says() == (0, 1, 0)
+    assert update.look() == 0
+
+
 def test_photos_that_the_disk_refuses(
     update: Update, catalog: Catalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1386,10 +1419,10 @@ def _big_library(tmp_path: Path, catalog: Catalog, photos: int) -> int:
     with catalog.write() as conn:
         conn.execute(
             "INSERT INTO analysis (file_id, width, height, taken_at, camera, sharpness, "
-            "highlights, shadows, sharp_tiles, thumb, analyzed_at) "
+            "highlights, shadows, sharp_tiles, thumb, version, analyzed_at) "
             "SELECT id, 6000, 4000, strftime('%Y-%m-%d %H:%M:%S', 1700000000 + id * 7919 % 900000, "
             "'unixepoch'), 'Canon EOS R5', 1.0 + id % 50, 0.0, 0.0, zeroblob(96), "
-            "'thumbs/00/' || id || '.jpg', 1 "
+            f"'thumbs/00/' || id || '.jpg', {ANALYZER_VERSION}, 1 "
             "FROM files WHERE role = 'jpeg'"
         )
         conn.execute("UPDATE photos SET flag = id % 3 - 1, rating = id % 6")

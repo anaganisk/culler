@@ -976,3 +976,174 @@ def test_a_photo_that_cannot_be_measured_is_not_queued_again(
     with closing(cat):
         analyze_library(cat, lib, workers=0)
         assert (bool(analysis(cat)["a.jpg"]["error"]), _queued(cat)) == (True, set())
+
+
+# --- The analyzer version: old measures are taken again, once ---------------------------------
+
+
+class _Runs:
+    """Counts the files the analysis hands to the worker (in-process runs only)."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.paths: list[str] = []
+        monkeypatch.setattr(runner, "run", self)
+
+    def __call__(self, task: Task) -> Any:
+        self.paths.append(task.path)
+        return run(task)
+
+    def take(self) -> int:
+        n, self.paths = len(self.paths), []
+        return n
+
+
+def _measures(cat: Catalog) -> dict[str, tuple[Any, ...]]:
+    rows = cat.conn.execute(
+        "SELECT f.rel_path, a.phash, a.sharpness, a.sharp_tiles, a.highlights, a.shadows, "
+        "a.noise, a.error FROM analysis a JOIN files f ON f.id = a.file_id"
+    )
+    return {r[0]: tuple(r[1:]) for r in rows}
+
+
+def _piles(cat: Catalog) -> set[tuple[str, int, frozenset[int]]]:
+    stacks = cat.conn.execute("SELECT id, kind, pick_photo_id FROM stacks").fetchall()
+    return {
+        (
+            s["kind"],
+            s["pick_photo_id"],
+            frozenset(
+                r[0]
+                for r in cat.conn.execute(
+                    "SELECT photo_id FROM stack_members WHERE stack_id = ?", (s["id"],)
+                )
+            ),
+        )
+        for s in stacks
+    }
+
+
+def _marks(cat: Catalog) -> list[tuple[int, int, int]]:
+    rows = cat.conn.execute("SELECT id, flag, rating FROM photos ORDER BY id")
+    return [(r[0], r[1], r[2]) for r in rows]
+
+
+def _versions(cat: Catalog) -> dict[int, int]:
+    rows = cat.conn.execute("SELECT version, count(*) FROM analysis GROUP BY version")
+    return {r[0]: r[1] for r in rows}
+
+
+def test_old_measures_are_taken_again_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured before the last change to how photos are measured: every photo's measured file
+    is read again, once; marks and stars stay, and the piles come out the same."""
+    from culler.analyze.metrics import ANALYZER_VERSION
+    from culler.group.stacks import group_library
+
+    m, cat, lib = _fresh(tmp_path)
+    with closing(cat):
+        runs = _Runs(monkeypatch)
+        analyze_library(cat, lib, workers=0)
+        first = runs.take()
+        assert _versions(cat) == {ANALYZER_VERSION: len(analysis(cat))}
+        assert analyze_library(cat, lib, workers=0).total == 0  # a current catalog: nothing
+        assert runs.take() == 0
+        group_library(cat, lib)
+        piles = _piles(cat)
+        assert piles
+        with cat.write() as conn:  # some marks and stars, which must not change
+            conn.execute("UPDATE photos SET flag = 1, rating = 4 WHERE id % 3 = 0")
+            conn.execute("UPDATE photos SET flag = -1, rating = 2 WHERE id % 3 = 1")
+        marks = _marks(cat)
+        measured = _measures(cat)
+        rows = len(measured)
+        assert rows < first  # the RAW halves of pairs are hashed only: no row of their own
+
+        # As an older Culler left it: version 1, and a sharpness measured another way.
+        with cat.write() as conn:
+            conn.execute("UPDATE analysis SET version = 1")
+            conn.execute("UPDATE analysis SET sharpness = -1 WHERE error IS NULL")
+            conn.execute("UPDATE libraries SET sorted = 1")
+        assert runner.waiting(cat.conn, lib) == rows
+        report = analyze_library(cat, lib, workers=0)
+        assert (report.total, runs.take()) == (rows, rows)  # each photo once, errors too
+        assert report.errors == len(m.corrupt)
+        assert runner.waiting(cat.conn, lib) == 0
+        assert _versions(cat) == {ANALYZER_VERSION: rows}
+        after = _measures(cat)
+        assert after.keys() == measured.keys()
+        for rel, values in measured.items():
+            assert after[rel] == pytest.approx(values), rel
+        assert _marks(cat) == marks
+        assert not _sorted(cat)  # the piles are made again
+        group_library(cat, lib)
+        assert _piles(cat) == piles
+
+        # Nothing loops: not the errors, not the RAW halves.
+        assert analyze_library(cat, lib, workers=0).total == 0
+        assert runs.take() == 0
+
+
+def test_a_stopped_run_leaves_only_the_rest_for_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from culler.analyze.metrics import ANALYZER_VERSION
+
+    _, cat, lib = _fresh(tmp_path)
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        rows = len(analysis(cat))
+        with cat.write() as conn:
+            conn.execute("UPDATE analysis SET version = 1")
+        runs = _Runs(monkeypatch)
+        stop = threading.Event()
+
+        def halfway(done: int, total: int) -> None:
+            if done >= total // 2:
+                stop.set()
+
+        assert analyze_library(cat, lib, workers=0, stop=stop, progress=halfway).stopped
+        done = runs.take()
+        versions = _versions(cat)
+        assert versions == {1: rows - done, ANALYZER_VERSION: done}
+        assert 0 < done < rows
+        assert runner.waiting(cat.conn, lib) == rows - done
+        assert analyze_library(cat, lib, workers=0).total == rows - done
+        assert runs.take() == rows - done
+        assert _versions(cat) == {ANALYZER_VERSION: rows}
+
+
+def test_an_old_measure_of_a_raw_that_has_a_jpeg_now_does_not_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RAW measured on its own keeps its row once a JPEG joins it, and the JPEG is measured
+    from then on. The RAW's old row is not a reason to read it again, ever."""
+    from culler.analyze.metrics import ANALYZER_VERSION
+
+    root, cat, lib = _small(tmp_path, {"a.dng": make_dng(seed=1)})
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        assert "a.dng" in analysis(cat)
+        (root / "a.jpg").write_bytes(encode_jpeg(scene(1)))
+        scan_library(cat, lib)
+        with cat.write() as conn:
+            conn.execute("UPDATE analysis SET version = 1")
+        runs = _Runs(monkeypatch)
+        analyze_library(cat, lib, workers=0)
+        assert [Path(p).name for p in runs.paths] == ["a.jpg"]
+        runs.take()
+        a = analysis(cat)
+        assert (a["a.jpg"]["version"], a["a.dng"]["version"]) == (ANALYZER_VERSION, 1)
+        assert runner.waiting(cat.conn, lib) == 0
+        assert analyze_library(cat, lib, workers=0).total == 0
+        assert runs.take() == 0
+
+
+def test_errors_are_saved_with_the_version(tmp_path: Path) -> None:
+    from culler.analyze.metrics import ANALYZER_VERSION
+
+    _, cat, lib = _small(tmp_path, {"bad.jpg": b"not a photo", "a.jpg": encode_jpeg(scene(1))})
+    with closing(cat):
+        analyze_library(cat, lib, workers=0)
+        a = analysis(cat)
+        assert a["bad.jpg"]["error"]
+        assert (a["bad.jpg"]["version"], a["a.jpg"]["version"]) == (ANALYZER_VERSION,) * 2
+        assert analyze_library(cat, lib, workers=0).total == 0

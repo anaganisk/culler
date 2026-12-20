@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cache
 from statistics import NormalDist
+from typing import Final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,6 +16,11 @@ F32 = NDArray[np.float32]
 TILES_X, TILES_Y = 6, 4  # matches the "Show sharp areas" overlay in docs/DESIGN.md §7
 SHARPEST_TILES = 3
 HIGHLIGHT_LEVEL, SHADOW_LEVEL = 250, 5
+
+# Saved with every photo's measures. Bump it when the definition of a stored measure changes:
+# the next analysis then measures every photo saved with an older number once more.
+# 1: everything measured before the version was kept. 2: sharpness corrected for noise.
+ANALYZER_VERSION: Final = 2
 
 
 @dataclass(frozen=True)

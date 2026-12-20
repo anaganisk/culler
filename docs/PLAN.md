@@ -61,7 +61,7 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 - [x] Union of the above into stacks; per-stack scoring (sharpness, exposure, resolution, noise); suggested pick
 - [x] Chunked similarity so memory stays bounded
 - **Done when:** fixture stacks match ground truth; 20k photos group in < 15 s on a laptop. (Met: 20k group in 0.33 s, 20k lookalike search 0.16 s.)
-- **Open before release:** metric definitions changed (sharpness is now noise-corrected, see `docs/DECISIONS.md`), so catalogs analysed before that change need re-analysis. Nothing triggers it yet: add a metrics/analyzer version that does.
+- [x] **Open before release:** metric definitions changed (sharpness is now noise-corrected, see `docs/DECISIONS.md`), so catalogs analysed before that change need re-analysis. Nothing triggers it yet: add a metrics/analyzer version that does. (Done 2026-12-20: `ANALYZER_VERSION` in `culler/analyze/metrics.py`, now 2, is saved with every photo's measures (migration 8; older rows read 1). The next analysis measures each photo saved with an older number once more; marks and stars stay, and the piles are made again.)
 
 ### Phase 4: Safe removal (tests first)
 - [x] Everything in `docs/SAFETY.md`, with a test per rule written before the code

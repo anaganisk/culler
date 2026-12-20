@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from culler.analyze.metrics import ANALYZER_VERSION
 from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
 from culler.group.copies import copy_sets, load_photo_facts
@@ -290,9 +291,9 @@ def insert_photos(
             signed = None if phash is None else (phash - (1 << 64) if phash >= 1 << 63 else phash)
             conn.execute(
                 "INSERT INTO analysis (file_id, width, height, taken_at, camera, phash, "
-                "sharpness, highlights, shadows, noise, analyzed_at) "
-                "VALUES (?, 600, 400, ?, ?, ?, ?, 0.01, 0.01, 2.0, 0)",
-                (fid, taken_at, camera, signed, 10.0 + i % 7),
+                "sharpness, highlights, shadows, noise, version, analyzed_at) "
+                "VALUES (?, 600, 400, ?, ?, ?, ?, 0.01, 0.01, 2.0, ?, 0)",
+                (fid, taken_at, camera, signed, 10.0 + i % 7, ANALYZER_VERSION),
             )
             ids.append(pid)
     return ids

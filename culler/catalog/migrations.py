@@ -158,6 +158,11 @@ MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 5);
     """,
+    # 8: which way of measuring made each photo's measures (ANALYZER_VERSION). Every row there is
+    # was made before it was kept: 1. Nothing is queued here: the analysis compares the number.
+    """
+    ALTER TABLE analysis ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+    """,
 )
 
 LATEST = len(MIGRATIONS)
