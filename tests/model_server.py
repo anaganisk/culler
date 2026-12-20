@@ -120,3 +120,25 @@ def serve_bytes(
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
+
+
+@contextmanager
+def serve_garbage() -> Iterator[str]:
+    """A server that answers every request with bytes that are not HTTP. Yields its URL."""
+    import socketserver
+
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self) -> None:
+            self.request.recv(4096)
+            self.request.sendall(b"this is not http\r\n\r\n")
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_address[1]}/file"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)

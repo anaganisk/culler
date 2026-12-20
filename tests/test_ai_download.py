@@ -28,7 +28,7 @@ from culler.ai.models import (
     part_path,
     status,
 )
-from tests.model_server import ModelServer, serve_bytes
+from tests.model_server import ModelServer, serve_bytes, serve_garbage
 
 PAYLOAD = np.random.default_rng(2).bytes(3 * 1024 * 1024)
 CHUNK = 64 * 1024
@@ -256,3 +256,10 @@ def test_already_ready_makes_no_request(home: Path) -> None:
         again = fetch(spec, home)
     assert again == model_path(home, spec)
     assert len(server.requests) == count
+
+
+def test_garbage_reply_is_plain_words(home: Path) -> None:
+    with serve_garbage() as url:
+        spec = replace(DINOV2_SMALL, url=url)
+        with pytest.raises(Offline):
+            fetch(spec, home)

@@ -281,7 +281,9 @@ def install_file(
             if isinstance(exc, OSError):
                 if exc.errno == errno.ENOSPC:
                     raise DiskFull(
-                        DISK_FULL_MESSAGE.format(mb=mb(spec.size), folder=models_dir(home))
+                        DISK_FULL_MESSAGE.format(
+                            mb=f"{spec.size / 1e6:.0f}", folder=models_dir(home)
+                        )
                     ) from exc
                 raise DownloadError(_first_line(exc)) from exc
             raise

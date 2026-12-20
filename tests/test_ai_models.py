@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -228,3 +229,19 @@ def test_models_text_never_says_ai_or_delete() -> None:
     texts += [DINOV2_SMALL.name, DINOV2_SMALL.licence_note, DINOV2_SMALL.source]
     for text in texts:
         assert not re.search(r"\bAI\b|delete", text, re.IGNORECASE), text
+
+
+def test_install_disk_full_message_has_one_unit(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "model.onnx"
+    src.write_bytes(DATA)
+
+    def full(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(models.DiskFull) as info:
+        install_file(src, home, small_spec())
+    assert "MB MB" not in str(info.value)
+    assert not part_path(home, small_spec()).exists()

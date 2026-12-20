@@ -170,6 +170,10 @@ def _fetch(
         raise DownloadError(CERTIFICATE_MESSAGE) from exc
     except (TimeoutError, ConnectionError, socket.gaierror) as exc:
         raise Offline(OFFLINE_MESSAGE) from exc
+    except http.client.HTTPException as exc:  # a garbage reply, or the server hung up
+        raise Offline(OFFLINE_MESSAGE) from exc
+    except OSError as exc:  # e.g. a non-certificate ssl.SSLError
+        raise DownloadError(_first_line(exc)) from exc
 
     with response:
         code = response.status
