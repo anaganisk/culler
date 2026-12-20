@@ -43,7 +43,8 @@ jobs:
   browser:
     name: browser / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # 6e grew the browser suite to ~820 tests: ~11 min on macOS/Ubuntu, 12-16 min on Windows
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
