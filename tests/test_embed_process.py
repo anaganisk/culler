@@ -24,6 +24,7 @@ from culler.server import routes_jobs
 from culler.server.jobs import JobControl, JobRunner, JobStatus
 from culler.server.routes_jobs import EMBED, update_work
 from tests.fixtures.thumbs import embed_library_fixture, install_tiny
+from tests.server_client import client, make_ctx
 
 pytest.importorskip("onnxruntime")
 
@@ -216,6 +217,69 @@ def test_serve_runs_batches_until_told_to_finish(tmp_path: Path, model: Path, ho
     assert not worker.is_alive()
 
 
+def test_stop_while_a_batch_is_with_the_child(
+    tmp_path: Path, home: Path, engine: SpawnedEngine
+) -> None:
+    """Stop after sending: the batch the child has still comes back, and it exits cleanly."""
+    pixels = _batch(tmp_path, home)
+    stop = threading.Event()
+    assert engine.start(stop) is not None
+    engine.send(0, pixels, 12)
+    stop.set()
+    batch_id, vecs, bad = engine.receive()
+    assert (batch_id, vecs.shape[0], bad) == (0, 12, [])
+    process = engine.process
+    assert process is not None
+    engine.close()
+    assert process.exitcode == 0
+
+
+def test_a_child_that_does_not_finish_after_stop_is_given_up(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child that is alive but never answers gets FINISH seconds after Stop, then fails."""
+    monkeypatch.setattr(engine_mod, "FINISH", 0.5)
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    silent = context.Process(target=time.sleep, args=(60,), daemon=True)
+    silent.start()
+    eng = SpawnedEngine(tmp_path / "unused.onnx", home)
+    stop = threading.Event()
+    eng._conn, eng.process, eng._stop = parent, silent, stop
+    try:
+        stop.set()
+        began = time.monotonic()
+        with pytest.raises(EngineFailed) as failed:
+            eng.receive()
+        assert failed.value.reason == "failed"
+        assert 0.4 < time.monotonic() - began < 3
+    finally:
+        eng.close(now=True)
+        child.close()
+    assert not silent.is_alive()
+
+
+def test_serve_reports_a_file_error_as_a_failure(
+    model: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An OSError that isn't the pipe (say, a file that vanished) is a failure with its message,
+    not the parent going away."""
+
+    def vanished(*args: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError(2, "No such file or directory", "probe.json")
+
+    monkeypatch.setattr(engine_mod, "start_session", vanished)
+    parent, child = multiprocessing.Pipe()
+    worker = threading.Thread(target=serve, args=(child, str(model), str(home)))
+    worker.start()
+    assert parent.poll(30)
+    kind, reason, message = parent.recv()
+    assert (kind, reason) == ("failed", "failed")
+    assert "No such file or directory" in message
+    worker.join(10)
+    assert not worker.is_alive()
+
+
 def test_runner_still_ignores_the_terminal() -> None:
     from culler.analyze import signals
 
@@ -338,3 +402,28 @@ def test_stop_during_embed_skips_group(
     embed = status.result["embed"]
     assert isinstance(embed, dict) and embed["stopped"] is True
     assert "group" not in steps
+
+
+def test_update_route_uses_the_servers_data_folder(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The update started from the page looks for the model where /api/ai puts it (the
+    server's data folder), not in Culler's default one."""
+    monkeypatch.setattr(runner, "default_workers", lambda: 0)
+    cat, lib = embed_library_fixture(tmp_path, 6)
+    server_home = tmp_path / "server home ö"
+    install_tiny(server_home)
+    models.remove(home, models.DEFAULT)  # the default folder has none
+    ctx = make_ctx(cat, home=server_home)
+    try:
+        with client(ctx) as c:
+            assert c.post(f"/api/libraries/{lib}/update").status_code == 202
+            status = _ended(ctx.jobs)
+    finally:
+        ctx.jobs.shutdown()
+        cat.close()
+    assert (status.state, status.error) == ("done", None)
+    assert status.result is not None
+    embed = status.result["embed"]
+    assert isinstance(embed, dict)
+    assert (embed["embedded"], embed["skipped"]) == (6, None)

@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from culler import instance
+from culler.ai import models
 from culler.analyze import hashing, runner
 from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
@@ -39,6 +40,7 @@ from tests.fixtures import assert_in_temp
 from tests.fixtures.drive import unplug
 from tests.fixtures.images import encode_jpeg, scene
 from tests.fixtures.library import Manifest, os_path
+from tests.fixtures.thumbs import install_tiny
 from tests.server_client import client, make_ctx
 from tests.test_server_run import FINISHING, _free_port, _running, _token
 
@@ -612,8 +614,14 @@ def test_update_scans_analyses_and_groups(
 
     monkeypatch.setattr(JobControl, "step", step)
     monkeypatch.setattr(JobControl, "progress", note)
+    # The model is in Culler's default data folder, but not in this server's: the update
+    # looks only in the server's, so there is no embed step.
+    default_home = tmp_path / "default home"
+    monkeypatch.setenv("CULLER_HOME", str(default_home))
+    monkeypatch.setattr(models, "DEFAULT", install_tiny(default_home))
     library_id = add_library(catalog, library)
     ctx = make_ctx(catalog)
+    assert ctx.home != default_home and models.status(default_home, models.DEFAULT).state == "ready"
     with client(ctx) as c:
         assert c.get("/api/job").json()["job"] is None
         answer = c.post(f"/api/libraries/{library_id}/update")
@@ -634,7 +642,7 @@ def test_update_scans_analyses_and_groups(
         groups = group_library(other, other_id)
     result = ended["result"]
     assert list(result) == ["scan", "analyse", "embed", "group"]
-    assert result["embed"]["skipped"] == "no_model"  # this home has no model: no embed step
+    assert result["embed"]["skipped"] == "no_model"  # the server's home has no model
     for name, report in (("scan", scan), ("analyse", analysis), ("group", groups)):
         expected = _counts(report)
         assert {k: result[name][k] for k in expected} == expected

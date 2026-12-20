@@ -166,9 +166,9 @@ def serve(conn: Conn, model: str, home: str) -> None:
                 return
             vecs = vecs.astype(VECTOR_DTYPE, copy=False)
             conn.send(("done", batch_id, vecs.tobytes(), vecs.shape[1], bad, session.fell_back))
-    except (EOFError, OSError):
+    except (EOFError, ConnectionError):  # BrokenPipeError and the like: only the pipe says so
         return  # the parent has gone: nobody to tell
-    except Exception as exc:
+    except Exception as exc:  # an OSError reading a file, too: that is a failure, not the pipe
         with contextlib.suppress(OSError, ValueError):
             conn.send(("failed", "failed", first_line(exc)))
     finally:

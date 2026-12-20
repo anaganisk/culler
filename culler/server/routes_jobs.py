@@ -174,7 +174,7 @@ def router(ctx: ServerContext) -> APIRouter:
         known = ctx.catalog.conn.execute("SELECT 1 FROM libraries WHERE id = ?", (library_id,))
         if known.fetchone() is None:
             raise HTTPException(404)
-        work = update_work(ctx.catalog, library_id)
+        work = update_work(ctx.catalog, library_id, home=ctx.home)
         return ctx.jobs.start("update", library_id, work, stoppable=True)
 
     @api.get("/job")
