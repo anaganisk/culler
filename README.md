@@ -60,7 +60,7 @@ Point it at a folder, and Culler goes through every photo. It gathers bursts and
 
 Culler handles photos you can't replace, so it's careful by design.
 
-- **Your photos stay on your computer.** Nothing is uploaded, ever. There's no account and no tracking.
+- **Your photos stay on your computer.** Nothing is uploaded, ever. There's no account and no tracking. Culler connects to the internet only to download the model that finds lookalikes (about 89 MB), and only after you agree.
 - **Looking never changes anything.** While Culler goes through a folder, it only reads.
 - **Nothing is deleted until you say so.** Setting a photo aside only marks it.
 - **Three steps, always.** Photos you set aside first move to a Holding area: a folder called `.culler-holding` inside your library. To move them, you type how many there are, so nothing happens by accident. Emptying the Holding area takes a second confirmation, and it sends the photos to your computer's Trash, not into thin air.
@@ -187,6 +187,13 @@ uv run ruff check && uv run mypy
 ```
 
 The AI add-on: a plain `uv sync` includes the CPU runtime (`onnxruntime`, with Core ML on Apple Silicon). To try a GPU, run `uv sync --no-dev --extra cuda` (or `directml`, `openvino`), then `uv run --no-dev culler doctor --model path/to/model.onnx`. The extras can't be combined. For AMD ROCm, install an onnxruntime build with MIGraphX into the environment yourself; Culler uses `MIGraphXExecutionProvider` when it is there. `culler doctor` shows what was chosen and why. On Intel Macs, macOS before 14 and Python 3.15, onnxruntime 1.32 has no wheel, so `uv sync` leaves it out there and the AI tests skip. Regenerate the test model with `uv run --no-project --with onnx --with numpy python scripts/make_tiny_model.py`.
+
+The lookalike model (DINOv2-small, about 89 MB, from Hugging Face, pinned by commit and checksum; Apache-2.0, Meta's model converted to ONNX by onnx-community) is the only thing Culler ever downloads, and only after you agree:
+- `uv run culler model status` shows whether it is downloaded and its checksum.
+- `uv run culler model download` asks first (`--yes` skips the question, and is needed without a terminal). It goes on from where it stopped.
+- `uv run culler model install FILE` adds a copy you already have, checked against the same checksum, with no network.
+- `uv run culler model remove` removes the model and its Core ML cache.
+- `CULLER_TEST_MODEL_HOME=<data folder> uv run pytest -m ai_model` runs the tests that use the real model.
 
 Regenerate the README media: `uv run python scripts/make_demo.py` (needs ffmpeg, Playwright's Chromium via `uv run playwright install chromium`, and a network connection).
 
