@@ -53,6 +53,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--fresh", action="store_true", help="test again instead of using the saved result"
     )
     doctor.add_argument("--json", action="store_true", help="print the report as JSON")
+    model = commands.add_parser(
+        "model",
+        help="see, download, install or remove the model that finds lookalikes",
+        description=(
+            "See, download, install or remove the model that finds lookalikes. "
+            "Only 'download' connects to the internet, and only after you say yes."
+        ),
+    )
+    actions = model.add_subparsers(dest="model_command", metavar="ACTION", required=True)
+    actions.add_parser("status", help="say whether the model is downloaded and checked")
+    get = actions.add_parser("download", help="download the model, asking first")
+    get.add_argument("--yes", action="store_true", help="don't ask, just download")
+    install = actions.add_parser("install", help="use a copy of the model you already have")
+    install.add_argument("file", type=Path, metavar="FILE", help="the model's .onnx file")
+    actions.add_parser("remove", help="remove the model (download it again any time)")
     return parser
 
 
@@ -62,6 +77,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from culler.doctor import run  # no lock, no catalog, no data folder: works while open
 
         return run(args)
+    if args.command == "model":
+        from culler.model_cli import run as run_model  # no lock, no catalog, no data folder
+
+        return run_model(args)
     folder = data_dir()
     try:
         handle = instance.acquire(folder)

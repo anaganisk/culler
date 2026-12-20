@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from fastapi import FastAPI
 from starlette.testclient import TestClient
@@ -24,11 +25,16 @@ def _no_real_trash(path: str) -> None:
     raise AssertionError(f"a test tried to use the real Trash: {path}")
 
 
-def make_ctx(catalog: Catalog, trash: Callable[[str], None] = _no_real_trash) -> ServerContext:
-    """A server context over a temp catalog. The Trash is never the real one."""
+def make_ctx(
+    catalog: Catalog, trash: Callable[[str], None] = _no_real_trash, home: Path | None = None
+) -> ServerContext:
+    """A server context over a temp catalog. The Trash is never the real one, and the data
+    folder (where the model goes) is a temp folder too."""
     assert_in_temp(catalog.path)
+    home = catalog.path.parent / "home" if home is None else home
+    assert_in_temp(home)
     return ServerContext(
-        catalog=catalog, token=TOKEN, run=RUN, port=PORT, jobs=JobRunner(), trash=trash
+        catalog=catalog, token=TOKEN, run=RUN, port=PORT, jobs=JobRunner(), trash=trash, home=home
     )
 
 

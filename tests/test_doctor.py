@@ -8,14 +8,17 @@ import json
 import os
 import re
 import socket
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import culler.doctor as doctor_mod
-from culler.ai.probe import Probe
-from culler.ai.runtime import AddOn
+from culler.ai import models
+from culler.ai.models import ModelSpec
+from culler.ai.probe import Probe, model_sha256
+from culler.ai.runtime import AddOn, ModelUnusable
 from culler.cli import main
 from culler.doctor import Report, exit_code, gather, to_json, to_text
 from tests.fake_ort import TINY_MODEL, FakeOrt
@@ -47,7 +50,7 @@ def test_doctor_text_without_add_on(tmp_path: Path) -> None:
     report = gather(home=tmp_path, addon=AddOn(None, (), None))
     lines = _lines(report)
     assert "AI add-on    not installed (the cpu, cuda, directml or openvino extra adds it)" in lines
-    assert "Model        not downloaded" in lines
+    assert "Model        not downloaded (culler model download gets it)" in lines
     assert not _starting(report, "Providers")
     assert exit_code(report) == 0
 
@@ -144,7 +147,7 @@ def test_doctor_json_shape(capsys: pytest.CaptureFixture[str]) -> None:
     data = json.loads(capsys.readouterr().out)
     assert set(data) == TOP_KEYS
     assert set(data["ai"]) == {"installed", "packages", "error"}
-    assert set(data["model"]) == {"state", "path", "size", "sha256", "error"}
+    assert set(data["model"]) == {"state", "name", "path", "size", "sha256", "error"}
     assert set(data["providers"]) == {
         "available", "chosen", "tested_at", "cached", "note", "outcomes"
     }  # fmt: skip
@@ -350,3 +353,88 @@ def test_doctor_hides_the_providers_line_for_an_unusable_model(tmp_path: Path) -
     report = gather(model=tmp_path / "missing.onnx", home=tmp_path, addon=_fake())
     assert report.model.state == "unusable"
     assert not _starting(report, "Providers")
+
+
+def _install_small(home: Path, monkeypatch: pytest.MonkeyPatch) -> ModelSpec:
+    """The tiny model standing in for DINOv2-small in the registry, installed under home."""
+    spec = replace(
+        models.DINOV2_SMALL,
+        size=TINY_MODEL.stat().st_size,
+        sha256=model_sha256(TINY_MODEL),
+    )
+    monkeypatch.setattr(models, "DEFAULT", spec)
+    models.install_file(TINY_MODEL, home, spec)
+    return spec
+
+
+def test_doctor_default_model_not_downloaded(tmp_path: Path) -> None:
+    report = gather(home=tmp_path, addon=AddOn(None, (), None))
+    assert "Model        not downloaded (culler model download gets it)" in _lines(report)
+    assert exit_code(report) == 0
+
+
+def test_doctor_default_model_ready_probes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _install_small(tmp_path, monkeypatch)
+    report = gather(home=tmp_path, addon=_fake({COREML: "ok"}))
+    assert f"Model        DINOv2-small, {models.mb(spec.size)}, checksum ok" in _lines(report)
+    assert _starting(report, "CoreML       chosen:")
+    assert report.probe is not None
+    assert exit_code(report) == 0
+
+
+def test_doctor_default_model_broken_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _install_small(tmp_path, monkeypatch)
+    models.model_path(tmp_path, spec).write_bytes(b"x" * spec.size)
+    report = gather(home=tmp_path, addon=_fake({COREML: "ok"}))
+    assert (
+        "Model        DINOv2-small is damaged: the file is damaged (checksum doesn't match)"
+        " (culler model download gets it again)"
+    ) in _lines(report)
+    assert report.probe is None
+    assert exit_code(report) == 1
+
+
+def test_doctor_ready_without_add_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _install_small(tmp_path, monkeypatch)
+    report = gather(home=tmp_path, addon=AddOn(None, (), None))
+    lines = _lines(report)
+    assert f"Model        DINOv2-small, {models.mb(spec.size)}, checksum ok" in lines
+    assert "Providers    tested once the AI add-on is installed" in lines
+    assert report.probe is None
+    assert exit_code(report) == 0
+
+
+def test_doctor_unusable_registry_model_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_small(tmp_path, monkeypatch)
+
+    def refuse(*_args: object, **_kwargs: object) -> Probe:
+        raise ModelUnusable("the model expects input [1]")
+
+    monkeypatch.setattr(doctor_mod, "probe", refuse)
+    report = gather(home=tmp_path, addon=_fake())
+    assert "Model        can't use DINOv2-small: the model expects input [1]" in (_lines(report))
+    assert exit_code(report) == 1
+
+
+def test_doctor_model_flag_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_small(tmp_path, monkeypatch)  # a downloaded model doesn't change --model
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=_fake({COREML: "ok"}))
+    assert report.model.name is None
+    assert _starting(report, f"Model        {TINY_MODEL.name}, ")
+
+
+def test_doctor_json_model_has_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = to_json(gather(home=tmp_path, addon=AddOn(None, (), None)))
+    assert set(data) == TOP_KEYS
+    model = data["model"]
+    assert isinstance(model, dict) and model["name"] == "DINOv2-small"
+    assert model["state"] == "not_downloaded"
+    flagged = to_json(gather(model=TINY_MODEL, home=tmp_path, addon=_fake()))
+    flagged_model = flagged["model"]
+    assert isinstance(flagged_model, dict) and flagged_model["name"] is None
