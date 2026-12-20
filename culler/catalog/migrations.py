@@ -163,6 +163,21 @@ MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE analysis ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
     """,
+    # 9: one vector per measured photo, made from its cached thumbnail, for finding lookalikes.
+    # `version` is EMBEDDER_VERSION. A row holds either a vector or the reason there is none.
+    # No index beyond the primary key: the to-do check looks a file up by it.
+    """
+    CREATE TABLE embeddings (
+        file_id  INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        model    TEXT NOT NULL,     -- model_tag: id and the first 8 hex of the sha256
+        version  INTEGER NOT NULL,  -- EMBEDDER_VERSION
+        thumb    TEXT NOT NULL,     -- analysis.thumb it was made from
+        vector   BLOB,              -- little-endian float16, L2-normalised; NULL with an error
+        error    TEXT,
+        made_at  REAL NOT NULL,
+        CHECK ((vector IS NULL) <> (error IS NULL))
+    );
+    """,
 )
 
 LATEST = len(MIGRATIONS)

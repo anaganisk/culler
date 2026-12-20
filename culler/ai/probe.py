@@ -314,3 +314,21 @@ def probe(
     )
     note = _write_cache(path, key, result)
     return result if note is None else replace(result, note=note)
+
+
+def open_chosen(ort: OrtLike, model: Path, chosen: str, *, home: Path) -> tuple[SessionLike, str]:
+    """A session on the probe's `chosen` provider, with the model's free dimensions pinned, and
+    the provider actually running. A CPU session is opened first to read those dimensions; it is
+    the answer when `chosen` is CPU or the chosen provider won't start. Raises ModelUnusable if
+    the model can't be opened on CPU or its input isn't what Culler feeds."""
+    try:
+        cpu = session_for(ort, model, CPU, home=home, fixed={})
+    except Exception as exc:
+        raise ModelUnusable(f"can't open the model: {first_line(exc)}") from exc
+    fixed = fixed_dims(cpu)
+    if chosen == CPU:
+        return cpu, CPU
+    try:
+        return session_for(ort, model, chosen, home=home, fixed=fixed), chosen
+    except Exception:
+        return cpu, CPU
