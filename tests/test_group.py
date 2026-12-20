@@ -470,6 +470,7 @@ def test_a_library_is_sorted_once_its_groups_are_made(tmp_path: Path) -> None:
 
 VEC = ("test-0000", 1)
 FAR = (1 << 30) - 1  # 30 bits away from a hash of 0
+SAME = 0x0123_4567_89AB_CDEF  # one hash shared by several photos
 T0, T1, T3 = "2024-06-01 10:00:00", "2024-06-01 10:00:01", "2024-06-01 10:00:03"
 
 
@@ -578,6 +579,64 @@ def test_photo_without_vector_groups_as_today(tmp_path: Path) -> None:
     assert piles(cat, lib) == [("lookalikes", [a, b, c])]
     assert report.with_vectors == 2
     assert report.vetoed == 1
+    cat.close()
+
+
+def with_gram(gram: list[list[float]], seed: int = 0) -> list[np.ndarray]:
+    """Unit float16 vectors whose pairwise cosines are ``gram`` (before the rounding)."""
+    rng = np.random.default_rng(seed)
+    basis, _ = np.linalg.qr(rng.standard_normal((384, len(gram))))
+    coords = np.linalg.cholesky(np.array(gram)).T  # column i: vector i in the basis
+    return [(basis @ coords[:, i]).astype(np.float16) for i in range(len(gram))]
+
+
+def test_veto_drops_only_the_links_whose_own_cosine_is_low(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c = insert_photos(cat, lib, [(SAME, None, None)] * 3)
+    gram = [[1.0, 0.70, 0.80], [0.70, 1.0, 0.70], [0.80, 0.70, 1.0]]
+    insert_vectors(cat, dict(zip((a, b, c), with_gram(gram), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, c])]  # b's links are both under 0.75
+    assert report.vetoed == 1  # b -> c's cut is undone by c -> a
+    assert group_library(cat, lib).vetoed == 0  # without vectors all three share a pile
+    assert piles(cat, lib) == [("lookalikes", [a, b, c])]
+    cat.close()
+
+
+def test_cut_member_rejoins_its_nearest_earlier_member(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c, d = insert_photos(cat, lib, [(SAME, None, None)] * 4)
+    # c -> d is vetoed; d passes with both a (0.80) and b (0.76) and rejoins b, the nearer.
+    gram = [
+        [1.0, 0.90, 0.90, 0.80],
+        [0.90, 1.0, 0.90, 0.76],
+        [0.90, 0.90, 1.0, 0.60],
+        [0.80, 0.76, 0.60, 1.0],
+    ]
+    insert_vectors(cat, dict(zip((a, b, c, d), with_gram(gram), strict=True)))
+    joined: list[tuple[int, int]] = []
+    real_join = stacks_module._Union.join
+
+    def spy(self: stacks_module._Union, x: int, y: int, *, limit: int | None = None) -> bool:
+        joined.append((x, y))
+        return real_join(self, x, y, limit=limit)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(stacks_module._Union, "join", spy)
+        report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b, c, d])]
+    assert (b, d) in joined and (a, d) not in joined and (c, d) not in joined
+    assert report.vetoed == 0
+    cat.close()
+
+
+def test_identical_hashes_without_vectors_are_unchanged(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(cat, lib, [(SAME, None, None)] * 3)
+    for vectors_from in (None, VEC):  # no vectors stored: VEC changes nothing
+        report = group_library(cat, lib, vectors_from=vectors_from)
+        assert piles(cat, lib) == [("lookalikes", ids)]
+        assert (report.with_vectors, report.vetoed, report.vector_links) == (0, 0, 0)
     cat.close()
 
 

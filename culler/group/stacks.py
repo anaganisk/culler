@@ -15,7 +15,9 @@ When grouping is given the embedding vectors (``vectors_from``: the model tag an
 version whose vectors count), photos that have a current vector also link by it: a burst
 neighbour whose pHash is too far apart joins at ``BURST_COSINE`` or more; two photos with a
 cosine of ``LOOK_COSINE`` or more are lookalikes; and a pHash lookalike link between two
-photos whose cosine is under ``VETO_COSINE`` is dropped (burst links never are). Lookalike
+photos whose cosine is under ``VETO_COSINE`` is dropped (burst links never are; a photo cut
+off from its identical-hash group that way rejoins its nearest earlier member that passes the
+veto, see ``_rejoin_cut_members``). Lookalike
 links with a cosine go first, highest first, then the rest by pHash distance. Photos without
 a current vector link exactly as they would with no vectors at all.
 
@@ -37,7 +39,7 @@ from culler.group.bursts import Shot, burst_pairs
 from culler.group.copies import copy_sets, load_photo_facts
 from culler.group.scoring import Candidate, score_stack
 from culler.group.similar import lookalike_pairs
-from culler.group.thresholds import BURST_DISTANCE, VETO_COSINE
+from culler.group.thresholds import BURST_DISTANCE, NEIGHBOURS, VETO_COSINE
 from culler.group.vectors import Vectors, cosine_pairs, load_vectors
 
 MAX_STACK = 200
@@ -65,7 +67,7 @@ class GroupReport:
     photos_in_stacks: int = 0
     seconds: float = 0.0
     with_vectors: int = 0  # photos whose vector counted
-    vetoed: int = 0  # pHash lookalike links dropped for a low cosine
+    vetoed: int = 0  # pHash lookalike links really dropped for a low cosine
     burst_help: int = 0  # burst links made by the cosine, their pHash too far apart
     vector_links: int = 0  # lookalike links by cosine that pHash didn't find
 
@@ -105,6 +107,41 @@ def _pixels(width: object, height: object) -> int | None:
 
 def _phash(value: object) -> int | None:
     return unsigned64(value) if isinstance(value, int) else None
+
+
+def _rejoin_cut_members(
+    dropped: list[tuple[int, int]],
+    hashed: list[Shot],
+    vectors: Vectors,
+    links: dict[tuple[int, int], tuple[float | None, int | None]],
+) -> set[int]:
+    """Undo what a vetoed chain link takes from the photos that don't share its low cosine.
+
+    Photos with an identical pHash are linked only as a chain in id order, so vetoing the link
+    ``a -> b`` cuts ``b`` off from every earlier member of its hash group. Each cut-off ``b``
+    is linked instead to its nearest earlier member (by id, at most ``NEIGHBOURS`` back) whose
+    cosine with it is ``VETO_COSINE`` or more, which is the link the veto rule leaves standing.
+    Adds those links to ``links`` and returns the photos that were rejoined.
+    """
+    hash_of = {s.photo_id: s.phash for s in hashed}
+    cut = sorted(b for a, b in dropped if hash_of[a] == hash_of[b])
+    if not cut:
+        return set()
+    group_of: dict[int | None, list[int]] = {}
+    for s in sorted(hashed, key=lambda s: s.photo_id):
+        group_of.setdefault(s.phash, []).append(s.photo_id)
+    position = {pid: n for g in group_of.values() for n, pid in enumerate(g)}
+    asks: list[tuple[int, int]] = []
+    for b in cut:
+        g, n = group_of[hash_of[b]], position[b]
+        asks.extend((earlier, b) for earlier in reversed(g[max(0, n - NEIGHBOURS) : n]))
+    rejoined: set[int] = set()
+    for (earlier, b), cosine in zip(asks, vectors.cosines(asks), strict=True):
+        if b in rejoined or cosine is None or cosine < VETO_COSINE:
+            continue
+        rejoined.add(b)
+        links.setdefault((earlier, b), (cosine, 0))
+    return rejoined
 
 
 def group_library(
@@ -177,13 +214,17 @@ def group_library(
     )
     # each link: (a, b) -> (cosine or None, pHash distance or None)
     links: dict[tuple[int, int], tuple[float | None, int | None]] = {}
-    vetoed = 0
+    dropped: list[tuple[int, int]] = []
     cosines = vectors.cosines([(a, b) for a, b, _ in by_phash])
     for (a, b, distance), cosine in zip(by_phash, cosines, strict=True):
         if cosine is not None and cosine < VETO_COSINE:
-            vetoed += 1
+            dropped.append((a, b))
         else:
             links[a, b] = (cosine, distance)
+    rejoined = _rejoin_cut_members(dropped, hashed, vectors, links)
+    # Counted only when really dropped: not already joined by a copy or burst link, and not
+    # a chain link whose cut-off member was rejoined to its hash group.
+    vetoed = sum(b not in rejoined and uf.find(a) != uf.find(b) for a, b in dropped)
     vector_links = 0
     for a, b, cosine in cosine_pairs(vectors):
         if (a, b) not in links:
