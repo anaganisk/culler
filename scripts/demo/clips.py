@@ -62,6 +62,7 @@ PAUSE_MS = 600  # after each action, so a viewer can follow
 REST: Final = (WIDTH * 0.62, HEIGHT * 0.7)  # where the pointer waits at a clip's start
 END_HOLD_MS = 800  # after a clip's end, before the next screen
 LIBRARY = "Summer 2026"  # the demo library's folder, in the child's Pictures folder
+SESSION_PREFIX = "Culler demo "  # the folder the picker shows, in the still
 SLOW_MS = 60_000
 TRIM_CRF = 12  # the trimmed clips are kept nearly as recorded; encode makes them small
 
@@ -206,20 +207,25 @@ class Session:
     manifest: Manifest
 
 
+def library_in(work: Path) -> Path:
+    """Where the demo library goes: the child's Pictures folder, in `work`."""
+    return work / app.CHILD_HOME / "Pictures" / LIBRARY
+
+
 @contextmanager
-def session(m: Manifest) -> Iterator[Session]:
-    """The demo library built in a fresh temp folder, and a real `culler` on it (not yet
-    scanned). Everything is removed at the end."""
-    base = Path(tempfile.mkdtemp(prefix="culler-demo-"))
+def session(m: Manifest, temp: Path | None = None) -> Iterator[Session]:
+    """The demo library built in a fresh folder in the temp dir (or in `temp`, a temp dir with
+    a short path, which must then be the temp dir the guard knows), and a real `culler` on it
+    (not yet scanned). Everything is removed at the end."""
+    work = Path(tempfile.mkdtemp(prefix=SESSION_PREFIX, dir=temp))
     try:
-        app.assert_temp(base)
-        work = base / "work"
-        library = work / app.CHILD_HOME / "Pictures" / LIBRARY
+        app.assert_temp(work)
+        library = library_in(work)
         write_library(plan_library(m), library)
         with app.running_culler(work) as address:
             yield Session(address, library, m)
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def wait_for_job(address: str) -> None:
@@ -525,7 +531,7 @@ def _move_from_screen(page: Page, library: Path) -> None:
     wait_for_job(page.url.split("/#", 1)[0])
 
 
-def shoot_stills(address: str, out: Path) -> list[Path]:
+def shoot_stills(address: str, out: Path, only: frozenset[str] | None = None) -> list[Path]:
     """The README's six stills (D18) from the `culler` at `address`, whose demo library is in
     the child's Pictures folder and not yet added: the folder picker first, then Use this
     folder, then the screens. Saved full size in `out`; `fit_still` scales them."""
@@ -549,6 +555,10 @@ def shoot_stills(address: str, out: Path) -> list[Path]:
                 page.wait_for_timeout(550)  # two quick clicks on one spot count as one
             expect(picker.get_by_role("button", name="Backup", exact=True)).to_be_visible()
             shots.append(_still(page, out, "choose-folder"))
+            if only == frozenset({"choose-folder"}):  # the rest isn't wanted
+                context.close()
+                check_guard(context)
+                return shots
             picker.get_by_role("button", name="Use this folder").click()
             page.wait_for_timeout(1000)
             wait_for_job(address)

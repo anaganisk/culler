@@ -932,3 +932,21 @@ def test_review_option_on_either_side() -> None:
 
 def test_all_runs_every_step() -> None:
     assert [step.__name__ for step in make_demo.ALL] == ["_hero", "_clips", "_stills", "_encode"]
+
+
+def test_clip_gif_caps() -> None:
+    """Compare's GIF may take 8 MB (the user, 2026-12-20); every other clip keeps 6 MB."""
+    assert encode.clip_gif_cap("compare") == 8 * encode.MB
+    for name in ("bursts", "soft", "holding"):
+        assert encode.clip_gif_cap(name) == 6 * encode.MB
+
+
+def test_short_temp_session_folder() -> None:
+    """The stills' library sits in a short folder, so the picker's path reads well."""
+    assert clips.SESSION_PREFIX == "Culler demo "
+    assert clips.library_in(Path("/tmp/x")) == Path("/tmp/x/home/Pictures/Summer 2026")
+
+
+def test_stills_only() -> None:
+    args = make_demo.parser().parse_args(["stills", "--only", "choose-folder"])
+    assert args.only == ["choose-folder"]

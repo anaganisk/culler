@@ -8,7 +8,7 @@
     uv run python scripts/make_demo.py credits          # write docs/images/CREDITS.md
     uv run python scripts/make_demo.py hero             # record the hero, light and dark
     uv run python scripts/make_demo.py clips            # record the four clips in the real app
-    uv run python scripts/make_demo.py stills           # re-shoot the README's six stills
+    uv run python scripts/make_demo.py stills [--only NAME ...]  # re-shoot the README's stills
     uv run python scripts/make_demo.py encode [--only hero|clips]  # GIFs, MP4s, logo, credits
     uv run python scripts/make_demo.py                  # all of it: fetch, hero, clips, stills,
                                                         # encode
@@ -27,6 +27,7 @@ import argparse
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -53,6 +54,7 @@ CLIP_GIF = encode.GifSettings(fps=15, colours=256, width=1000)
 CLIP_NARROW = 800
 CLIP_MP4_WIDTH = 1440  # as recorded
 STILLS_SHEET = record.DEMO / "stills-sheet.png"
+SHORT_TEMP = Path("/tmp")  # for the stills, where it exists
 FONT = ROOT / "culler" / "web" / "fonts" / "NunitoSans.woff2"
 
 
@@ -193,20 +195,30 @@ def _stills(args: argparse.Namespace) -> int:
     if found:
         print("\n".join(["problems:", *found]), file=sys.stderr)
         return 1
+    only: list[str] | None = getattr(args, "only", None)
+    if sys.platform != "win32" and SHORT_TEMP.is_dir():
+        # The picker in choose-folder.png shows the library's path: a short temp dir reads
+        # well. The temp guard then checks against this temp dir.
+        tempfile.tempdir = str(SHORT_TEMP)
     try:
         with clips.session(manifest.load()) as s:
-            shots = clips.shoot_stills(s.address, clips.STILLS)
+            shots = clips.shoot_stills(
+                s.address, clips.STILLS, None if only is None else frozenset(only)
+            )
     except DemoError as exc:
         print(exc, file=sys.stderr)
         return 1
     made: list[Path] = []
     for shot in shots:
+        if only is not None and shot.stem not in only:
+            continue
         out = IMAGES / shot.name
         with Image.open(shot) as img:
             clips.fit_still(img).save(out, optimize=True)
         print(f"{out}: {out.stat().st_size} bytes")
         made.append(out)
-    made.append(clips.contact_sheet(made, STILLS_SHEET))
+    if only is None:
+        made.append(clips.contact_sheet(made, STILLS_SHEET))
     _review(args, *made)
     return 0
 
@@ -225,7 +237,13 @@ def _encode_clips() -> list[Path]:
             encode.check_duration(path, *clips.CLIP_SECONDS)
 
         used = encode.make_gif(
-            src, gif, encode.CLIP_GIF_CAP, CLIP_GIF, CLIP_NARROW, frames=False, check=length
+            src,
+            gif,
+            encode.clip_gif_cap(name),
+            CLIP_GIF,
+            CLIP_NARROW,
+            frames=False,
+            check=length,
         )
         crf = encode.make_mp4(src, mp4, CLIP_MP4_WIDTH, frames=False, check=length)
         print(f"{gif}: {gif.stat().st_size} bytes, {used}, {encode.duration(gif):.2f} s")
@@ -307,6 +325,8 @@ def parser() -> argparse.ArgumentParser:
         step.add_argument("--review", type=Path, default=argparse.SUPPRESS, help=review)
         if name == "encode":
             step.add_argument("--only", choices=("hero", "clips"), help="only these")
+        if name == "stills":
+            step.add_argument("--only", nargs="+", choices=clips.STILL_NAMES, help="only these")
         step.set_defaults(run=run)
     return parser
 

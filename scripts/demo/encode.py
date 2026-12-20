@@ -20,6 +20,9 @@ from scripts.demo import DemoError
 MB = 1024 * 1024
 HERO_GIF_CAP = 4 * MB
 CLIP_GIF_CAP = 6 * MB
+# Compare is full-screen photos at 100%: its GIF may take 8 MB (approved by the user,
+# 2026-12-20); the hero and every other clip keep their caps.
+CLIP_GIF_CAPS = {"compare": 8 * MB}
 MP4_CAP = 2 * MB
 LOW_FPS = 12
 FEW_COLOURS = 128
@@ -41,6 +44,11 @@ class GifSettings:
 
     def __str__(self) -> str:
         return f"{self.width} px, {self.fps} fps, {self.colours} colours"
+
+
+def clip_gif_cap(name: str) -> int:
+    """The size cap of a clip's GIF, in bytes."""
+    return CLIP_GIF_CAPS.get(name, CLIP_GIF_CAP)
 
 
 def ffmpeg() -> tuple[str, str]:
