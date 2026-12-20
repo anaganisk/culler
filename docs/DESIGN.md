@@ -131,8 +131,9 @@ What Home shows while Culler looks through a library.
 └───────────────────────────────┴─────────────────────┘
 ```
 
-- The heading by step: "Finishing an earlier move", "Finding your photos", "Looking through {folder}", "Comparing copies", "Putting piles together".
+- The heading by step: "Finishing an earlier move", "Finding your photos", "Looking through {folder}", "Comparing copies", "Looking for lookalikes", "Putting piles together".
 - While copies are compared, files whose start and end are alike are read in full: "{n} of {total} files that may be copies", with the bar. Never a full bar that stands still.
+- While lookalikes are looked for (the embed step, after comparing), the line is "{done} of {total} photos", with the bar.
 - It says "files", not "photos": a RAW+JPEG photo is two files to look at.
 - The bar is a real `<progress>`, `--ink` on `--line`. It is empty and still while nobody knows how far it is.
 - A new step is announced, a new number isn't. Pressing Stop is: "Stopping. Culler finishes what it has started first."

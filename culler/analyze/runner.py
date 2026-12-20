@@ -15,9 +15,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
-import signal
 import sqlite3
-import sys
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import (
@@ -28,7 +26,6 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     wait,
 )
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +33,7 @@ from culler.analyze.cache import cache_dir
 from culler.analyze.decode import can_open_heic
 from culler.analyze.hashing import HashStopped, full_hash
 from culler.analyze.metrics import ANALYZER_VERSION
+from culler.analyze.signals import ignore_the_terminal, terminal_signals_blocked
 from culler.analyze.worker import Result, Task, run
 from culler.catalog.db import Catalog
 from culler.paths import LibraryUnreachable, check_reachable, reachable
@@ -241,33 +239,6 @@ def unsigned64(value: int) -> int:
     return value + (1 << 64) if value < 0 else value
 
 
-# Ctrl+C in a terminal, and closing it (SIGHUP), reach the worker processes too. That would kill
-# them and fail the run, but whoever called us decides what it means (`stop`), so the workers
-# never see it.
-
-
-def _ignore_the_terminal() -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    if sys.platform != "win32":
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
-
-
-@contextmanager
-def _terminal_signals_blocked() -> Iterator[None]:
-    """A process started in here begins with those signals blocked, which covers the moments
-    before `_ignore_the_terminal` runs in it, and Python's own helper process, where nothing of
-    ours runs. Only this thread is affected. Windows has no such thing."""
-    if sys.platform == "win32":
-        yield
-        return
-    before = signal.pthread_sigmask(signal.SIG_BLOCK, ())  # only reads it
-    try:  # blocking can itself end in KeyboardInterrupt, once the block is in place
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGHUP})
-        yield
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, before)
-
-
 def _executor(workers: int) -> Executor:
     if workers == 0:
         return ThreadPoolExecutor(max_workers=1)  # in-process, for tests and tiny jobs
@@ -275,7 +246,7 @@ def _executor(workers: int) -> Executor:
     return ProcessPoolExecutor(
         max_workers=workers,
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_ignore_the_terminal,
+        initializer=ignore_the_terminal,
     )
 
 
@@ -306,7 +277,7 @@ def analyze_library(
     limit = max(1, workers) * 4
     lost = False  # the library's folder is gone
 
-    with _terminal_signals_blocked():  # this starts Python's helper process
+    with terminal_signals_blocked():  # this starts Python's helper process
         executor = _executor(workers)
     with executor as pool:
         tasks = _tasks(catalog, library_id, root, cache)
@@ -319,7 +290,7 @@ def analyze_library(
                 if task is None:
                     exhausted = True
                 else:
-                    with _terminal_signals_blocked():  # submitting is what starts the workers
+                    with terminal_signals_blocked():  # submitting is what starts the workers
                         in_flight.add(pool.submit(run, task))
             if not in_flight:
                 break

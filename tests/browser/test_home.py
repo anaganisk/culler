@@ -912,6 +912,10 @@ def test_only_photos_of_what_is_final(page: Page) -> None:
          "0 of 1 file that may be a copy", 0),
         (_job(step="compare", done=3, total=12), "Comparing copies",
          "3 of 12 files that may be copies", 0.25),
+        (_job(step="embed"), "Looking for lookalikes", "Getting ready", 0),
+        (_job(step="embed", done=0, total=1), "Looking for lookalikes", "0 of 1 photo", 0),
+        (_job(step="embed", done=1204, total=5310), "Looking for lookalikes",
+         "1,204 of 5,310 photos", 1204 / 5310),
         (_job(step="group"), "Putting piles together",
          "Culler has looked at every file in Wedding copy.", 1),
     ],
@@ -933,6 +937,9 @@ def test_the_steps(page: Page, job: Json, heading: str, line: str, share: float 
     assert 2 <= _card(page, "What happens next").get_by_role("listitem").count() <= 3
     if heading == "Comparing copies" and share:
         shoot(page, "analysing-compare")
+    if heading == "Looking for lookalikes" and share:
+        stop.focus()
+        shoot(page, "analysing-embed")
 
 
 def test_the_numbers_move_and_the_button_stays(page: Page) -> None:
