@@ -937,6 +937,9 @@ def test_the_steps(page: Page, job: Json, heading: str, line: str, share: float 
     assert 2 <= _card(page, "What happens next").get_by_role("listitem").count() <= 3
     if heading == "Comparing copies" and share:
         shoot(page, "analysing-compare")
+    if heading == "Looking for lookalikes" and share:
+        stop.focus()
+        shoot(page, "analysing-embed")
 
 
 def test_the_numbers_move_and_the_button_stays(page: Page) -> None:
