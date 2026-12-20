@@ -170,3 +170,54 @@ def test_server_starts_without_onnxruntime() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
     assert out.strip() == "ok"
+
+
+NETWORK_MODULES = (
+    "urllib.request",
+    "urllib3",
+    "http.client",
+    "requests",
+    "httpx",
+    "ssl",
+    "socket",
+)
+NETWORK_ALLOWED = {
+    "ai/download.py": set(NETWORK_MODULES),
+    "server/run.py": {"socket"},
+}
+
+
+def network_imports(root: Path, allowed: dict[str, set[str]] | None = None) -> list[str]:
+    """Every `file: module` under `root` that imports a networking module it may not."""
+    allowed = NETWORK_ALLOWED if allowed is None else allowed
+    found: list[str] = []
+    for py in sorted(root.rglob("*.py")):
+        rel = py.relative_to(root).as_posix()
+        names: list[str] = []
+        for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names += [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                names.append(node.module)
+                names += [f"{node.module}.{a.name}" for a in node.names]
+        for name in sorted(set(names)):
+            for bad in NETWORK_MODULES:
+                if (name == bad or name.startswith(bad + ".")) and bad not in allowed.get(
+                    rel, set()
+                ):
+                    found.append(f"{rel}: {bad}")
+    return sorted(set(found))
+
+
+def test_only_download_reaches_the_network() -> None:
+    """M12: no other module imports a networking library."""
+    assert network_imports(Path(culler.__file__).parent) == []
+
+
+def test_network_import_check_names_an_offender(tmp_path: Path) -> None:
+    pkg = tmp_path / "pkg"
+    (pkg / "sub").mkdir(parents=True)
+    (pkg / "sub" / "bad.py").write_text("import urllib.request\n", encoding="utf-8")
+    (pkg / "sub" / "bad2.py").write_text("from http import client\n", encoding="utf-8")
+    (pkg / "fine.py").write_text("import urllib.parse\n", encoding="utf-8")
+    assert network_imports(pkg, {}) == ["sub/bad.py: urllib.request", "sub/bad2.py: http.client"]

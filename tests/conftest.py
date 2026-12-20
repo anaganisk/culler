@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import socket
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import send2trash
@@ -49,3 +51,42 @@ def synthetic_library(tmp_path_factory: pytest.TempPathFactory) -> Manifest:
     manifest = build_library(root / "Photos")
     (root / "manifest.json").write_text(manifest.to_json(), encoding="utf-8")
     return manifest
+
+
+_LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _check_host(host: object) -> None:
+    if host is None or host == "":
+        return  # passive / wildcard lookups resolve to loopback
+    name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host)
+    if name not in _LOOPBACK:
+        pytest.fail(f"a test tried to reach {name}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_network() -> Iterator[None]:
+    """No test reaches a host other than this computer. Only `culler/ai/download.py` may, and
+    its tests talk to `tests/model_server.py` on 127.0.0.1 (a static import check covers the
+    spawned workers)."""
+    real_getaddrinfo = socket.getaddrinfo
+
+    class GuardedSocket(socket.socket):
+        def connect(self, address: Any) -> None:
+            if self.family in (socket.AF_INET, socket.AF_INET6):
+                _check_host(address[0])
+            super().connect(address)
+
+        def connect_ex(self, address: Any) -> int:
+            if self.family in (socket.AF_INET, socket.AF_INET6):
+                _check_host(address[0])
+            return super().connect_ex(address)
+
+    def guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        _check_host(host)
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(socket, "socket", GuardedSocket)
+        mp.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+        yield
