@@ -970,6 +970,41 @@ def _shot_keys(page: Page, name: str) -> None:
         assert decide["x"] == pytest.approx(help_box["x"], abs=1)
 
 
+# The bottom edge of the picture as drawn: whole, centred in its box (object-fit: contain).
+DRAWN_BOTTOM: Final = """(img) => {
+  const box = img.getBoundingClientRect();
+  const scale = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+  return box.top + (box.height + img.naturalHeight * scale) / 2;
+}"""
+
+
+def test_the_toast_in_full_screen_sits_above_the_bottom(page: Page) -> None:
+    """In Full screen the toast is over the photos' area, at its foot: at 1024 above the strip
+    (not over its help line), at 1440 clear of the strip and of a 3:2 photo's bottom edge."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _bursts(page)
+    page.evaluate(TOAST_STAYS)
+    page.keyboard.press("Space")
+    viewer = page.locator(VIEWER)
+    expect(viewer.locator(".viewer-panel img")).to_have_attribute("alt", "DSCF2042, our pick")
+    page.keyboard.press("p")
+    toast = viewer.locator(".toast")
+    expect(toast).to_have_text("Kept DSCF2042")
+    for width, height in ((1440, 900), (1024, 768)):
+        page.set_viewport_size({"width": width, "height": height})
+        box = toast.bounding_box()
+        panels = viewer.locator(".viewer-panels").bounding_box()
+        strip = viewer.locator(".viewer-strip").bounding_box()
+        assert box is not None and panels is not None and strip is not None
+        assert panels["x"] <= box["x"] and box["x"] + box["width"] <= panels["x"] + panels["width"]
+        middle = panels["x"] + panels["width"] / 2
+        assert box["x"] + box["width"] / 2 == pytest.approx(middle, abs=1)
+        assert box["y"] + box["height"] <= panels["y"] + panels["height"]
+        assert box["y"] + box["height"] <= strip["y"] or box["x"] + box["width"] <= strip["x"]
+        if width == 1440:
+            assert box["y"] >= viewer.locator(".viewer-panel img").evaluate(DRAWN_BOTTOM)
+
+
 @pytest.mark.parametrize(
     "name",
     [

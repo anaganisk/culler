@@ -1748,6 +1748,16 @@ a.btn {
   grid-template-rows: minmax(0, 1fr);
 }
 
+/* In Full screen the toast sits at the foot of the photos' area: above the strip when the strip
+   is a bottom bar (below 1280 px), never over the strip or its help line. Placed in the grid
+   area of the panels (the open dialog is its containing block), it takes no cell of its own. */
+.viewer > .toast {
+  position: absolute;
+  bottom: var(--gap-4);
+  grid-row: 1 / 2; /* both lines: an "auto" end would be the dialog's edge */
+  grid-column: 1 / span 10;
+}
+
 .viewer::backdrop {
   background: var(--photo-mat);
 }
@@ -2013,6 +2023,10 @@ a.btn {
   .viewer-panels,
   .viewer-strip {
     grid-column: span 12;
+  }
+
+  .viewer > .toast {
+    grid-column: 1 / -1;
   }
 
   .viewer-strip {
