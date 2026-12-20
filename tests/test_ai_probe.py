@@ -418,3 +418,46 @@ def test_an_odd_error_in_the_match_is_a_failure_not_a_crash(
     result = _run(FakeOrt([COREML, CPU], {COREML: "ok"}), model, home)
     assert _by_provider(result)[COREML].reason == "output is not finite"
     assert result.chosen == CPU
+
+
+# --- the providers Culler stopped using (device.json) ------------------------------------
+
+
+def _asked(ort: FakeOrt) -> list[str]:
+    """The provider each session was opened on, in order."""
+    return [first if isinstance(first, str) else first[0] for (first, *_), _ in ort.calls]
+
+
+def test_probe_skips_an_avoided_provider(model: Path, home: Path) -> None:
+    ort = FakeOrt([COREML, OPENVINO, CPU])
+    why = "it stopped … (2026-12-20)"
+    result = _run(ort, model, home, avoid={COREML: why})
+    out = _by_provider(result)
+    assert (out[COREML].state, out[COREML].reason) == ("failed", f"not used: {why}")
+    assert out[OPENVINO].state == "chosen"
+    assert result.chosen == OPENVINO
+    assert COREML not in _asked(ort)
+    assert OPENVINO in _asked(ort)
+
+
+def test_an_avoided_provider_gets_no_on_try(model: Path, home: Path) -> None:
+    tried: list[str] = []
+    _run(FakeOrt([COREML, CPU]), model, home, avoid={COREML: "x"}, on_try=tried.append)
+    assert tried == ["CPU"]
+
+
+def test_avoid_changes_the_cache_key_only_when_set(model: Path, home: Path) -> None:
+    _run(FakeOrt([COREML, OPENVINO, CPU]), model, home)
+    nothing: tuple[Mapping[str, str] | None, ...] = (None, {})
+    for empty in nothing:
+        ort = FakeOrt([COREML, OPENVINO, CPU])
+        assert _run(ort, model, home, avoid=empty).cached, empty
+        assert ort.calls == []
+    ort = FakeOrt([COREML, OPENVINO, CPU])
+    result = _run(ort, model, home, avoid={COREML: "x"})
+    assert result.cached is False
+    assert ort.calls
+    assert result.chosen == OPENVINO
+    key = json.loads(probe_path(home).read_text(encoding="utf-8"))["key"]
+    assert key["avoid"] == [COREML]
+    assert _run(FakeOrt([COREML, OPENVINO, CPU]), model, home, avoid={COREML: "y"}).cached
