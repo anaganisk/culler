@@ -21,6 +21,8 @@ from tests.browser.helpers import (
     until,
 )
 from tests.browser.shots import shoot
+from tests.browser.test_bursts import PileWorld
+from tests.browser.test_bursts import _reference_world as _bursts_reference
 from tests.browser.test_copies_screen import (
     HTML,
     NO_PICTURE,
@@ -37,12 +39,13 @@ from tests.browser.test_every_photo import (
     _tiles_from_the_top,
 )
 from tests.browser.test_home import _rgb
+from tests.browser.test_soft import SoftWorld, _soft
 
 pytestmark = pytest.mark.browser
 
 Json = dict[str, Any]
-LONG_HELP: Final = "Esc closes. Drag, scroll or use the arrow keys to look around at 100%."
-SHORT_HELP: Final = "Esc closes."
+LONG_HELP: Final = "Esc or Space closes. Drag, scroll or use the arrow keys to look around at 100%."
+SHORT_HELP: Final = "Esc or Space closes."
 LOADING: Final = "Loading full size…"
 BROKEN: Final = {
     "error": {"code": "unreadable", "message": "Couldn't read the file: it is damaged."}
@@ -289,7 +292,8 @@ def test_click_to_zoom_where_clicked(page: Page) -> None:
 def test_drag_scroll_and_arrows_pan(page: Page) -> None:
     """F8 at 100%: the photo follows a drag, a scroll shows what is further along, the arrows
     step a tenth of the panel (Shift half), and each stops at the photo's edge; at Fit the
-    arrows do nothing; a held arrow keeps moving."""
+    up and down arrows do nothing (left and right move: test_keys_in_full_screen); a held arrow
+    keeps moving."""
     _every_photo(page)
     _open_from_selected(page)
     _zoom(page).click()
@@ -343,11 +347,11 @@ def test_drag_scroll_and_arrows_pan(page: Page) -> None:
     page.keyboard.up("ArrowLeft")
     assert _near(left(), before + 360)
 
-    # At Fit the arrows do nothing.
+    # At Fit up and down do nothing.
     _zoom(page).click()
     expect(_zoom(page)).to_have_attribute("aria-pressed", "false")
     fit = _boxes(page)["img"]
-    for key in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"):
+    for key in ("ArrowUp", "ArrowDown"):
         page.keyboard.press(key)
     assert _boxes(page)["img"] == fit
 
@@ -476,15 +480,153 @@ def test_escape_and_close_give_the_focus_back(page: Page) -> None:
     expect(_viewer(page)).to_have_count(0)
 
 
-def test_screen_keys_do_nothing_in_the_viewer(page: Page) -> None:
-    """F14: P and X mark nothing while the viewer is open."""
-    world = _every_photo(page)
-    _open_from_selected(page)
-    for key in ("p", "x", "P", "X", "a", "s"):
-        page.keyboard.press(key)
+def _bursts_in_full_screen(page: Page) -> PileWorld:
+    """Bursts' reference pile (DSCF2042 our pick, DSCF2041, DSCF2043), in Full screen on our
+    pick. DSCF2041 has a size here, so that it has a 100% before its full size comes."""
+    world = PileWorld(page, *_bursts_reference())
+    world.photo(2041).update(width=6240, height=4160)
+    world.open()
+    page.locator("main .pile-photo #full-screen").click()
+    expect(page.get_by_role("dialog", name="Full screen")).to_be_visible()
+    return world
+
+
+def _mark(photo_id: int, mark: str) -> tuple[str, Json]:
+    return ("mark", {"photo_ids": [photo_id], "mark": mark})
+
+
+def test_keys_in_full_screen(page: Page) -> None:
+    """K13: in Full screen P, X, U and 1 to 5 send what their buttons send, with the toast and
+    the announcement in the viewer. P and X show the next shot without a mark there, as the
+    screen does; U and the stars stay on the photo. C does nothing with one photo. At Fit the
+    left and right arrows go through the pile; at 100% they pan, and the view keeps its place
+    when P shows the next shot."""
+    world = _bursts_in_full_screen(page)
+    viewer = _viewer(page)
+    shown = page.locator("main .pile-photo .reason b")
+    said = listen(page)
+    expect(_img(page)).to_have_attribute("alt", "DSCF2042, our pick")
+    expect(viewer.get_by_text("Close to decide.")).to_be_hidden()
+
+    page.keyboard.press("p")
+    expect(viewer.locator(".toast")).to_have_text("Kept DSCF2042")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2041")
+    expect(_line(page).locator("b")).to_have_text("DSCF2041")
+    expect(shown).to_have_text("DSCF2041")
+    until(page, lambda: said()[-2:] == ["Kept DSCF2042", "DSCF2041"])
+    expect(viewer.locator(".live")).to_have_text("DSCF2041")
+
+    page.keyboard.press("x")
+    expect(viewer.locator(".toast")).to_have_text("Set aside DSCF2041")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2043")
+    until(page, lambda: said()[-1:] == ["DSCF2043"])
+
+    # The stars stay on the photo, said once: by the toast.
+    page.keyboard.press("3")
+    expect(viewer.locator(".toast")).to_have_text("3 stars for DSCF2043")
+    expect(_line(page).locator(".viewer-stars")).to_have_text("3 stars")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2043")
+    expect(shown).to_have_text("DSCF2043")
+
+    # U on a shot without a mark: nothing is sent, nothing said.
+    before = len(said())
+    page.keyboard.press("u")
     round_trip(page)
-    assert world.sent == []
-    expect(_viewer(page)).to_be_visible()
+    assert len(world.sent) == 3
+    assert said()[before:] == []
+
+    page.keyboard.press("ArrowLeft")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2041, set aside")
+    expect(_line(page).locator(".viewer-mark.set-aside")).to_have_text("Set aside")
+    expect(shown).to_have_text("DSCF2041")
+    page.keyboard.press("u")
+    expect(viewer.locator(".toast")).to_have_text("Cleared the mark on DSCF2041")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2041")
+    expect(_line(page).locator(".viewer-mark")).to_have_count(0)
+    assert world.sent == [
+        _mark(2042, "keep"),
+        _mark(2041, "set_aside"),
+        ("rate", {"photo_ids": [2043], "rating": 3}),
+        _mark(2041, "none"),
+    ]
+
+    page.keyboard.press("c")  # one photo: no Compare
+    round_trip(page)
+    expect(page.get_by_role("dialog", name="Full screen")).to_be_visible()
+    expect(viewer.locator(".viewer-panel")).to_have_count(1)
+
+    page.keyboard.press("ArrowLeft")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2042, our pick, kept")
+    page.keyboard.press("ArrowLeft")  # the first shot: nothing before it
+    round_trip(page)
+    expect(_img(page)).to_have_attribute("alt", "DSCF2042, our pick, kept")
+
+    # At 100% the arrows pan, and P keeps the view where it is.
+    _zoom(page).click()
+    _full_shown(page)
+    start = _fraction(page)
+    page.keyboard.press("ArrowRight")
+    moved = _fraction(page)
+    assert moved[0] > start[0] + 0.01, (start, moved)
+    expect(_img(page)).to_have_attribute("alt", "DSCF2042, our pick, kept")
+    page.keyboard.press("p")
+    expect(viewer.locator(".toast")).to_have_text("Kept DSCF2042")
+    expect(_img(page)).to_have_attribute("alt", "DSCF2041")
+    expect(_zoom(page)).to_have_attribute("aria-pressed", "true")
+    expect(_img(page)).to_have_attribute("src", "/api/photos/2041/full")
+    _full_shown(page)
+    x, y = _fraction(page)
+    assert _near(x, moved[0], 0.01) and _near(y, moved[1], 0.01), ((x, y), moved)
+    assert world.sent[-1] == _mark(2042, "keep")
+
+
+def test_full_screen_follows_the_screen(page: Page) -> None:
+    """K13: on Soft, P moves on to the next soft photo in Full screen too; on the last one the
+    viewer closes and the focus goes where Escape would send it. On Every photo, P keeps the
+    selection and the viewer stays on it with its new mark; an arrow at Fit moves both; the
+    stars are said once, by the toast."""
+    first = _soft(2041, "DSCF2041.JPG")
+    last = _soft(3002, "DSCF3002.JPG", kind=None)
+    world = SoftWorld(page, (a_library(1, "2024", soft=2, soft_left=2), [first, last]))
+    world.open()
+    page.locator("main .pile-photo #full-screen").click()
+    viewer = _viewer(page)
+    expect(_img(page)).to_have_attribute("alt", "DSCF2041.JPG, soft")
+    page.keyboard.press("p")
+    expect(viewer.locator(".toast")).to_have_text("Kept DSCF2041")
+    expect(_img(page)).to_have_attribute("alt", "DSCF3002.JPG, soft")
+    expect(page.locator("main .pile-photo .reason b")).to_have_text("DSCF3002")
+    page.keyboard.press("x")
+    expect(viewer).to_have_count(0)
+    expect(page.locator(".toast")).to_have_text("Set aside DSCF3002")
+    expect(page.locator("main h1")).to_have_text("Every soft photo is decided")
+    expect(page.locator("main h1:focus")).to_have_text("Every soft photo is decided")
+    assert world.sent == [
+        ("/api/photos/mark", {"photo_ids": [2041], "mark": "keep"}),
+        ("/api/photos/mark", {"photo_ids": [3002], "mark": "set_aside"}),
+    ]
+
+    page.goto("about:blank")  # a fresh page for the other screen's made-up server
+    grid = _every_photo(page)
+    _open_from_selected(page)
+    said = listen(page)
+    page.keyboard.press("p")
+    expect(viewer.locator(".toast")).to_have_text("Kept DSCF0001")
+    expect(_img(page)).to_have_attribute("alt", "DSCF0001.JPG, kept")
+    expect(_line(page).locator(".viewer-mark.kept")).to_have_text("Kept")
+    expect(page.locator("main .selected-name")).to_have_text("DSCF0001.JPG")
+    page.keyboard.press("ArrowRight")
+    expect(_img(page)).to_have_attribute("alt", "DSCF0002.JPG")
+    expect(page.locator("main .selected-name")).to_have_text("DSCF0002.JPG")
+    page.keyboard.press("4")
+    expect(viewer.locator(".toast")).to_have_text("4 stars for DSCF0002")
+    expect(_img(page)).to_have_attribute("alt", "DSCF0002.JPG, 4 stars")
+    round_trip(page)
+    assert [one for one in said() if "4 stars" in one] == ["4 stars for DSCF0002"]
+    assert [kind for kind, _ in grid.sent] == ["mark", "rate"]
+    page.keyboard.press("Escape")
+    expect(viewer).to_have_count(0)
+    expect(page.locator("main #full-screen")).to_be_focused()
 
 
 def test_the_viewer_sends_nothing(page: Page) -> None:
@@ -503,7 +645,7 @@ def test_the_viewer_sends_nothing(page: Page) -> None:
     _full_shown(page)
     _drag(page, mx, my, 80, 40)
     page.mouse.wheel(30, 30)
-    for key in ("ArrowLeft", "Shift+ArrowUp", "p", "x"):
+    for key in ("ArrowLeft", "Shift+ArrowUp", "a", "s"):  # P and X decide (K13)
         page.keyboard.press(key)
     _zoom(page).click()
     _zoom(page).click()

@@ -324,15 +324,30 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
-  /** F12: the copy on show alone, "Our pick" on our pick (F13). Nothing on screen changes.
+  /** F12: the copy on show alone, "Our pick" on our pick (F13); the keys decide there (K13).
    * Space does this. */
   function fullScreen() {
     if (state !== "set") return;
+    openViewer({
+      ...copyView(),
+      keys: {
+        p: keepShown,
+        x: setShownAside,
+        u: clearShown,
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => (state === "set" ? copyView() : null),
+    });
+  }
+
+  /** The copy on show as the viewer has it. */
+  function copyView() {
     const { set, place: at, total, library } = current;
     const photo = set.photos.find((one) => one.id === shown);
     const pick = (one) => one.id === set.keeper_photo_id;
     const marks = { keep: "kept", set_aside: "set-aside" };
-    openViewer({
+    return {
       photos: [photo],
       chosen: [photo.id],
       title: { place: `${number(at)} of ${number(total)}`, text: copyCards.titleOf(set) },
@@ -342,7 +357,7 @@ export function openCopies({ render, showKeys = () => {}, changed = () => {} }) 
         mark: marks[one.mark] ?? null,
       }),
       alt: (one) => copyCards.altText(one, set, nameOf(library)),
-    });
+    };
   }
 
   // --- Drawing ---------------------------------------------------------------------------

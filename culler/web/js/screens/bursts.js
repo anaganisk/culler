@@ -339,7 +339,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     previews.load(id);
   }
 
-  // --- Full screen and Compare (F12, F13): look only ---------------------------------------
+  // --- Full screen and Compare (F12, F13) -------------------------------------------------
 
   /** Full screen: the shot on show, with the rest of the pile to add from. Space does this. */
   function fullScreen() {
@@ -356,16 +356,32 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
     if (state === "pile" && pile.pile.photos.length > 1) compare();
   }
 
-  /** The viewer on the pile on screen: its photos in that order, B4's captions. */
+  /** The viewer on the pile on screen. With one shot shown, the keys decide there (K13). */
   function openPile(choose) {
     if (closed || state !== "pile") return;
+    openViewer({
+      ...pileView(choose),
+      keys: {
+        p: keepShown,
+        x: setShownAside,
+        u: clearShown,
+        ...cards.starKeys(rateShown),
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => (state === "pile" ? pileView(() => [shown]) : null),
+    });
+  }
+
+  /** The pile on screen as the viewer has it: its photos in that order, B4's captions. */
+  function pileView(choose) {
     const { pile: current, place: at, total } = pile;
     const first = new Set([current.pick_photo_id, shown]);
     const photos = [
       ...[...first].map((id) => current.photos.find((photo) => photo.id === id)).filter(Boolean),
       ...current.photos.filter((photo) => !first.has(photo.id)),
     ];
-    openViewer({
+    return {
       photos,
       chosen: choose(photos),
       title: {
@@ -374,7 +390,7 @@ export function openBursts({ render, showKeys = () => {}, changed = () => {} }) 
       },
       captions: (photo) => cards.captionOf(photo, current),
       alt: (photo) => cards.altText(photo, current.pick_photo_id),
-    });
+    };
   }
 
   // --- Drawing ---------------------------------------------------------------------------

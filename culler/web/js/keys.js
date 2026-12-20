@@ -31,12 +31,15 @@ export function isPlainPress(event) {
  * Calls the function of the key that was pressed, such as `{ p: keep, x: setAside }`, named
  * as `keyName` names them (compared without regard to case). Only the keys in `repeat` run
  * again while they are held. A binding for "space" also keeps Space from pressing the button
- * that has the focus. Returns the function that stops listening.
+ * that has the focus. A binding that returns false had nothing to do: the key does what it
+ * does without it, held too (such as Space scrolling). Returns the function that stops
+ * listening.
  */
 export function onKeys(bindings, { repeat = [] } = {}) {
   const known = new Map(Object.entries(bindings).map(([key, run]) => [key.toLowerCase(), run]));
   const repeats = new Set(repeat.map((key) => key.toLowerCase()));
   let spaceDown = false; // its keydown was ours, so its keyup is too
+  let passed = null; // the key let through on its first press, while it is held
   const ours = (event) => {
     if (!isPlainPress(event)) return null;
     if (event.target instanceof Element && event.target.closest(FIELDS)) return null;
@@ -47,10 +50,17 @@ export function onKeys(bindings, { repeat = [] } = {}) {
   const onDown = (event) => {
     const name = ours(event);
     if (!name) return;
-    event.preventDefault(); // held too: a held Space presses no button either
+    if (event.repeat && !repeats.has(name)) {
+      if (passed !== name) event.preventDefault(); // held too: a held Space presses no button
+      return;
+    }
+    passed = null;
+    if (known.get(name)() === false) {
+      passed = name;
+      return;
+    }
+    event.preventDefault();
     if (name === "space") spaceDown = true;
-    if (event.repeat && !repeats.has(name)) return;
-    known.get(name)();
   };
   const onUp = (event) => {
     if (keyName(event) !== "space" || !spaceDown) return;

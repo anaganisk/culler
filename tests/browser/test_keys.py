@@ -16,6 +16,7 @@ from tests.browser.helpers import (
     a_library,
     focus_by_keyboard,
     listen,
+    only_failed_requests,
     requests_from_now,
     round_trip,
     until,
@@ -28,8 +29,9 @@ from tests.browser.holding_helpers import (
     set_aside_card,
     wedding_copy,
 )
-from tests.browser.test_bursts import PileWorld
+from tests.browser.test_bursts import PileWorld, _reference
 from tests.browser.test_bursts import _reference_world as _bursts_world
+from tests.browser.test_compare import _five
 from tests.browser.test_copies_screen import CopyWorld
 from tests.browser.test_copies_screen import _reference_world as _copies_world
 from tests.browser.test_every_photo import PhotoWorld, _photo
@@ -41,6 +43,7 @@ pytestmark = pytest.mark.browser
 
 Json = dict[str, Any]
 ARROWS: Final = ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown")
+GONE: Final = "This photo isn't here any more."
 
 # Presses `key` as many times as asked, in the page and in one go: no time passes between the
 # presses, so an arrow can never have rested in between.
@@ -565,6 +568,103 @@ def test_space_on_a_focused_control(page: Page) -> None:
     page.locator("#filter-when").dispatch_event(
         "keydown", {"key": " ", "code": "Space", "bubbles": True, "cancelable": True}
     )
+    round_trip(page)
+    assert page.evaluate("window.prevented") == [False]
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+# --- Keys in the viewer (K13) ---------------------------------------------------------------
+
+
+def test_space_closes_the_viewer(page: Page) -> None:
+    """K13: Space closes the viewer, also with the focus on "100%", which it doesn't press, and
+    the screen doesn't open it again; Enter still presses "100%"."""
+    _bursts(page)
+    sent = _sent(page)
+    page.locator("main .pile-photo #full-screen").click()
+    zoom = page.locator(VIEWER).get_by_role("button", name="100%", exact=True)
+    expect(zoom).to_be_focused()
+    said = listen(page)
+    page.keyboard.press("Space")
+    expect(page.locator(VIEWER)).to_have_count(0)
+    page.wait_for_timeout(100)
+    round_trip(page)
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    expect(page.locator("main .pile-photo #full-screen")).to_be_focused()
+    assert "100%" not in said()
+
+    page.keyboard.press("Space")  # the screen's: Full screen again
+    expect(zoom).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(zoom).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Space")
+    expect(page.locator(VIEWER)).to_have_count(0)
+    round_trip(page)
+    expect(page.locator("dialog[open]")).to_have_count(0)
+    assert sent == []
+
+
+def test_a_refusal_in_the_viewer(page: Page, problems: list[str]) -> None:
+    """Review Focus 3: P in Full screen on a shot regrouped elsewhere (404): the refusal's
+    words in the viewer, which follows the pile as the screen loads it again; when no pile is
+    left, it closes and the focus goes where Escape would send it."""
+    pile = _reference()
+    world = PileWorld(page, (a_library(2, "Wedding copy", bursts=1), [pile]))
+    world.open()
+    page.locator("main .pile-photo #full-screen").click()
+    viewer = page.locator(VIEWER)
+    img = viewer.locator(".viewer-panel img")
+    expect(img).to_have_attribute("alt", "DSCF2042, our pick")
+
+    # Another tab regrouped the pile: DSCF2042 is in it no more.
+    pile["photos"] = [one for one in pile["photos"] if one["id"] != 2042]
+    pile["pick_photo_id"] = 2041
+    page.keyboard.press("p")
+    expect(viewer.locator(".toast")).to_have_text(GONE)
+    expect(img).to_have_attribute("alt", "DSCF2041, our pick")
+    expect(page.locator("main .pile-photo .reason b")).to_have_text("DSCF2041")
+
+    world.piles[2] = []  # and then every pile is gone
+    page.keyboard.press("x")
+    expect(viewer).to_have_count(0)
+    expect(page.locator(".toast")).to_have_text(GONE)
+    expect(page.locator("main h1:focus")).to_have_count(1)
+    assert world.sent == [
+        ("mark", {"photo_ids": [2042], "mark": "keep"}),
+        ("mark", {"photo_ids": [2041], "mark": "set_aside"}),
+    ]
+    only_failed_requests(problems)  # the two 404s
+
+
+def test_held_keys_in_the_viewer(page: Page) -> None:
+    """U10 in Full screen: a held P sends one mark; a held right arrow at Fit goes on through the
+    pile to its last shot."""
+    pile = _five()
+    world = PileWorld(page, (a_library(1, "2024", bursts=1), [pile]))
+    world.open()
+    page.locator("main .pile-photo #full-screen").click()
+    img = page.locator(f"{VIEWER} .viewer-panel img")
+    expect(img).to_have_attribute("alt", "DSCF2041, our pick")
+    page.evaluate(HOLD, ["p", 600])
+    expect(img).to_have_attribute("alt", "DSCF2042")
+    round_trip(page)
+    assert world.sent == [("mark", {"photo_ids": [2041], "mark": "keep"})]
+
+    page.evaluate(HOLD, ["ArrowRight", 600])
+    expect(img).to_have_attribute("alt", "DSCF2045")
+    expect(page.locator("main .pile-photo .reason b")).to_have_text("DSCF2045")
+    round_trip(page)
+    assert len(world.sent) == 1
+
+
+def test_space_scrolls_with_no_photo_selected(page: Page) -> None:
+    """K9: on Every photo Space is Full screen only with a photo selected; with none (an empty
+    page) it is the page's own."""
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), []))
+    world.open("photos")
+    round_trip(page)
+    page.evaluate(WATCH_KEYS)
+    page.keyboard.press("Space")
     round_trip(page)
     assert page.evaluate("window.prevented") == [False]
     expect(page.locator("dialog[open]")).to_have_count(0)

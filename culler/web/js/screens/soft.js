@@ -198,21 +198,21 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   }
 
   function nextPhoto() {
-    if (moving || decisions.busy() || !next) return;
+    if (moving || decisions.busy() || !next) return undefined;
     const { from, to } = walk.next();
-    move(to, { from });
+    return move(to, { from });
   }
 
   function back() {
-    if (moving || decisions.busy() || !walk.history.length) return;
-    move(walk.back(), { exact: true });
+    if (moving || decisions.busy() || !walk.history.length) return undefined;
+    return move(walk.back(), { exact: true });
   }
 
-  /** ← is Back and → is Next photo, as the two buttons: only with a photo on screen. */
+  /** ← is Back and → is Next photo, as the two buttons: only with a photo on screen. Settles
+   * once the photo is there (Full screen follows it, K13). */
   function step(direction) {
-    if (state !== "photo") return;
-    if (direction < 0) back();
-    else nextPhoto();
+    if (state !== "photo") return undefined;
+    return direction < 0 ? back() : nextPhoto();
   }
 
   function goThroughAgain() {
@@ -269,17 +269,29 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
     previews.load(id);
   }
 
-  // --- Full screen and Compare (F12, F13): look only ---------------------------------------
+  // --- Full screen and Compare (F12, F13) -------------------------------------------------
 
   /** S2: the sharpest of the soft photo's pile, or null when it is alone (or has none). */
   function sharpestOf(photo) {
     return photo.why === "pile" ? (photo.sharpest ?? null) : null;
   }
 
-  /** Full screen: the soft photo alone. Space does this. */
+  /** Full screen: the soft photo alone; the keys decide there, and it follows the screen on
+   * to the next one (K13). Space does this. */
   function fullScreen() {
     if (closed || state !== "photo") return;
-    openSoftViewer([current.photo]);
+    openViewer({
+      ...softView([current.photo]),
+      keys: {
+        p: keepAnyway,
+        x: setAside,
+        u: clearShown,
+        ...cards.starKeys(rateShown),
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => (state === "photo" ? softView([current.photo]) : null),
+    });
   }
 
   /** Compare: the soft photo beside the sharpest of its pile; no chooser. C does this, only
@@ -287,13 +299,14 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
   function compare() {
     if (closed || state !== "photo") return;
     const sharpest = sharpestOf(current.photo);
-    if (sharpest) openSoftViewer([current.photo, sharpest]);
+    if (sharpest) openViewer(softView([current.photo, sharpest]));
   }
 
-  function openSoftViewer(photos) {
+  /** The soft photo on show, and the sharpest with it for Compare, as the viewer has them. */
+  function softView(photos) {
     const { photo: soft, place: at, total } = current;
     const isSoft = (one) => one.id === soft.id;
-    openViewer({
+    return {
       photos,
       chosen: photos.map((one) => one.id),
       title: { place: `${number(at)} of ${number(total)}`, text: softCards.titleOf(soft) },
@@ -303,7 +316,7 @@ export function openSoft({ render, showKeys = () => {}, changed = () => {} }) {
         kind: "note",
       }),
       alt: (one) => (isSoft(one) ? softCards.altText(one) : sharpestAlt(one)),
-    });
+    };
   }
 
   /** "DSCF2042, the sharpest", as the why card says it, then ", kept" or ", set aside". */

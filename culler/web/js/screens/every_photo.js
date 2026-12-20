@@ -578,7 +578,7 @@ export function openPhotoGrid({
       const busy = decisions.busy() === id ? "true" : null;
       return el("button", { class: kind, id, type: "button", onclick, ariaDisabled: busy }, label);
     };
-    const open = () => fullScreen(photo, alt);
+    const open = () => fullScreen(photo);
     return el(
       "section",
       { class: look },
@@ -619,22 +619,49 @@ export function openPhotoGrid({
     );
   }
 
-  /** K9: Space opens Full screen on the selected photo, as its "Full screen" pill does. */
-  function fullScreenSelected() {
-    const photo = state === "page" ? page.photos.find((one) => one.id === selected) : null;
-    if (!closed && photo) fullScreen(photo, altOf(photo));
+  function selectedPhoto() {
+    return state === "page" ? (page.photos.find((one) => one.id === selected) ?? null) : null;
   }
 
-  /** F12: the selected photo alone, with its mark (F13). The screen behind stays as it is. */
-  function fullScreen(photo, alt) {
-    const marks = { keep: "kept", set_aside: "set-aside" };
+  /** K9: Space opens Full screen on the selected photo, as its "Full screen" pill does. With
+   * none selected it is the page's own Space (false: keys.js lets it through). */
+  function fullScreenSelected() {
+    const photo = selectedPhoto();
+    if (closed || !photo) return false;
+    fullScreen(photo);
+    return true;
+  }
+
+  /** F12: the selected photo alone, with its mark (F13). The screen behind stays as it is; the
+   * keys decide there, and it follows the selection (K13). */
+  function fullScreen(photo) {
     openViewer({
+      ...gridView(photo),
+      keys: {
+        p: keep,
+        x: setAside,
+        u: clearShown,
+        ...cards.starKeys(rateShown),
+        arrowleft: () => step(-1),
+        arrowright: () => step(1),
+      },
+      current: () => {
+        const one = selectedPhoto();
+        return one && gridView(one);
+      },
+    });
+  }
+
+  /** The selected photo as the viewer has it. */
+  function gridView(photo) {
+    const marks = { keep: "kept", set_aside: "set-aside" };
+    return {
       photos: [photo],
       chosen: [photo.id],
       title: photo.name,
       captions: (one) => ({ text: "", kind: "note", mark: marks[one.mark] ?? null }),
-      alt: () => alt,
-    });
+      alt: altOf,
+    };
   }
 
   /** Sketch J: a labelled select each. Library only with more than one. The card is made
