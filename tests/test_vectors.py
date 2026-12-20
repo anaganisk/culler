@@ -15,7 +15,7 @@ import pytest
 
 from culler.group import bursts, similar, thresholds
 from culler.group.thresholds import LOOK_COSINE, NEIGHBOURS
-from culler.group.vectors import Vectors, cosine_pairs
+from culler.group.vectors import COSINE_STEP, Vectors, cosine_pairs, cosine_rank
 from tests.bench import limit
 from tests.fixtures.vectors import near, unit
 
@@ -84,6 +84,14 @@ def test_threshold_is_inclusive() -> None:
     got = cosine_pairs(v, min_cosine=0.88)
     assert [(a, b) for a, b, _ in got] == [(1, 2)]
     assert got[0][2] == pytest.approx(float(_dot(base, above)), abs=1e-6)
+
+
+def test_cosine_rank_ignores_blas_noise() -> None:
+    # two BLAS kernels gave these for the same two identical float16 rows
+    noisy = cosine_rank(np.array([0.99999726, 0.9999974], dtype=np.float32))
+    assert noisy[0] == noisy[1]
+    steps = np.array([1.0, 1.0 - 3 * COSINE_STEP, 1.0 - 4 * COSINE_STEP, 1.0001, 0.9], np.float32)
+    assert cosine_rank(steps).tolist() == [0, 3, 4, 0, round(0.1 / COSINE_STEP)]
 
 
 def test_empty_single_and_zero_hits() -> None:
