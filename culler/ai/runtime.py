@@ -47,6 +47,7 @@ PACKAGES: Final[dict[str, str]] = {
     "onnxruntime-openvino": "OpenVINO",
 }
 ERROR_CHARS: Final = 200
+_NEEDED: Final = ("InferenceSession", "get_available_providers", "__version__")
 
 ProviderSpec = str | tuple[str, dict[str, str]]
 
@@ -123,6 +124,8 @@ def _dist_version(dist: str) -> str | None:
         return version(dist)
     except PackageNotFoundError:
         return None
+    except Exception:  # broken metadata must not stop the doctor or Culler
+        return None
 
 
 def installed_packages(
@@ -152,6 +155,11 @@ def load_ort(
         return AddOn(None, packages, first_line(exc))
     except Exception as exc:
         return AddOn(None, packages, first_line(exc))
+    missing = [name for name in _NEEDED if not hasattr(module, name)]
+    if missing:
+        # A leftover onnxruntime/ folder (say, after uninstalling one of two stacked packages)
+        # imports as an empty namespace package.
+        return AddOn(None, packages, f"onnxruntime is incomplete (no {', '.join(missing)})")
     return AddOn(cast(OrtLike, module), packages, None)
 
 
@@ -223,7 +231,7 @@ def fixed_dims(session: SessionLike) -> dict[str, int]:
             if dims.get(dim, want) != want:
                 raise ModelUnusable(mismatch)
             dims[dim] = want
-        elif isinstance(dim, int):
+        elif isinstance(dim, int) and not isinstance(dim, bool):
             if dim != want:
                 raise ModelUnusable(mismatch)
         else:

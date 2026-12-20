@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -22,11 +23,12 @@ from culler.ai.runtime import (
     candidates,
     coreml_cache_dir,
     fixed_dims,
+    installed_packages,
     load_ort,
     provider_options,
     session_for,
 )
-from tests.fake_ort import TINY_MODEL, Behaviour, FakeOrt
+from tests.fake_ort import TINY_MODEL, Behaviour, FakeOrt, FakeSession
 
 CUDA = "CUDAExecutionProvider"
 MIGRAPHX = "MIGraphXExecutionProvider"
@@ -285,3 +287,35 @@ def test_fake_behaviours(tmp_path: Path) -> None:
     ort.behaviour[CUDA] = "fails_to_start"
     with pytest.raises(RuntimeError):
         session_for(ort, TINY_MODEL, CUDA, home=tmp_path, fixed={})
+
+
+def test_load_ort_refuses_an_incomplete_module() -> None:
+    """A leftover onnxruntime/ folder imports as an empty namespace package."""
+    addon = load_ort(lambda name: types.ModuleType("onnxruntime"), _no_packages)
+    assert addon.ort is None
+    assert addon.error is not None
+    assert addon.error.startswith("onnxruntime is incomplete (")
+    assert "InferenceSession" in addon.error
+
+
+def test_dist_version_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(dist: str) -> str:
+        raise ValueError("bad METADATA")
+
+    monkeypatch.setattr("culler.ai.runtime.version", broken)
+    assert installed_packages() == ()
+    assert load_ort(lambda name: FakeOrt([CPU])).packages == ()
+
+
+def test_session_raises_when_no_provider_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(FakeSession, "get_providers", lambda self: [])
+    with pytest.raises(ProviderFellBack):
+        session_for(FakeOrt([CUDA, CPU]), TINY_MODEL, CUDA, home=tmp_path, fixed={})
+
+
+def test_fixed_dims_refuses_bool_dims(tmp_path: Path) -> None:
+    ort = FakeOrt([CPU], input_shape=[16, True, 224, 224])
+    with pytest.raises(ModelUnusable):
+        fixed_dims(session_for(ort, TINY_MODEL, CPU, home=tmp_path, fixed={}))
