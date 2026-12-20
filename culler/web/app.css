@@ -1004,6 +1004,17 @@ p {
   }
 }
 
+/* A set with more copies than fit shows that it scrolls: the scrollbar stays drawn rather
+   than showing only while scrolling (Chromium and Safari; Firefox keeps its own). */
+.copy-list::-webkit-scrollbar {
+  width: var(--gap-6);
+}
+
+.copy-list::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: var(--r-pill);
+}
+
 .copy-row {
   position: relative;
   display: flex;

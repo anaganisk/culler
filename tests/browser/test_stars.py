@@ -459,6 +459,30 @@ def test_clear_mark_on_copies_is_alone_on_the_right(page: Page) -> None:
     assert abs((clear["x"] + clear["width"]) - (pair["x"] + pair["width"])) <= 1
 
 
+SCROLLBAR_RULE: Final = """() => [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules])
+  .filter((rule) => rule.selectorText === ".copy-list::-webkit-scrollbar")
+  .map((rule) => rule.style.width)"""
+
+
+def test_the_copies_list_shows_it_scrolls(page: Page) -> None:
+    """At 1440 x 900 the Clear mark row leaves the list too short for three copies (sketch AC's
+    row kept: three in a row would wrap at 1024). The page doesn't scroll; the list does, with
+    its scrollbar always drawn (the test browser hides scrollbars, so the rule is checked), and
+    the third copy can be scrolled fully into view inside it."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _copies(page, kept=True)
+    assert page.evaluate(SCROLLS) is False
+    assert page.evaluate(SCROLLBAR_RULE) == ["var(--gap-6)"]
+    copies = page.locator("main .copy-list")
+    third = page.locator("main .copy-row").nth(2)
+    third.scroll_into_view_if_needed()
+    inside = copies.bounding_box()
+    row = third.bounding_box()
+    assert inside is not None and row is not None
+    assert inside["y"] <= row["y"] and row["y"] + row["height"] <= inside["y"] + inside["height"]
+    assert page.evaluate(SCROLLS) is False
+
+
 # --- Screenshots (Task 7) --------------------------------------------------------------------
 
 
