@@ -186,7 +186,7 @@ uv run pytest            # tests (browser tests: uv run playwright install chrom
 uv run ruff check && uv run mypy
 ```
 
-The AI add-on: a plain `uv sync` includes the CPU runtime (`onnxruntime`, with Core ML on Apple Silicon). To try a GPU, run `uv sync --no-dev --extra cuda` (or `directml`, `openvino`), then `uv run --no-dev culler doctor --model path/to/model.onnx`. The extras can't be combined. For AMD ROCm, install an onnxruntime build with MIGraphX into the environment yourself; Culler uses `MIGraphXExecutionProvider` when it is there. `culler doctor` shows what was chosen and why. Regenerate the test model with `uv run --no-project --with onnx --with numpy python scripts/make_tiny_model.py`.
+The AI add-on: a plain `uv sync` includes the CPU runtime (`onnxruntime`, with Core ML on Apple Silicon). To try a GPU, run `uv sync --no-dev --extra cuda` (or `directml`, `openvino`), then `uv run --no-dev culler doctor --model path/to/model.onnx`. The extras can't be combined. For AMD ROCm, install an onnxruntime build with MIGraphX into the environment yourself; Culler uses `MIGraphXExecutionProvider` when it is there. `culler doctor` shows what was chosen and why. On Intel Macs, macOS before 14 and Python 3.15, onnxruntime 1.32 has no wheel, so `uv sync` leaves it out there and the AI tests skip. Regenerate the test model with `uv run --no-project --with onnx --with numpy python scripts/make_tiny_model.py`.
 
 Regenerate the README media: `uv run python scripts/make_demo.py` (needs ffmpeg, Playwright's Chromium via `uv run playwright install chromium`, and a network connection).
 

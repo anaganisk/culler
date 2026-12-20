@@ -33,7 +33,9 @@ culler = "culler.cli:main"
 dev = [
     "httpx2>=2.0.0",  # Starlette's TestClient
     "mypy>=2.4.1",
-    "onnxruntime>=1.32.0",  # the dev runtime; the cuda, directml and openvino extras replace it
+    # The dev runtime; the cuda, directml and openvino extras replace it. Skipped where 1.32 has
+    # no wheel: Python 3.15, Intel Macs and macOS before 14 (Darwin 23), so `uv sync` works there.
+    "onnxruntime>=1.32.0; python_version < '3.15' and (sys_platform != 'darwin' or (platform_machine == 'arm64' and platform_release >= '23'))",
     "pillow-heif>=1.9.0",
     "playwright>=1.66.0",  # the browser tests
     "pre-commit>=4.7.0",
