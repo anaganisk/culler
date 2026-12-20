@@ -7,6 +7,7 @@ import { size } from "../text.js";
 import { closeDialog, oneAtATime, openDialog, toast, toastError } from "../ui.js";
 import { dayName } from "../when.js";
 
+const STILL_OFF = 2000; // ms "Download again" waits for an answer that shows the download
 const TITLE = "Finding lookalikes";
 const BUSY = "Culler is busy with something else. You can go on when it's done.";
 const COULDNT_CHECK = "Culler couldn't check the model just now.";
@@ -201,6 +202,12 @@ async function download() {
   fill(parts); // "Download again" is off until an answer shows the download
   try {
     await downloadModel();
+    // An answer that shows nothing new (it ended at once in the same state) never reaches
+    // onModel, so the button comes back after a bound, whatever the answers say.
+    setTimeout(() => {
+      parts.downloading = false;
+      fill(parts);
+    }, STILL_OFF);
   } catch (error) {
     parts.downloading = false;
     fill(parts);
@@ -224,7 +231,7 @@ function askRemove() {
           } catch (error) {
             toastError(error);
           } finally {
-            closeDialog();
+            closeDialog(); // an onClick of ours doesn't close the dialog by itself
           }
         },
       },

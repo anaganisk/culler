@@ -747,3 +747,15 @@ def test_a_refused_download_again_leaves_other_dialogs(page: Page, problems: lis
     expect(_dialog(page)).to_be_visible()
     assert _ai_posts(world) == []
     only_failed_requests(problems)
+
+
+def test_download_again_comes_back_if_nothing_changes(page: Page) -> None:
+    """The download POST succeeds but the state never changes: the button isn't off for good."""
+    failed = _ai(model={"error": models.OFFLINE_MESSAGE, "partial": 41_200_000})
+    world = _home(page, failed)
+    again = page.locator("#model-again")
+    page.route("**/api/ai/download", lambda route: route.fulfill(status=202, json=failed))
+    again.click()
+    expect(again).to_have_attribute("aria-disabled", "true")
+    expect(again).not_to_have_attribute("aria-disabled", "true", timeout=6000)
+    assert _ai_posts(world) == []
