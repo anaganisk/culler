@@ -389,3 +389,10 @@ The user approved the 6e plan on 2026-12-19 with every recommended answer: stars
 ## 2026-12-20: Browser CI job limit 25 minutes
 
 After 6e the browser suite is about 820 tests: about 11 minutes on macOS and Ubuntu, 12 to 16 minutes on Windows runners. A Windows run was cancelled at the old 15-minute limit with no test failing (run 50597434965). The job limit is now 25 minutes. This is the job's wall clock, not a test timeout: no test waits longer.
+
+## 2026-12-20: Phase 7 model is DINOv2-small, not CLIP
+
+The user chose DINOv2-small (Meta, Apache 2.0; ONNX, fp32, about 89 MB, CLS token, 384 numbers per photo) over CLIP ViT-B/32 after a side-by-side test on the 30 Pexels demo photos with synthetic same-shot edits (crops, shifts, rotation, exposure, recompression) and hand-picked hard negatives (same subject, different shot). Both ranked pairs equally well (AUC 0.999 / 0.995 on hard negatives), but CLIP put different photos of the same kind of subject (two Lisbon façades, two bees on flowers) at 0.88 to 0.91, right at its same-shot threshold; DINOv2 kept them at 0.66 to 0.70. Margin between 5th-percentile same-shot and 95th-percentile hard negative: CLIP 0.022, DINOv2 0.187. DINOv2 is a quarter of the download and compiles for Core ML in 31 s with about 2 GB RAM (CLIP 122 s, about 5 GB). It is about 40% slower on plain CPU (26 vs 43 photos/s on an M3; Core ML 134 vs 179). Core ML pays off only with fixed input shapes (MLProgram). Weak spot: a crop that cuts the subject out scores low.
+- Starting thresholds (user-approved, to be retuned on real photos in 7f): lookalike about 0.88, burst help 0.85, veto of a pHash lookalike link below 0.75.
+- AI stays off until the user downloads the model; the Home card doesn't say "AI".
+- Before shipping the download: confirm the ONNX file's licence (the mirror repos don't state it; the base model is Apache 2.0) and pin repo commit and sha256.

@@ -88,7 +88,7 @@ Split into reviewable steps; each needs its own approval.
 - **Done when:** the user signs off on screenshots of every screen, light and dark, at 1440 and 1024 px.
 
 ### Phase 7: AI similarity
-- [ ] Opt-in: the user approves a one-time model download (CLIP ViT-B/32 vision, ONNX)
+- [ ] Opt-in: the user approves a one-time model download (DINOv2-small, ONNX; chosen over CLIP ViT-B/32 on 2026-12-20, see DECISIONS)
 - [ ] Provider auto-selection and CPU fallback; `culler doctor` reports what was chosen and why
 - [ ] Embeddings computed from cached thumbnails
 - [ ] pip extras: `cpu`, `cuda`, `directml`, `openvino`; ROCm documented
