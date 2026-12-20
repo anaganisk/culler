@@ -652,7 +652,7 @@ def test_credits_lists_every_photographer() -> None:
     flat = " ".join(lines)
     assert "Pexels licence" in flat
     assert "not made by" in flat and "not owned by" in flat
-    assert "not in this repository" in flat
+    assert "original photo files are not in this repository" in flat
     assert lines[-1].startswith("The logo and the hero use Nunito Sans")
     assert "SIL Open Font License" in lines[-1]
     assert "culler/web/fonts/OFL.txt" in lines[-1]
@@ -945,6 +945,31 @@ def test_short_temp_session_folder() -> None:
     """The stills' library sits in a short folder, so the picker's path reads well."""
     assert clips.SESSION_PREFIX == "Culler demo "
     assert clips.library_in(Path("/tmp/x")) == Path("/tmp/x/home/Pictures/Summer 2026")
+
+
+def test_also_temp_accepts_a_short_temp_only_for_the_block(tmp_path: Path) -> None:
+    short = tmp_path / "short"
+    short.mkdir()
+    inside = short / "work"
+    inside.mkdir()
+    with app.also_temp(short):
+        app.assert_temp(inside)
+        assert [short.resolve()] == app._EXTRA_TEMPS
+        with pytest.raises(app.NotTemp):
+            app.assert_temp(Path.home() / "Pictures")
+    assert app._EXTRA_TEMPS == []
+
+
+def test_also_temp_refuses_home_and_relative() -> None:
+    with pytest.raises(app.NotTemp), app.also_temp(Path.home()):
+        pass
+    with pytest.raises(app.NotTemp), app.also_temp(Path("relative")):
+        pass
+    assert app._EXTRA_TEMPS == []
+
+
+def test_stills_leave_the_global_temp_dir_alone() -> None:
+    assert "tempdir" not in Path(make_demo.__file__).read_text(encoding="utf-8")
 
 
 def test_stills_only() -> None:

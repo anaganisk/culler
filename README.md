@@ -36,7 +36,7 @@ Point it at a folder, and Culler goes through every photo. It gathers bursts and
     <td width="50%" align="center"><img src="docs/images/clip-compare.gif" alt="Compare shows the pile's shots side by side, zoomed to 100%; one drag pans all four panels together to the same spot, so you can check the sharp detail" width="100%"><br><em>Compare: 100%, panning together</em></td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/images/clip-soft.gif" alt="The Soft screen shows a photo with the caption "Blurry, probably a miss", and one press sets it aside" width="100%"><br><em>Soft: a blurry shot, set aside</em></td>
+    <td width="50%" align="center"><img src="docs/images/clip-soft.gif" alt="The Soft screen shows a photo with the caption &quot;Blurry, probably a miss&quot;, and one press sets it aside" width="100%"><br><em>Soft: a blurry shot, set aside</em></td>
     <td width="50%" align="center"><img src="docs/images/clip-holding.gif" alt="Moving photos to the Holding area by typing their number, then putting them all back with one button" width="100%"><br><em>Holding area: move, then put them back</em></td>
   </tr>
 </table>
@@ -186,7 +186,7 @@ uv run pytest            # tests (browser tests: uv run playwright install chrom
 uv run ruff check && uv run mypy
 ```
 
-Regenerate the README media: `uv run python scripts/make_demo.py` (needs ffmpeg and a network connection).
+Regenerate the README media: `uv run python scripts/make_demo.py` (needs ffmpeg, Playwright's Chromium via `uv run playwright install chromium`, and a network connection).
 
 To try Culler without touching your usual data, give it a separate data folder: `CULLER_HOME=~/culler-test uv run culler`.
 

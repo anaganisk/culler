@@ -15,6 +15,7 @@ moved only inside the temp library, which is checked before each Move.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -215,17 +216,20 @@ def library_in(work: Path) -> Path:
 @contextmanager
 def session(m: Manifest, temp: Path | None = None) -> Iterator[Session]:
     """The demo library built in a fresh folder in the temp dir (or in `temp`, a temp dir with
-    a short path, which must then be the temp dir the guard knows), and a real `culler` on it
+    a short path, which the guard accepts for the length of the session), and a real `culler` on it
     (not yet scanned). Everything is removed at the end."""
-    work = Path(tempfile.mkdtemp(prefix=SESSION_PREFIX, dir=temp))
-    try:
-        app.assert_temp(work)
-        library = library_in(work)
-        write_library(plan_library(m), library)
-        with app.running_culler(work) as address:
-            yield Session(address, library, m)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    with contextlib.ExitStack() as stack:
+        if temp is not None:
+            stack.enter_context(app.also_temp(temp))
+        work = Path(tempfile.mkdtemp(prefix=SESSION_PREFIX, dir=temp))
+        try:
+            app.assert_temp(work)
+            library = library_in(work)
+            write_library(plan_library(m), library)
+            with app.running_culler(work) as address:
+                yield Session(address, library, m)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def wait_for_job(address: str) -> None:

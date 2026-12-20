@@ -44,6 +44,26 @@ def _temp() -> Path:
     return Path(tempfile.gettempdir()).resolve()
 
 
+_EXTRA_TEMPS: list[Path] = []
+
+
+@contextmanager
+def also_temp(path: Path) -> Iterator[None]:
+    """For the length of the block, `path` (a short temp folder such as /tmp) is a temp dir
+    the guard accepts beside the real one. It must be an absolute folder that holds no home."""
+    if not path.is_absolute() or not path.is_dir():
+        raise NotTemp(f"{path} is not an absolute folder")
+    resolved = path.resolve()
+    home = Path.home().resolve()
+    if home == resolved or home.is_relative_to(resolved):
+        raise NotTemp(f"{path} holds the home folder")
+    _EXTRA_TEMPS.append(resolved)
+    try:
+        yield
+    finally:
+        _EXTRA_TEMPS.remove(resolved)
+
+
 def assert_temp(path: Path) -> None:
     """Refuse anything but a folder inside the temp dir (not the temp dir itself), and refuse
     everything when the temp dir holds the home folder (a `TMPDIR` pointing somewhere odd)."""
@@ -54,8 +74,10 @@ def assert_temp(path: Path) -> None:
     home = Path.home().resolve()
     if home == temp or home.is_relative_to(temp):
         raise NotTemp(f"the temp dir {temp} holds the home folder; set TMPDIR to a temp folder")
-    if resolved == temp or not resolved.is_relative_to(temp):
-        raise NotTemp(f"{path} is not a folder inside the temp dir {temp}")
+    for root in (temp, *_EXTRA_TEMPS):
+        if resolved != root and resolved.is_relative_to(root):
+            return
+    raise NotTemp(f"{path} is not a folder inside the temp dir {temp}")
 
 
 def child_env(home: Path) -> dict[str, str]:

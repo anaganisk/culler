@@ -7,7 +7,8 @@ from scripts.demo.manifest import Manifest
 INTRO = (
     "The photos in the README hero and demo clips come from [Pexels](https://www.pexels.com) "
     "and are used under the [Pexels licence](https://www.pexels.com/license/). They were not "
-    "made by and are not owned by Culler, and they are not in this repository: "
+    "made by and are not owned by Culler, and the original photo files are not in this "
+    "repository (frames of them are in the README's images and clips): "
     "`uv run python scripts/make_demo.py fetch` downloads them for the demo."
 )
 FONT = (

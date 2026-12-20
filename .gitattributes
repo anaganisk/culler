@@ -11,3 +11,6 @@
 *.arw binary
 *.raf binary
 *.woff2 binary
+*.gif binary
+*.mp4 binary
+*.svg text

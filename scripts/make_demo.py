@@ -27,7 +27,6 @@ import argparse
 import os
 import shutil
 import sys
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -196,12 +195,10 @@ def _stills(args: argparse.Namespace) -> int:
         print("\n".join(["problems:", *found]), file=sys.stderr)
         return 1
     only: list[str] | None = getattr(args, "only", None)
-    if sys.platform != "win32" and SHORT_TEMP.is_dir():
-        # The picker in choose-folder.png shows the library's path: a short temp dir reads
-        # well. The temp guard then checks against this temp dir.
-        tempfile.tempdir = str(SHORT_TEMP)
+    # The picker in choose-folder.png shows the library's path: a short temp dir reads well.
+    short = SHORT_TEMP if sys.platform != "win32" and SHORT_TEMP.is_dir() else None
     try:
-        with clips.session(manifest.load()) as s:
+        with clips.session(manifest.load(), short) as s:
             shots = clips.shoot_stills(
                 s.address, clips.STILLS, None if only is None else frozenset(only)
             )
