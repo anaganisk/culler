@@ -11,7 +11,8 @@ from typing import Final
 
 from fastapi import APIRouter, HTTPException
 
-from culler.analyze.embed import EmbedReport, embed_library
+from culler.ai.embedder import EMBEDDER_VERSION
+from culler.analyze.embed import EmbedReport, current_model, embed_library
 from culler.analyze.runner import AnalyzeReport, analyze_library
 from culler.catalog import names
 from culler.catalog.db import Catalog
@@ -139,7 +140,9 @@ def update_work(
         if control.stop.is_set():
             return result
         control.step("group")
-        result["group"] = _counts(group_library(catalog, library_id))
+        tag = current_model(home)  # vectors count only while their model is ready
+        vectors_from = None if tag is None else (tag, EMBEDDER_VERSION)
+        result["group"] = _counts(group_library(catalog, library_id, vectors_from=vectors_from))
         return result
 
     return work

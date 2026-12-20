@@ -92,6 +92,7 @@ Split into reviewable steps; each needs its own approval.
 - [x] Provider auto-selection and CPU fallback; `culler doctor` reports what was chosen and why (7a, merged 2026-12-20; checked on real models in 7f)
 - [x] Embeddings computed from cached thumbnails (7c, merged 2026-12-20: one spawned process per update; Core ML 122.8 photos/s on an M3)
 - [x] pip extras: `cpu`, `cuda`, `directml`, `openvino`; ROCm documented (7a, 2026-12-20: AMD through MIGraphX only, see DECISIONS)
+- [x] Lookalikes grouped with the vectors (burst help, veto) (7d, merged 2026-12-20)
 - **Done when:** verified on real hardware for each platform the user can test (Apple Silicon at least).
 
 ### Phase 8: XMP and pro workflow

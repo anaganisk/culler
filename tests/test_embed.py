@@ -23,13 +23,19 @@ from culler.ai.embedder import EMBEDDER_VERSION, model_tag, prepare, to_pixels
 from culler.ai.engine import Engine, EngineFailed, InlineEngine
 from culler.ai.models import ModelSpec
 from culler.analyze.cache import cache_dir
-from culler.analyze.embed import EmbedReport, embed_library, embed_pending, embed_todo
+from culler.analyze.embed import (
+    EmbedReport,
+    current_model,
+    embed_library,
+    embed_pending,
+    embed_todo,
+)
 from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
 from culler.scan.scanner import add_library, scan_library
 from tests.fake_ort import TINY_MODEL, tiny_features
 from tests.fixtures.images import encode_jpeg, scene
-from tests.fixtures.thumbs import embed_library_fixture, install_tiny
+from tests.fixtures.thumbs import embed_library_fixture, install_tiny, tiny_spec
 
 pytest.importorskip("onnxruntime")
 
@@ -406,3 +412,48 @@ def test_embed_text_never_says_ai() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 assert not word.search(node.value), (mod.__name__, node.value)
+
+
+def _sorted(cat: Catalog, lib: int) -> bool:
+    return bool(cat.conn.execute("SELECT sorted FROM libraries WHERE id = ?", (lib,)).fetchone()[0])
+
+
+def test_saving_vectors_outdates_the_piles(lib40: tuple[Catalog, int]) -> None:
+    cat, lib = lib40
+    with cat.write() as conn:
+        conn.execute("UPDATE libraries SET sorted = 1 WHERE id = ?", (lib,))
+    # a run that saves only error rows leaves the piles alone
+    all_thumbs = thumbs(cat)
+    first = min(all_thumbs)
+    originals = {}
+    for fid, rel in all_thumbs.items():
+        originals[fid] = thumb_path(rel).read_bytes()
+        thumb_path(rel).write_bytes(b"not an image")
+    report = embed_library(cat, lib, engine=Factory())
+    assert (report.embedded, report.errors) == (0, 40)
+    assert _sorted(cat, lib)
+    # a run that saves a vector makes them out of date
+    thumb_path(all_thumbs[first]).write_bytes(originals[first])
+    with cat.write() as conn:
+        conn.execute("DELETE FROM embeddings WHERE file_id = ?", (first,))
+    report = embed_library(cat, lib, engine=Factory())
+    assert report.embedded == 1
+    assert not _sorted(cat, lib)
+
+
+def test_current_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty = tmp_path / "empty home"
+    spec = tiny_spec()
+    assert current_model(empty, spec) is None
+    path = models.model_path(empty, spec)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"damaged")
+    assert current_model(empty, spec) is None
+    path.unlink()
+    models.install_file(TINY_MODEL, empty, spec)
+    assert current_model(empty, spec) == model_tag(spec)
+    # with no spec it is the default one, looked up when called
+    monkeypatch.setattr(models, "DEFAULT", spec)
+    assert current_model(empty) == model_tag(spec)
+    models.remove(empty, spec)
+    assert current_model(empty) is None

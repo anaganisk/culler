@@ -11,6 +11,16 @@ Linking is union-find, in this order:
    ``MAX_STACK`` photos is skipped, so flat or near-blank frames can't chain thousands
    of unrelated photos together.
 
+When grouping is given the embedding vectors (``vectors_from``: the model tag and embedder
+version whose vectors count), photos that have a current vector also link by it: a burst
+neighbour whose pHash is too far apart joins at ``BURST_COSINE`` or more; two photos with a
+cosine of ``LOOK_COSINE`` or more are lookalikes; and a pHash lookalike link between two
+photos whose cosine is under ``VETO_COSINE`` is dropped (burst links never are; a photo cut
+off from its identical-hash group that way rejoins its nearest earlier member that passes the
+veto, see ``_rejoin_cut_members``). Lookalike
+links with a cosine go first, highest first, then the rest by pHash distance. Photos without
+a current vector link exactly as they would with no vectors at all.
+
 A stack is a ``burst`` if a burst link joined two photos that are not copies of each other
 (copies share their camera and time, so they always look like a burst); otherwise it is
 ``lookalikes``. Every photo is measured from one file, chosen by the same rule as the
@@ -29,6 +39,8 @@ from culler.group.bursts import Shot, burst_pairs
 from culler.group.copies import copy_sets, load_photo_facts
 from culler.group.scoring import Candidate, score_stack
 from culler.group.similar import lookalike_pairs
+from culler.group.thresholds import BURST_DISTANCE, NEIGHBOURS, VETO_COSINE
+from culler.group.vectors import Vectors, cosine_pairs, load_vectors
 
 MAX_STACK = 200
 LOOKALIKE_BLOCK = 1024  # a 2048 tile can briefly need ~100 MB; 1024 keeps it near 25 MB
@@ -54,6 +66,10 @@ class GroupReport:
     lookalikes: int = 0
     photos_in_stacks: int = 0
     seconds: float = 0.0
+    with_vectors: int = 0  # photos whose vector counted
+    vetoed: int = 0  # pHash lookalike links really dropped for a low cosine
+    burst_help: int = 0  # burst links made by the cosine, their pHash too far apart
+    vector_links: int = 0  # lookalike links by cosine that pHash didn't find
 
 
 class _Union:
@@ -93,8 +109,48 @@ def _phash(value: object) -> int | None:
     return unsigned64(value) if isinstance(value, int) else None
 
 
-def group_library(catalog: Catalog, library_id: int) -> GroupReport:
+def _rejoin_cut_members(
+    dropped: list[tuple[int, int]],
+    hashed: list[Shot],
+    vectors: Vectors,
+    links: dict[tuple[int, int], tuple[float | None, int | None]],
+) -> set[int]:
+    """Undo what a vetoed chain link takes from the photos that don't share its low cosine.
+
+    Photos with an identical pHash are linked only as a chain in id order, so vetoing the link
+    ``a -> b`` cuts ``b`` off from every earlier member of its hash group. Each cut-off ``b``
+    is linked instead to its nearest earlier member (by id, at most ``NEIGHBOURS`` back) whose
+    cosine with it is ``VETO_COSINE`` or more, which is the link the veto rule leaves standing.
+    Adds those links to ``links`` and returns the photos that were rejoined.
+    """
+    hash_of = {s.photo_id: s.phash for s in hashed}
+    cut = sorted(b for a, b in dropped if hash_of[a] == hash_of[b])
+    if not cut:
+        return set()
+    group_of: dict[int | None, list[int]] = {}
+    for s in sorted(hashed, key=lambda s: s.photo_id):
+        group_of.setdefault(s.phash, []).append(s.photo_id)
+    position = {pid: n for g in group_of.values() for n, pid in enumerate(g)}
+    asks: list[tuple[int, int]] = []
+    for b in cut:
+        g, n = group_of[hash_of[b]], position[b]
+        asks.extend((earlier, b) for earlier in reversed(g[max(0, n - NEIGHBOURS) : n]))
+    rejoined: set[int] = set()
+    for (earlier, b), cosine in zip(asks, vectors.cosines(asks), strict=True):
+        if b in rejoined or cosine is None or cosine < VETO_COSINE:
+            continue
+        rejoined.add(b)
+        links.setdefault((earlier, b), (cosine, 0))
+    return rejoined
+
+
+def group_library(
+    catalog: Catalog, library_id: int, *, vectors_from: tuple[str, int] | None = None
+) -> GroupReport:
     """Rebuild the library's copy sets and stacks. Never raises on bad analysis data.
+
+    ``vectors_from`` is ``(model tag, embedder version)``: the stored vectors of that model at
+    that version or later count. None groups by pHash alone.
 
     Reading and linking happen before the write transaction; only the delete and rebuild
     run inside it, which is what keeps a run atomic (R7) without holding the writer lock
@@ -125,6 +181,9 @@ def group_library(catalog: Catalog, library_id: int) -> GroupReport:
         phash = None if error else _phash(r["phash"])
         camera = r["camera"] if isinstance(r["camera"], str) else None
         shots.append(Shot(pid, camera, taken_at, phash))
+    vectors = (
+        Vectors.empty() if vectors_from is None else load_vectors(conn, library_id, *vectors_from)
+    )
 
     keepers = {keeper for keeper, _ in sets}
     copy_of: dict[int, int] = {}
@@ -137,20 +196,49 @@ def group_library(catalog: Catalog, library_id: int) -> GroupReport:
         for pid in members:
             uf.join(keeper, pid)
 
-    for a, b in burst_pairs(shots):
+    phash_of = {s.photo_id: s.phash for s in shots if s.phash is not None}
+    burst_help = 0
+    for a, b in burst_pairs(shots, cosine=vectors.cosine if len(vectors) else None):
+        if (phash_of[a] ^ phash_of[b]).bit_count() > BURST_DISTANCE:
+            burst_help += 1
         uf.join(a, b)
         if a in copy_of and copy_of.get(a) == copy_of.get(b):
             continue  # copies of each other share camera and time: that's no burst
         uf.burst[uf.find(a)] = True
 
     hashed = [s for s in shots if s.phash is not None]
-    links = lookalike_pairs(
+    by_phash = lookalike_pairs(
         [s.photo_id for s in hashed],
         [s.phash for s in hashed if s.phash is not None],
         block=LOOKALIKE_BLOCK,
     )
-    links.sort(key=lambda link: (link[2], link[0], link[1]))
-    for a, b, _ in links:
+    # each link: (a, b) -> (cosine or None, pHash distance or None)
+    links: dict[tuple[int, int], tuple[float | None, int | None]] = {}
+    dropped: list[tuple[int, int]] = []
+    cosines = vectors.cosines([(a, b) for a, b, _ in by_phash])
+    for (a, b, distance), cosine in zip(by_phash, cosines, strict=True):
+        if cosine is not None and cosine < VETO_COSINE:
+            dropped.append((a, b))
+        else:
+            links[a, b] = (cosine, distance)
+    rejoined = _rejoin_cut_members(dropped, hashed, vectors, links)
+    # Counted only when really dropped: not already joined by a copy or burst link, and not
+    # a chain link whose cut-off member was rejoined to its hash group.
+    vetoed = sum(b not in rejoined and uf.find(a) != uf.find(b) for a, b in dropped)
+    vector_links = 0
+    for a, b, cosine in cosine_pairs(vectors):
+        if (a, b) not in links:
+            links[a, b] = (cosine, None)
+            vector_links += 1
+
+    def order(item: tuple[tuple[int, int], tuple[float | None, int | None]]) -> tuple[int, float]:
+        cosine, distance = item[1]
+        if cosine is not None:
+            return (0, -cosine)
+        assert distance is not None  # a link without a cosine came from pHash
+        return (1, distance)
+
+    for (a, b), _ in sorted(links.items(), key=lambda item: (*order(item), *item[0])):
         uf.join(a, b, limit=MAX_STACK)
 
     groups: dict[int, list[int]] = {}
@@ -203,4 +291,8 @@ def group_library(catalog: Catalog, library_id: int) -> GroupReport:
         lookalikes=len(stacks) - bursts,
         photos_in_stacks=sum(len(scores) for _, _, scores in stacks),
         seconds=time.perf_counter() - started,
+        with_vectors=len(vectors),
+        vetoed=vetoed,
+        burst_help=burst_help,
+        vector_links=vector_links,
     )

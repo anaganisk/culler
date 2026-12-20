@@ -10,11 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from culler.analyze.metrics import ANALYZER_VERSION
 from culler.analyze.runner import analyze_library
+from culler.catalog import marks
 from culler.catalog.db import Catalog
+from culler.group import stacks as stacks_module
 from culler.group.copies import copy_sets, load_photo_facts
 from culler.group.stacks import GroupReport, group_library
 from culler.scan.scanner import add_library, scan_library
@@ -22,6 +25,7 @@ from tests.bench import limit
 from tests.fixtures import assert_in_temp
 from tests.fixtures import images as im
 from tests.fixtures.library import Manifest
+from tests.fixtures.vectors import insert_vectors, near, unit
 
 
 @dataclass
@@ -372,6 +376,47 @@ def test_group_20k_under_15s(tmp_path: Path) -> None:
     cat.close()
 
 
+@pytest.mark.slow
+def test_group_20k_with_vectors_under_15s(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    rng = random.Random(20_000)
+    rows: list[tuple[int | None, str | None, str | None]] = []
+    start = datetime(2024, 1, 1, 8, 0, 0)
+    for b in range(2000):
+        base = rng.getrandbits(64)
+        camera = f"Camera {b % 20}"
+        t0 = start + timedelta(seconds=30 * b)
+        for i in range(5):
+            h = base ^ (1 << rng.randrange(64)) if i else base
+            when = (t0 + timedelta(milliseconds=100 * i)).isoformat(
+                sep=" ", timespec="milliseconds"
+            )
+            rows.append((h, camera, when))
+    rows += [(rng.getrandbits(64), None, None) for _ in range(10_000)]
+    ids = insert_photos(cat, lib, rows)
+    # A vector per photo: the 2,000 bursts of 5 are near each other, the rest random.
+    vrng = np.random.default_rng(20_000)
+    vecs: dict[int, np.ndarray] = {}
+    for b in range(2000):
+        centre = unit(vrng, 1)[0]
+        vecs[ids[5 * b]] = centre
+        for i in range(1, 5):
+            vecs[ids[5 * b + i]] = near(centre, 0.95, vrng)
+    for pid, vec in zip(ids[10_000:], unit(vrng, 10_000), strict=True):
+        vecs[pid] = vec
+    insert_vectors(cat, vecs)
+
+    t = time.perf_counter()
+    report = group_library(cat, lib, vectors_from=VEC)
+    elapsed = time.perf_counter() - t
+    print(f"\ngroup_library on 20,000 photos with vectors: {elapsed:.2f} s ({report})")
+    assert report.bursts >= 2000
+    assert report.with_vectors == 20_000
+    print(f"limit {limit(15.0):.1f}s")
+    assert elapsed < limit(15.0)
+    cat.close()
+
+
 def test_held_photos_are_left_out_of_grouping(own_library: Grouped) -> None:
     g = own_library
     burst_pid = g.photo_of(g.m.bursts[0].frames[1])
@@ -418,4 +463,293 @@ def test_a_library_is_sorted_once_its_groups_are_made(tmp_path: Path) -> None:
     group_library(cat, lib)
     assert is_sorted(cat, lib)
     assert not is_sorted(cat, other)
+    cat.close()
+
+
+# --- grouping with the embedding vectors ---------------------------------------------------
+
+VEC = ("test-0000", 1)
+FAR = (1 << 30) - 1  # 30 bits away from a hash of 0
+SAME = 0x0123_4567_89AB_CDEF  # one hash shared by several photos
+T0, T1, T3 = "2024-06-01 10:00:00", "2024-06-01 10:00:01", "2024-06-01 10:00:03"
+
+
+def piles(cat: Catalog, lib: int) -> list[tuple[str, list[int]]]:
+    return sorted((k, sorted(m)) for k, _, m in stacks_of(cat, lib).values())
+
+
+def two_at(cosine: float, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
+    base = unit(rng, 1)[0]
+    return base, near(base, cosine, rng)
+
+
+def test_no_vectors_is_identical(grouped: Grouped) -> None:
+    def snapshot() -> list[tuple[str, int, list[int]]]:
+        return sorted((k, p, sorted(m)) for k, p, m in stacks_of(grouped.cat, grouped.lib).values())
+
+    today = snapshot()
+    without = group_library(grouped.cat, grouped.lib)
+    assert snapshot() == today
+    report = group_library(grouped.cat, grouped.lib, vectors_from=VEC)
+    assert snapshot() == today
+    assert report.with_vectors == report.vetoed == report.burst_help == report.vector_links == 0
+    for field in ("copy_sets", "stacks", "bursts", "lookalikes", "photos_in_stacks"):
+        assert getattr(report, field) == getattr(without, field) == getattr(grouped.report, field)
+
+
+def test_cosine_joins_far_hashes(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b = insert_photos(cat, lib, [(0, None, None), (FAR, None, None)])
+    insert_vectors(cat, dict(zip((a, b), two_at(0.90), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b])]
+    assert report.vector_links == 1
+    assert report.with_vectors == 2
+    insert_vectors(cat, dict(zip((a, b), two_at(0.86), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == []
+    assert report.vector_links == 0
+    cat.close()
+
+
+def test_veto_drops_a_phash_link(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b = insert_photos(cat, lib, [(0, None, None), (0b1111, None, None)])
+    insert_vectors(cat, dict(zip((a, b), two_at(0.70), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == []
+    assert report.vetoed == 1
+    assert group_library(cat, lib).vetoed == 0  # without vectors the pHash link holds
+    assert piles(cat, lib) == [("lookalikes", [a, b])]
+    insert_vectors(cat, dict(zip((a, b), two_at(0.80), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b])]
+    assert report.vetoed == 0
+    with cat.write() as conn:
+        conn.execute(
+            "DELETE FROM embeddings WHERE file_id IN (SELECT id FROM files WHERE photo_id = ?)",
+            (b,),
+        )
+    insert_vectors(cat, {a: two_at(0.70)[0]})
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b])]
+    assert (report.with_vectors, report.vetoed) == (1, 0)
+    cat.close()
+
+
+def test_burst_help(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b = insert_photos(cat, lib, [(0, "Cam", T0), (FAR, "Cam", T1)])
+    insert_vectors(cat, dict(zip((a, b), two_at(0.86), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("burst", [a, b])]
+    assert report.burst_help == 1
+    assert report.vector_links == 0
+    insert_vectors(cat, dict(zip((a, b), two_at(0.84), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == []
+    assert report.burst_help == 0
+    cat.close()
+
+    (tmp_path / "apart").mkdir()
+    cat, lib = fresh(tmp_path / "apart")
+    a, b = insert_photos(cat, lib, [(0, "Cam", T0), (FAR, "Cam", T3)])
+    insert_vectors(cat, dict(zip((a, b), two_at(0.99), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b])]
+    assert (report.burst_help, report.vector_links) == (0, 1)
+    cat.close()
+
+    (tmp_path / "noveto").mkdir()
+    cat, lib = fresh(tmp_path / "noveto")
+    a, b = insert_photos(cat, lib, [(0, "Cam", T0), ((1 << 12) - 1, "Cam", T1)])
+    insert_vectors(cat, dict(zip((a, b), two_at(0.10), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("burst", [a, b])]
+    assert (report.burst_help, report.vetoed) == (0, 0)
+    cat.close()
+
+
+def test_photo_without_vector_groups_as_today(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c = insert_photos(cat, lib, [(0, None, None), (0b11, None, None), (0b1, None, None)])
+    insert_vectors(cat, dict(zip((a, b), two_at(0.70), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b, c])]
+    assert report.with_vectors == 2
+    assert report.vetoed == 1
+    cat.close()
+
+
+def with_gram(gram: list[list[float]], seed: int = 0) -> list[np.ndarray]:
+    """Unit float16 vectors whose pairwise cosines are ``gram`` (before the rounding)."""
+    rng = np.random.default_rng(seed)
+    basis, _ = np.linalg.qr(rng.standard_normal((384, len(gram))))
+    coords = np.linalg.cholesky(np.array(gram)).T  # column i: vector i in the basis
+    return [(basis @ coords[:, i]).astype(np.float16) for i in range(len(gram))]
+
+
+def test_veto_drops_only_the_links_whose_own_cosine_is_low(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c = insert_photos(cat, lib, [(SAME, None, None)] * 3)
+    gram = [[1.0, 0.70, 0.80], [0.70, 1.0, 0.70], [0.80, 0.70, 1.0]]
+    insert_vectors(cat, dict(zip((a, b, c), with_gram(gram), strict=True)))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, c])]  # b's links are both under 0.75
+    assert report.vetoed == 1  # b -> c's cut is undone by c -> a
+    assert group_library(cat, lib).vetoed == 0  # without vectors all three share a pile
+    assert piles(cat, lib) == [("lookalikes", [a, b, c])]
+    cat.close()
+
+
+def test_cut_member_rejoins_its_nearest_earlier_member(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c, d = insert_photos(cat, lib, [(SAME, None, None)] * 4)
+    # c -> d is vetoed; d passes with both a (0.80) and b (0.76) and rejoins b, the nearer.
+    gram = [
+        [1.0, 0.90, 0.90, 0.80],
+        [0.90, 1.0, 0.90, 0.76],
+        [0.90, 0.90, 1.0, 0.60],
+        [0.80, 0.76, 0.60, 1.0],
+    ]
+    insert_vectors(cat, dict(zip((a, b, c, d), with_gram(gram), strict=True)))
+    joined: list[tuple[int, int]] = []
+    real_join = stacks_module._Union.join
+
+    def spy(self: stacks_module._Union, x: int, y: int, *, limit: int | None = None) -> bool:
+        joined.append((x, y))
+        return real_join(self, x, y, limit=limit)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(stacks_module._Union, "join", spy)
+        report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b, c, d])]
+    assert (b, d) in joined and (a, d) not in joined and (c, d) not in joined
+    assert report.vetoed == 0
+    cat.close()
+
+
+def test_identical_hashes_without_vectors_are_unchanged(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(cat, lib, [(SAME, None, None)] * 3)
+    for vectors_from in (None, VEC):  # no vectors stored: VEC changes nothing
+        report = group_library(cat, lib, vectors_from=vectors_from)
+        assert piles(cat, lib) == [("lookalikes", ids)]
+        assert (report.with_vectors, report.vetoed, report.vector_links) == (0, 0, 0)
+    cat.close()
+
+
+def test_only_current_vectors_count(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b = insert_photos(cat, lib, [(0, None, None), (FAR, None, None)])
+    pair = dict(zip((a, b), two_at(0.95), strict=True))
+    file_b = cat.conn.execute("SELECT id FROM files WHERE photo_id = ?", (b,)).fetchone()[0]
+
+    def grouped_with(change: str, *params: object) -> tuple[list[tuple[str, list[int]]], int]:
+        insert_vectors(cat, pair)
+        with cat.write() as conn:
+            conn.execute(change, params)
+        report = group_library(cat, lib, vectors_from=VEC)
+        return piles(cat, lib), report.with_vectors
+
+    together = [("lookalikes", [a, b])]
+    assert grouped_with("SELECT 1") == (together, 2)
+    assert grouped_with("UPDATE embeddings SET model = 'other'") == ([], 0)
+    assert grouped_with("UPDATE embeddings SET version = 0") == ([], 0)
+    assert grouped_with("UPDATE embeddings SET thumb = 'old.jpg' WHERE file_id = ?", file_b) == (
+        [],
+        1,
+    )
+    assert grouped_with("UPDATE embeddings SET version = 2") == (together, 2)
+    assert grouped_with(
+        "UPDATE embeddings SET vector = zeroblob(10) WHERE file_id = ?", file_b
+    ) == ([], 1)
+    cat.close()
+
+
+def test_join_order_prefers_cosine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stacks_module, "MAX_STACK", 3)
+    cat, lib = fresh(tmp_path)
+    rng = np.random.default_rng(3)
+    # a and b are far from everything by pHash; c and d are 1 bit apart; d has no vector
+    a, b, c, d = insert_photos(
+        cat, lib, [(FAR << 30, None, None), (FAR, None, None), (0, None, None), (1, None, None)]
+    )
+    base = unit(rng, 1)[0]
+    insert_vectors(cat, {b: base, a: near(base, 0.99, rng), c: near(base, 0.99, rng)})
+    group_library(cat, lib)
+    assert piles(cat, lib) == [("lookalikes", [c, d])]
+    group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b, c])]  # not d: the cosine links went first
+    cat.close()
+
+
+def test_chaining_guard_holds_with_vectors(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(cat, lib, [(0x0123_4567_89AB_CDEF, None, None)] * 300)
+    same = unit(np.random.default_rng(4), 1)[0]
+    insert_vectors(cat, dict.fromkeys(ids, same))
+    report = group_library(cat, lib, vectors_from=VEC)
+    sizes = [len(m) for _, _, m in stacks_of(cat, lib).values()]
+    assert sorted(sizes) == [100, 200]
+    assert report.with_vectors == 300
+    cat.close()
+
+
+def test_held_and_xmp_vectors_ignored(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c = insert_photos(cat, lib, [(0, None, None), (FAR, None, None), (FAR << 31, None, None)])
+    rng = np.random.default_rng(5)
+    base = unit(rng, 1)[0]
+    insert_vectors(cat, {a: base, b: near(base, 0.95, rng), c: near(base, 0.95, rng)})
+    with cat.write() as conn:
+        conn.execute(
+            "INSERT INTO batches (id, library_id, folder, created_at, state) "
+            "VALUES (1, ?, 'b', 1.0, 'held')",
+            (lib,),
+        )
+        conn.execute("UPDATE photos SET held_batch_id = 1 WHERE id = ?", (b,))
+        conn.execute("UPDATE files SET role = 'xmp' WHERE photo_id = ?", (c,))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == []
+    assert report.with_vectors == 1
+    cat.close()
+
+
+def test_marks_survive_regrouping(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    a, b, c, d = insert_photos(
+        cat, lib, [(0, None, None), (0b11, None, None), (FAR, None, None), (FAR ^ 0b1, None, None)]
+    )
+    group_library(cat, lib)
+    before = stacks_of(cat, lib)
+    assert sorted(sorted(m) for _, _, m in before.values()) == [[a, b], [c, d]]
+    marks.set_flag(cat, [a], marks.KEEP)
+    marks.set_flag(cat, [c], marks.SET_ASIDE)
+    flags = {int(r[0]): int(r[1]) for r in cat.conn.execute("SELECT id, flag FROM photos")}
+
+    rng = np.random.default_rng(6)
+    base = unit(rng, 1)[0]
+    insert_vectors(cat, {p: near(base, 0.97, rng) for p in (a, b, c, d)})
+    group_library(cat, lib, vectors_from=VEC)
+    assert piles(cat, lib) == [("lookalikes", [a, b, c, d])]
+    assert {int(r[0]): int(r[1]) for r in cat.conn.execute("SELECT id, flag FROM photos")} == flags
+    for pile_id, (_, pick, members) in before.items():
+        with pytest.raises(marks.PileChanged):
+            marks.keep_pick(cat, pile_id, pick, sorted(members))
+    assert {int(r[0]): int(r[1]) for r in cat.conn.execute("SELECT id, flag FROM photos")} == flags
+    cat.close()
+
+
+def test_vectors_load_whatever_the_file_sizes(tmp_path: Path) -> None:
+    """Files of different sizes must not split the vectors into separate groups."""
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(cat, lib, [(0, None, None)] * 6)
+    insert_vectors(cat, dict(zip(ids, unit(np.random.default_rng(3), 6), strict=True)))
+    with cat.write() as conn:
+        for i, pid in enumerate(ids):
+            conn.execute("UPDATE files SET size = ? WHERE photo_id = ?", (1000 + i, pid))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert report.with_vectors == 6
     cat.close()
