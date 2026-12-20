@@ -31,7 +31,9 @@ class InProcess:
 
 
 @contextmanager
-def serve_in_process(root: Path, trash: Callable[[str], None]) -> Iterator[InProcess]:
+def serve_in_process(
+    root: Path, trash: Callable[[str], None], *, home: Path | None = None
+) -> Iterator[InProcess]:
     """A Culler with its catalog in `root / "data"`, analysing in its own thread. Stopped at the
     end: the server, then the jobs, then the catalog."""
     assert_in_temp(root)
@@ -40,6 +42,9 @@ def serve_in_process(root: Path, trash: Callable[[str], None]) -> Iterator[InPro
     jobs = JobRunner()
     port = _free_port()
     ctx = ServerContext(catalog, secrets.token_urlsafe(32), port, jobs, trash=trash)
+    if home is not None:
+        assert_in_temp(home)
+        ctx.home = home
     config = uvicorn.Config(
         create_app(ctx),
         host="127.0.0.1",

@@ -16,7 +16,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, StrictBool
 
-from culler.ai import models, runtime
+from culler.ai import device, models, runtime
 from culler.ai.models import DownloadError, DownloadStopped, ModelBusy, ModelSpec
 from culler.server.errors import ApiError
 
@@ -134,6 +134,26 @@ def _addon_installed() -> bool:
     return runtime.load_ort().ort is not None
 
 
+@functools.cache
+def _packages() -> tuple[tuple[str, str], ...]:
+    return runtime.installed_packages()
+
+
+def _device(ctx: ServerContext) -> dict[str, object]:
+    """Where the model last ran and whether it fell back. Reads one small file; never downloads."""
+    d = device.load(ctx.home, models.model_path(ctx.home, models.DEFAULT), _packages())
+    fell_back: dict[str, str] | None = None
+    if d.avoid:
+        name, entry = list(d.avoid.items())[-1]  # the most recent: `avoid` keeps the order noted
+        fell_back = {"from": runtime.SHORT.get(name, name), "at": entry.at, "why": entry.why}
+    return {
+        "runs_on": runtime.SHORT.get(d.used, d.used) if d.used else None,
+        "ran_at": d.ran_at,
+        "fell_back": fell_back,
+        "problem": d.problem,
+    }
+
+
 class _Consent(BaseModel):
     consent: StrictBool
 
@@ -163,6 +183,7 @@ def _body(ctx: ServerContext) -> dict[str, object]:
             "error": error,
         },
         "addon": {"installed": _addon_installed()},
+        "device": _device(ctx),
     }
 
 

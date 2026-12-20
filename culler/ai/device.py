@@ -60,11 +60,13 @@ def device_path(home: Path) -> Path:
     return home / "ai" / "device.json"
 
 
-def key_for(model: Path) -> dict[str, object]:
+def key_for(model: Path, packages: tuple[tuple[str, str], ...] | None = None) -> dict[str, object]:
+    """`packages` is what `installed_packages()` says; a caller that asks often passes its own."""
+    found = installed_packages() if packages is None else packages
     return {
         "version": VERSION,
         "model": model.name,
-        "packages": [[dist, v] for dist, v in installed_packages()],
+        "packages": [[dist, v] for dist, v in found],
     }
 
 
@@ -97,13 +99,13 @@ def _parse(data: object, key: dict[str, object]) -> Device | None:
     return Device(used, ran_at, MappingProxyType(avoid), problem, problem_at)
 
 
-def load(home: Path, model: Path) -> Device:
+def load(home: Path, model: Path, packages: tuple[tuple[str, str], ...] | None = None) -> Device:
     """The saved memory, or EMPTY if there is none, it is damaged or its key differs."""
     try:
         data = json.loads(device_path(home).read_bytes().decode("utf-8"))
     except (OSError, ValueError):
         return Device.EMPTY
-    return _parse(data, key_for(model)) or Device.EMPTY
+    return _parse(data, key_for(model, packages)) or Device.EMPTY
 
 
 def avoid_reasons(d: Device) -> dict[str, str]:
