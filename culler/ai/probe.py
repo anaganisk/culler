@@ -7,11 +7,8 @@ not tried. The result is cached in `home/ai/probe.json`, keyed by everything tha
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
-import os
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -22,6 +19,7 @@ from typing import Any, Final, Literal, get_args
 import numpy as np
 import numpy.typing as npt
 
+from culler.ai.jsonfile import write_atomic
 from culler.ai.runtime import (
     BATCH,
     CPU,
@@ -181,20 +179,7 @@ def _write_cache(path: Path, key: dict[str, Any], result: Probe) -> str | None:
         "outcomes": [asdict(o) for o in result.outcomes],
         "tested_at": result.tested_at,
     }
-    tmp: Path | None = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(dir=path.parent, prefix=".probe-", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        tmp.replace(path)  # os.replace underneath: atomic on every OS
-    except OSError as exc:
-        if tmp is not None:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-        return f"couldn't save the result: {first_line(exc)}"
-    return None
+    return write_atomic(path, data, prefix=".probe-")
 
 
 def _reference(
