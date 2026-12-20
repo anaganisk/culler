@@ -14,6 +14,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from culler.group.thresholds import BURST_DISTANCE, BURST_GAP_S
+
 
 @dataclass(frozen=True)
 class Shot:
@@ -24,7 +26,7 @@ class Shot:
 
 
 def burst_pairs(
-    shots: Sequence[Shot], max_gap_s: float = 2.0, max_distance: int = 16
+    shots: Sequence[Shot], max_gap_s: float = BURST_GAP_S, max_distance: int = BURST_DISTANCE
 ) -> list[tuple[int, int]]:
     """Return ``(earlier_id, later_id)`` links between neighbouring frames of a burst."""
     usable: list[tuple[str, datetime, int, int]] = []

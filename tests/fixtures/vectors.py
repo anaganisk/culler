@@ -1,0 +1,26 @@
+"""Synthetic embedding vectors: float16, L2-normalised rows like the embed step stores."""
+
+from __future__ import annotations
+
+import numpy as np
+import numpy.typing as npt
+
+
+def unit(rng: np.random.Generator, n: int, d: int = 384) -> npt.NDArray[np.float16]:
+    """`n` random unit vectors of length `d`, as float16 rows."""
+    raw = rng.standard_normal((n, d))
+    raw /= np.linalg.norm(raw, axis=1, keepdims=True)
+    return raw.astype(np.float16)
+
+
+def near(
+    base: npt.NDArray[np.float16], cosine: float, rng: np.random.Generator
+) -> npt.NDArray[np.float16]:
+    """A unit vector at `cosine` to `base` (before the float16 rounding), as a float16 row."""
+    b = base.astype(np.float64)
+    b /= np.linalg.norm(b)
+    r = rng.standard_normal(b.shape)
+    r -= (r @ b) * b
+    r /= np.linalg.norm(r)
+    v: npt.NDArray[np.float64] = cosine * b + np.sqrt(1.0 - cosine * cosine) * r
+    return v.astype(np.float16)

@@ -28,34 +28,47 @@ from collections.abc import Sequence
 import numpy as np
 import numpy.typing as npt
 
-_NONE = np.iinfo(np.int64).max
-_IDX_BITS = 32
-_IDX_MASK = (1 << _IDX_BITS) - 1
+from culler.group.thresholds import LOOK_DISTANCE, NEIGHBOURS
+
+NONE_KEY = np.iinfo(np.int64).max
+IDX_BITS = 32
+IDX_MASK = (1 << IDX_BITS) - 1
 
 
-def _merge(
+def merge_best(
     state: npt.NDArray[np.int64],
-    rows: slice,
+    rows: slice | npt.NDArray[np.intp],
     keys: npt.NDArray[np.int64],
     k: int,
 ) -> None:
-    """Fold candidate ``keys`` (one row per state row, ``_NONE`` = no hit) into the k best."""
-    live = np.nonzero((keys != _NONE).any(axis=1))[0]
+    """Fold candidate ``keys`` (one row per state row, ``NONE_KEY`` = no hit) into the k best.
+
+    ``rows`` names the state rows that the rows of ``keys`` belong to: a slice of
+    consecutive rows, or an index array. A key packs ``rank << IDX_BITS | partner index``;
+    smaller is better, so ties go to the lowest partner index. ``keys`` is the caller's
+    scratch: it may be reordered in place.
+    Each live row's candidates are cut to their k best before they meet the state, so the
+    extra memory is at most one copy of the live rows of ``keys``.
+    """
+    live = np.nonzero((keys != NONE_KEY).any(axis=1))[0]
     if live.size == 0:
         return
-    base = rows.start
-    merged = np.concatenate([state[base + live], keys[live]], axis=1)
-    if merged.shape[1] > k:
-        merged = np.partition(merged, k - 1, axis=1)[:, :k]
-    state[base + live] = merged
+    cand = keys if live.size == keys.shape[0] else keys[live]
+    if cand.shape[1] > k:
+        cand.partition(k - 1, axis=1)
+        cand = cand[:, :k]
+    at = rows.start + live if isinstance(rows, slice) else rows[live]
+    merged = np.concatenate([state[at], cand], axis=1)
+    merged.partition(k - 1, axis=1)
+    state[at] = merged[:, :k]
 
 
 def lookalike_pairs(
     ids: Sequence[int],
     phashes: Sequence[int],
-    max_distance: int = 8,
+    max_distance: int = LOOK_DISTANCE,
     block: int = 2048,
-    max_neighbours: int = 50,
+    max_neighbours: int = NEIGHBOURS,
 ) -> list[tuple[int, int, int]]:
     """Return ``(id_a, id_b, distance)``, ``id_a < id_b``, for lookalike pairs.
 
@@ -85,7 +98,7 @@ def lookalike_pairs(
         reps = np.array([g[0] for g in members], dtype=np.int64)
         hashes = np.array([hash_of[int(r)] for r in reps], dtype=np.uint64)
         k = max_neighbours
-        state = np.full((m, k), _NONE, dtype=np.int64)
+        state = np.full((m, k), NONE_KEY, dtype=np.int64)
         for i in range(0, m, block):
             rows = hashes[i : i + block]
             for j in range(i, m, block):
@@ -96,16 +109,16 @@ def lookalike_pairs(
                     np.fill_diagonal(hit, False)
                 if not hit.any():
                     continue
-                d64 = dist.astype(np.int64) << _IDX_BITS
-                col_keys = np.where(hit, d64 | np.arange(j, j + cols.size), _NONE)
-                _merge(state, slice(i, i + rows.size), col_keys, k)
+                d64 = dist.astype(np.int64) << IDX_BITS
+                col_keys = np.where(hit, d64 | np.arange(j, j + cols.size), NONE_KEY)
+                merge_best(state, slice(i, i + rows.size), col_keys, k)
                 if i != j:
-                    row_keys = np.where(hit.T, d64.T | np.arange(i, i + rows.size), _NONE)
-                    _merge(state, slice(j, j + cols.size), row_keys, k)
-        own, slot = np.nonzero(state != _NONE)
+                    row_keys = np.where(hit.T, d64.T | np.arange(i, i + rows.size), NONE_KEY)
+                    merge_best(state, slice(j, j + cols.size), row_keys, k)
+        own, slot = np.nonzero(state != NONE_KEY)
         keys = state[own, slot]
-        partner = keys & _IDX_MASK
-        d = keys >> _IDX_BITS
+        partner = keys & IDX_MASK
+        d = keys >> IDX_BITS
         a = np.minimum(reps[own], reps[partner])
         b = np.maximum(reps[own], reps[partner])
         found.update(zip(a.tolist(), b.tolist(), d.tolist(), strict=True))
