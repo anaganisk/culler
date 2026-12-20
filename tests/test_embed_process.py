@@ -210,8 +210,9 @@ def test_serve_runs_batches_until_told_to_finish(tmp_path: Path, model: Path, ho
     assert (kind, isinstance(provider, str)) == ("ready", True)
     parent.send((7, pixels, 3))
     assert parent.poll(30)
-    kind, batch_id, data, dims, bad, fell_back = parent.recv()
+    kind, batch_id, data, dims, bad, fell_back, peak = parent.recv()
     assert (kind, batch_id, len(data), bad, fell_back) == ("done", 7, 3 * dims * 2, [], None)
+    assert peak is None or peak > 1_000_000
     parent.send(None)
     worker.join(10)
     assert not worker.is_alive()

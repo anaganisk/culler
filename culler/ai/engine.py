@@ -118,6 +118,16 @@ class InlineEngine:
         self._session = None
 
 
+def peak_rss() -> int | None:
+    """This process's peak memory in bytes (None on Windows, which has no `resource`)."""
+    if sys.platform == "win32":
+        return None
+    import resource
+
+    peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return peak if sys.platform == "darwin" else peak * 1024  # macOS gives bytes, Linux KB
+
+
 def _read(
     conn: Conn, inbox: queue.SimpleQueue[tuple[int, npt.NDArray[np.uint8], int] | None]
 ) -> None:
@@ -165,7 +175,17 @@ def serve(conn: Conn, model: str, home: str) -> None:
                 conn.send(("failed", "model_unusable", first_line(exc)))
                 return
             vecs = vecs.astype(VECTOR_DTYPE, copy=False)
-            conn.send(("done", batch_id, vecs.tobytes(), vecs.shape[1], bad, session.fell_back))
+            conn.send(
+                (
+                    "done",
+                    batch_id,
+                    vecs.tobytes(),
+                    vecs.shape[1],
+                    bad,
+                    session.fell_back,
+                    peak_rss(),
+                )
+            )
     except (EOFError, ConnectionError):  # BrokenPipeError and the like: only the pipe says so
         return  # the parent has gone: nobody to tell
     except Exception as exc:  # an OSError reading a file, too: that is a failure, not the pipe
@@ -180,7 +200,8 @@ class SpawnedEngine:
     with it, and Stop can end it at once even while the model is still opening. Messages go over
     one duplex Pipe:
     - to the child: `(batch_id, pixels, n)`, or None to finish;
-    - from it: `("ready", provider)`, `("done", batch_id, vectors bytes, D, bad rows, fell_back)`
+    - from it: `("ready", provider)`,
+      `("done", batch_id, vectors bytes, D, bad rows, fell_back, its peak RSS in bytes or None)`
       or `("failed", SkipReason, message)`.
     The child answers batches in the order they were sent."""
 
@@ -190,6 +211,7 @@ class SpawnedEngine:
         self._stop = threading.Event()
         self._conn: Conn | None = None
         self._fell_back: str | None = None
+        self.peak_rss: int | None = None  # the child's own peak memory, as of its last batch
         self.process: BaseProcess | None = None
 
     @property
@@ -233,8 +255,9 @@ class SpawnedEngine:
         message = self._wait(watch_stop=False)
         if message is None or message[0] != "done":
             raise EngineFailed("failed", "the embed process answered out of turn")
-        _, batch_id, data, dims, bad, fell_back = message
+        _, batch_id, data, dims, bad, fell_back, peak = message
         self._fell_back = fell_back
+        self.peak_rss = None if peak is None else int(peak)
         vecs = np.frombuffer(data, dtype=VECTOR_DTYPE).reshape(-1, int(dims))
         return int(batch_id), vecs, [int(i) for i in bad]
 

@@ -49,13 +49,16 @@ def _inline(model: Path, home: Path) -> Engine:
 
 def _run(
     tmp_path: Path, home: Path, n: int, make: Callable[[Path, Path], Engine], *, trace: bool
-) -> tuple[int, float, float]:
-    """Embed `n` seeded photos. Returns (peak bytes if `trace`, seconds, seconds to start)."""
+) -> tuple[int, float, float, int | None]:
+    """Embed `n` seeded photos. Returns (peak bytes if `trace`, seconds, seconds to start,
+    the embed process's own peak memory if it reports one)."""
     cat, lib, cache = _seeded(tmp_path, f"{n}-{make.__name__}", n)
     started: list[float] = []
+    engines: list[Engine] = []
 
     def timed(model: Path, h: Path) -> Engine:
         eng = make(model, h)
+        engines.append(eng)
         real = eng.start
 
         def start(stop):  # type: ignore[no-untyped-def]
@@ -82,7 +85,7 @@ def _run(
         assert report.embedded == n and report.skipped is None
     finally:
         cat.close()
-    return peak, seconds, started[0]
+    return peak, seconds, started[0], getattr(engines[0], "peak_rss", None)
 
 
 def _spawned(model: Path, home: Path) -> Engine:
@@ -90,8 +93,8 @@ def _spawned(model: Path, home: Path) -> Engine:
 
 
 def test_embed_memory_flat_small(tmp_path: Path, home: Path) -> None:
-    peak_small, _, _ = _run(tmp_path, home, 300, _inline, trace=True)
-    peak_large, _, _ = _run(tmp_path, home, 1_200, _inline, trace=True)
+    peak_small, _, _, _ = _run(tmp_path, home, 300, _inline, trace=True)
+    peak_large, _, _, _ = _run(tmp_path, home, 1_200, _inline, trace=True)
     assert peak_large < 1.5 * peak_small + 2_000_000
 
 
@@ -112,7 +115,7 @@ def test_prepare_keeps_up_with_core_ml(tmp_path: Path) -> None:
 
 def test_embed_throughput_tiny(tmp_path: Path, home: Path) -> None:
     n = 2_000
-    _, seconds, start = _run(tmp_path, home, n, _spawned, trace=False)
+    _, seconds, start, _ = _run(tmp_path, home, n, _spawned, trace=False)
     print(f"\nspawned, tiny model: {n / seconds:.0f} photos/s, start {start:.1f}s, {seconds:.1f}s")
     assert seconds <= limit(n / 150 + 10)
 
@@ -145,32 +148,20 @@ def test_stat_pass_20k(tmp_path: Path, home: Path) -> None:
     assert _stat_pass(tmp_path, 20_000) <= limit(10.0)
 
 
-def _child_peak_rss() -> int | None:
-    """The largest peak RSS (bytes on macOS, KB on Linux; only ratios are used) of any child
-    process of this one that has been waited for. None on Windows, where it isn't measured."""
-    if sys.platform == "win32":
-        return None
-    import resource
-
-    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-
-
 @pytest.mark.slow
 def test_embed_20k(tmp_path: Path, home: Path) -> None:
-    """tracemalloc sees only this process (the step's own memory). The embed process's memory
-    is its peak RSS from getrusage(RUSAGE_CHILDREN), a running maximum over children already
-    joined, so the 20k run raises it only if that child used more than the 2k one did. It isn't
-    measured on Windows."""
-    peak_small, secs_small, _ = _run(tmp_path, home, 2_000, _spawned, trace=True)
-    rss_small = _child_peak_rss()
-    peak_large, secs_large, start = _run(tmp_path, home, 20_000, _spawned, trace=True)
-    rss_large = _child_peak_rss()
-    rss = "n/a" if rss_small is None or rss_large is None else f"{rss_small} -> {rss_large}"
+    """tracemalloc sees only this process (the step's own memory). The embed process reports
+    its own peak memory with each batch (not on Windows, where it is skipped), and the 20k run's
+    must stay within 1.25x of the 2k run's."""
+    peak_small, secs_small, _, rss_small = _run(tmp_path, home, 2_000, _spawned, trace=True)
+    peak_large, secs_large, start, rss_large = _run(tmp_path, home, 20_000, _spawned, trace=True)
+    rss = "n/a" if rss_small is None or rss_large is None else f"{rss_small} -> {rss_large} bytes"
     print(
         f"\n2k: peak {peak_small / 1e6:.1f} MB, {2_000 / secs_small:.0f} photos/s; "
         f"20k: peak {peak_large / 1e6:.1f} MB, {20_000 / secs_large:.0f} photos/s "
-        f"(start {start:.1f}s); embed process peak RSS {rss}"
+        f"(start {start:.1f}s); embed process's own peak RSS {rss}"
     )
     assert peak_large < 1.5 * peak_small + 5_000_000
-    if rss_small is not None and rss_large is not None:
+    if sys.platform != "win32":
+        assert rss_small is not None and rss_large is not None
         assert rss_large < 1.25 * rss_small
