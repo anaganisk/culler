@@ -70,6 +70,34 @@ def test_distance_limit() -> None:
     assert burst_pairs([shot(1, t1, phash=0), shot(2, t2, phash=(1 << 17) - 1)]) == []
 
 
+def test_burst_pairs_cosine() -> None:
+    t0, t1, t3 = "2024-05-01 10:00:00", "2024-05-01 10:00:01", "2024-05-01 10:00:03"
+    far = (1 << 30) - 1
+    table = {(1, 2): 0.86, (2, 3): 0.84, (3, 4): 0.99, (4, 5): 0.10}
+
+    def cosine(a: int, b: int) -> float | None:
+        return table.get((min(a, b), max(a, b)))
+
+    shots = [
+        shot(1, t0, phash=0),
+        shot(2, t1, phash=far),  # far hash, cosine 0.86: helped
+        shot(3, "2024-05-01 10:00:02", phash=0),  # cosine 0.84: not enough
+        shot(4, t3, phash=far),  # cosine 0.99: helped
+        shot(5, "2024-05-01 10:00:04", phash=far ^ 0b1),  # pHash 1 apart: joins on its own
+        shot(6, "2024-05-01 10:00:05", phash=0),  # far, and no cosine at all
+    ]
+    assert burst_pairs(shots) == [(4, 5)]
+    assert burst_pairs(shots, cosine=cosine) == [(1, 2), (3, 4), (4, 5)]
+    assert burst_pairs(shots, cosine=cosine, min_cosine=0.84) == [(1, 2), (2, 3), (3, 4), (4, 5)]
+    assert burst_pairs(shots, cosine=lambda a, b: None) == [(4, 5)]
+    # the gap still rules: a helped pair further apart than max_gap_s doesn't join
+    assert (
+        burst_pairs([shot(1, t0, phash=0), shot(2, t3, phash=far)], cosine=lambda a, b: 1.0) == []
+    )
+    # a camera, a time and a hash are still needed
+    assert burst_pairs([shot(1, t0), shot(2, t1, phash=None)], cosine=lambda a, b: 1.0) == []
+
+
 def test_integration_manifest_bursts(synthetic_library: Manifest, tmp_path: Path) -> None:
     m = synthetic_library
     cat = Catalog(tmp_path / "catalog.sqlite")

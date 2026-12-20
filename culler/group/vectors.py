@@ -24,18 +24,36 @@ rounding) reads back as 1.0.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
 
+from culler.analyze.runner import IS_SOURCE_SQL
 from culler.group.similar import IDX_BITS, IDX_MASK, NONE_KEY, merge_best
 from culler.group.thresholds import LOOK_COSINE, NEIGHBOURS
 
 COSINE_BLOCK = 2048
 _SCALE = float(2**24)
 _PAIR_CHUNK = 8192  # pairs per step in `cosines`: two float32 row slices of 12 MB each
+
+# The current vectors of library ?'s grouped photos (the scope of stacks._MEASURED, measured
+# without error): made by model ?, at embedder version ? or later, from the thumbnail the
+# photo has now. The same "current" test as the embed step's to-do, so a vector it won't
+# redo always counts and a stale one never does. Use it with `f`, `a` and `e`.
+_CURRENT = f"""
+    FROM files f
+    JOIN photos p ON p.id = f.photo_id
+    JOIN analysis a ON a.file_id = f.id
+    JOIN embeddings e ON e.file_id = f.id
+    WHERE f.library_id = ? AND f.state = 'present' AND p.status = 'present'
+      AND p.held_batch_id IS NULL
+      AND f.role != 'xmp' AND {IS_SOURCE_SQL}
+      AND a.error IS NULL AND e.model = ? AND e.version >= ? AND e.thumb = a.thumb
+      AND e.vector IS NOT NULL
+"""
 
 
 @dataclass(frozen=True, eq=False)
@@ -174,3 +192,40 @@ def cosine_pairs(
     b = v.photo_ids[code % n]
     cosine = 1.0 - rank / _SCALE
     return list(zip(a.tolist(), b.tolist(), cosine.tolist(), strict=True))
+
+
+def load_vectors(conn: sqlite3.Connection, library_id: int, model: str, version: int) -> Vectors:
+    """The library's current vectors for ``model`` at ``version`` or later (see ``_CURRENT``).
+
+    Every vector of one model has the same length; a blob of another length (damaged) is
+    ignored. The length that counts is the most common one, the longer on a tie, so one bad
+    row can't hide the rest. Rows go straight from the cursor into one preallocated float16
+    matrix.
+    """
+    params = (library_id, model, version)
+    found = conn.execute(
+        f"SELECT length(e.vector) AS size, count(*) AS n {_CURRENT} "
+        "AND length(e.vector) > 0 AND length(e.vector) % 2 = 0 "
+        "GROUP BY size ORDER BY n DESC, size DESC LIMIT 1",
+        params,
+    ).fetchone()
+    if found is None:
+        return Vectors.empty()
+    size, n = int(found[0]), int(found[1])
+    photo_ids = np.empty(n, dtype=np.int64)
+    matrix = np.empty((n, size // 2), dtype=np.float16)
+    row = 0
+    for photo_id, blob in conn.execute(
+        f"SELECT f.photo_id, e.vector {_CURRENT} AND length(e.vector) = ? ORDER BY f.photo_id",
+        (*params, size),
+    ):
+        if row == n:
+            break  # defensive: the catalog changed between the two reads
+        photo_ids[row] = photo_id
+        matrix[row] = np.frombuffer(blob, dtype="<f2")
+        row += 1
+    if row < n or (row > 1 and not bool(np.all(np.diff(photo_ids[:row]) > 0))):
+        # rows went missing between the reads, or a photo had two measured files
+        keep = np.unique(photo_ids[:row], return_index=True)[1]
+        return Vectors(photo_ids[keep], matrix[keep])
+    return Vectors(photo_ids, matrix)
