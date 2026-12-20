@@ -197,6 +197,10 @@ def test_remove_is_off_while_busy(page: Page) -> None:
     card = _open(page, STATES["ready on Core ML"], job=_job(kind="move"))
     expect(card.locator("#model-remove")).to_have_attribute("aria-disabled", "true")
     assert texts_of(card)[-1] == BUSY
+    round_trip(page)
+    card.locator("#model-remove").click(force=True)
+    round_trip(page)
+    expect(page.get_by_role("dialog")).to_have_count(0)
 
 
 def test_the_card_never_says_ai(page: Page) -> None:
@@ -640,4 +644,106 @@ def test_a_failed_first_check(page: Page, problems: list[str]) -> None:
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # the tab shows again
     expect(card.get_by_text(OFF)).to_be_visible()
     assert texts_of(card) == [TITLE, OFF, "A one-time download of 88.5 MB.", GET]
+    only_failed_requests(problems)
+
+
+REMOVE: Final = "Remove the lookalike model?"
+REMOVE_SENT: Final = "ai/remove DELETE"
+
+
+def _ready(page: Page, state: str = "ready on Core ML") -> World:
+    return _home(page, STATES[state])
+
+
+def test_remove_asks_first(page: Page) -> None:
+    """Sketch AL: Cancel has the focus; neither Cancel nor Escape sends anything."""
+    world = _ready(page)
+    remove = page.locator("#model-remove")
+    remove.click()
+    dialog = _dialog(page)
+    expect(dialog.get_by_role("heading")).to_have_text(REMOVE)
+    expect(dialog).to_contain_text("Culler finds lookalikes without it from the next update.")
+    expect(dialog).to_contain_text("Your photos, marks and piles stay as they are.")
+    expect(dialog).to_contain_text("You can download it again any time.")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_have_count(0)
+    expect(remove).to_be_focused()
+    remove.click()
+    expect(_dialog(page)).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(_dialog(page)).to_have_count(0)
+    round_trip(page)
+    assert world.sent == []
+
+
+def test_remove(page: Page) -> None:
+    world = _ready(page)
+    page.locator("#model-remove").click()
+    _dialog(page).get_by_role("button", name="Remove the model").dblclick()
+    expect(_dialog(page)).to_have_count(0)
+    expect(toast_of(page)).to_have_text("Removed the model. 412 MB freed.")
+    card = card_titled(page, TITLE)
+    expect(card.locator("#model-get")).to_be_visible()
+    assert texts_of(card) == [TITLE, OFF, "A one-time download of 88.5 MB.", GET]
+    assert world.sent == [REMOVE_SENT]
+
+
+def test_a_refused_remove_says_why(page: Page, problems: list[str]) -> None:
+    world = _ready(page)
+    page.locator("#model-remove").click()
+    world.ai = {**world.ai, "model": {**world.ai["model"], "state": "downloading", "done": 1}}
+    _dialog(page).get_by_role("button", name="Remove the model").click()
+    why = "The model is downloading. Stop it first, then remove it."
+    expect(toast_of(page)).to_have_text(why)
+    expect(_dialog(page)).to_have_count(0)
+    assert world.sent == [REMOVE_SENT]
+    only_failed_requests(problems)
+
+
+def test_remove_from_damaged(page: Page) -> None:
+    world = _ready(page, "damaged")
+    page.locator("#model-remove").click()
+    expect(_dialog(page).get_by_role("button", name="Cancel")).to_be_focused()
+    _dialog(page).get_by_role("button", name="Remove the model").click()
+    expect(toast_of(page)).to_have_text("Removed the model. 412 MB freed.")
+    expect(card_titled(page, TITLE).locator("#model-get")).to_be_visible()
+    assert world.sent == [REMOVE_SENT]
+
+
+def test_download_again_is_one_press(page: Page) -> None:
+    """The guard holds until the answer shows the download, not just until the POST is through."""
+    offline = models.OFFLINE_MESSAGE
+    world = _home(page, _ai(model={"error": offline, "partial": 41_200_000}))
+    card = card_titled(page, TITLE)
+    again = card.locator("#model-again")
+    held: list[Route] = []
+    page.route("**/api/ai", held.append)  # the answer about the model is late
+    again.click()
+    until(page, lambda: _ai_posts(world) == [CONSENT])
+    round_trip(page)
+    again.click(force=True)
+    page.keyboard.press("Enter")
+    round_trip(page)
+    assert _ai_posts(world) == [CONSENT]
+    for route in held:
+        route.fallback()
+    expect(card.get_by_text(DOWNLOADING)).to_be_visible()
+    assert _ai_posts(world) == [CONSENT]
+
+
+def test_a_refused_download_again_leaves_other_dialogs(page: Page, problems: list[str]) -> None:
+    """The "Download again" button has no dialog of its own to close on an error."""
+    world = _home(page, _ai(model={"error": models.OFFLINE_MESSAGE, "partial": 1}))
+    busy = {"error": {"code": "busy", "message": models.BUSY_MESSAGE}}
+    page.route("**/api/ai/download", lambda route: route.fulfill(status=409, json=busy))
+    page.evaluate(
+        "import('/app/js/ui.js').then(ui => ui.openDialog("
+        "{title: 'Other', body: 'x', actions: [{label: 'Ok'}]}))"
+    )
+    expect(_dialog(page)).to_be_visible()
+    page.locator("#model-again").evaluate("button => button.click()")  # behind the dialog
+    expect(toast_of(page)).to_have_text(models.BUSY_MESSAGE)
+    expect(_dialog(page)).to_be_visible()
+    assert _ai_posts(world) == []
     only_failed_requests(problems)

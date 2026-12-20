@@ -174,6 +174,7 @@ class World:
         page.route("**/api/ai", self._ai)
         page.route("**/api/ai/download", self._download)
         page.route("**/api/ai/download/stop", self._stop_download)
+        page.route("**/api/ai/model", self._remove)
 
     def open(self, screen: str = "home") -> None:
         self.page.goto(f"/#/{screen}")
@@ -309,6 +310,16 @@ class World:
         stopped = {"state": "not_downloaded", "partial": model["done"], "error": error}
         self.ai = {**self.ai, "model": {**model, **stopped}}
         route.fulfill(json=self.ai)
+
+    def _remove(self, route: Route) -> None:
+        """DELETE /api/ai/model: the model is gone and 412 MB are free; or the server's 409."""
+        self.sent.append(f"ai/remove {route.request.method}")
+        if self.ai["model"]["state"] == "downloading":
+            why = "The model is downloading. Stop it first, then remove it."
+            route.fulfill(status=409, json={"error": {"code": "busy", "message": why}})
+            return
+        self.ai = _ai()
+        route.fulfill(json={"freed": 412_000_000})
 
     def polled(self, times: int = 2) -> None:
         """So many more answers about the job have been given."""

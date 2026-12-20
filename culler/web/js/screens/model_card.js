@@ -2,9 +2,9 @@
 
 import { el } from "../dom.js";
 import { announce } from "../live.js";
-import { downloadModel, stopDownload, watchModel } from "../model.js";
+import { downloadModel, removeModel, stopDownload, watchModel } from "../model.js";
 import { size } from "../text.js";
-import { closeDialog, openDialog, toastError } from "../ui.js";
+import { closeDialog, oneAtATime, openDialog, toast, toastError } from "../ui.js";
 import { dayName } from "../when.js";
 
 const TITLE = "Finding lookalikes";
@@ -29,6 +29,11 @@ const ASK = "Download the lookalike model?";
 const ONCE = "Culler downloads one file, once. After that it works without the internet again.";
 const ONLY_HERE = "It runs only on this computer. Your photos never leave it.";
 const OFFLINE_INSTALL = "Already have the file? In a terminal: culler model install FILE";
+// The remove dialog (sketch AL).
+const SURE = "Remove the lookalike model?";
+const WITHOUT_IT =
+  "Culler finds lookalikes without it from the next update. Your photos, marks and piles stay as they are. You can download it again any time.";
+const REMOVED = (freed) => `Removed the model. ${size(freed)} freed.`;
 // Ready.
 const RUNS_ON = (device) => `On. Runs on ${device}.`;
 const NOT_RUN_YET = "On. Culler starts using it the next time it looks through a library.";
@@ -80,8 +85,17 @@ function onModel(body) {
   const before = parts.body?.model;
   parts.body = body;
   if (body.model.state !== "downloading") parts.stopping = false;
+  // "Download again" stays off until an answer shows the download, or the state changed.
+  if (parts.downloading && (body.model.state === "downloading" || parts.asked !== now(body))) {
+    parts.downloading = false;
+  }
   fill(parts);
   if (before) tellChange(before, body.model);
+}
+
+/** What "Download again" was pressed on: the model as the card showed it. */
+function now(body) {
+  return JSON.stringify(body.model);
 }
 
 /** The first question about the model failed: the card says so until an answer comes. */
@@ -118,7 +132,8 @@ function build() {
     shown: false, // it has been in the page
     failed: false, // the first question about the model got no answer
     stopping: false, // Stop was pressed and the download hasn't ended yet
-    downloading: false, // a download was asked for and Culler hasn't answered yet
+    downloading: false, // a download was asked for and no answer shows it yet
+    asked: "", // the model as it was then
   };
   parts.remove.textContent = "Remove the model";
   parts.halt.textContent = "Stop";
@@ -126,6 +141,7 @@ function build() {
   // Question 6: the user said yes to this file a moment ago, and the card still says what it is.
   parts.again.addEventListener("click", download);
   parts.halt.addEventListener("click", stop);
+  parts.remove.addEventListener("click", oneAtATime(askRemove));
   const { get, again, remove, halt } = parts;
   parts.actions = el("div", { class: "model-actions" }, get, again, remove, halt);
   parts.card = el(
@@ -181,16 +197,39 @@ function openConsent(model) {
 async function download() {
   if (parts.downloading) return;
   parts.downloading = true;
-  fill(parts); // "Download again" is off meanwhile
+  parts.asked = now(parts.body);
+  fill(parts); // "Download again" is off until an answer shows the download
   try {
     await downloadModel();
   } catch (error) {
-    closeDialog();
-    toastError(error);
-  } finally {
     parts.downloading = false;
     fill(parts);
+    toastError(error);
   }
+}
+
+/** Sketch AL. Nothing is removed unless the user presses "Remove the model" in the dialog. */
+function askRemove() {
+  openDialog({
+    title: SURE,
+    body: WITHOUT_IT,
+    actions: [
+      { label: "Cancel" },
+      {
+        label: "Remove the model",
+        kind: "set-aside",
+        onClick: async () => {
+          try {
+            toast(REMOVED((await removeModel()).freed));
+          } catch (error) {
+            toastError(error);
+          } finally {
+            closeDialog();
+          }
+        },
+      },
+    ],
+  });
 }
 
 /** Stop is off from the press until the download has ended (sketch AH). */

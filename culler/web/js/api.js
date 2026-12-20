@@ -51,6 +51,7 @@ function lose(error) {
 export const get = (path, limit) => ask("GET", path, { limit });
 export const post = (path, body, limit) => ask("POST", path, { body, limit });
 export const put = (path, body) => ask("PUT", path, { body });
+export const del = (path) => ask("DELETE", path, {});
 
 async function ask(method, path, { body, limit }) {
   if (lost) throw lost;

@@ -1,7 +1,7 @@
 // The lookalike model: what GET /api/ai says, and the only requests that download it. However
 // many cards watch it, one timer asks.
 
-import { get, LIMIT, pageIsLost, post } from "./api.js";
+import { del, get, LIMIT, pageIsLost, post } from "./api.js";
 
 const EVERY = 500; // ms, while the model downloads and the tab is visible; otherwise only on cue
 const AFTER_FAILING = 2000; // ms, while it downloads and asking fails
@@ -96,6 +96,15 @@ export async function downloadModel() {
 export async function stopDownload() {
   try {
     return await post("/api/ai/download/stop", undefined, LIMIT);
+  } finally {
+    askModel();
+  }
+}
+
+/** Removes the model file. Resolves to what Culler says (`freed`, in bytes), or throws its ApiError. */
+export async function removeModel() {
+  try {
+    return await del("/api/ai/model");
   } finally {
     askModel();
   }
