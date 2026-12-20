@@ -4,6 +4,7 @@ estimate for the real model is in the Phase 7c notes in docs/DECISIONS.md."""
 
 from __future__ import annotations
 
+import sys
 import time
 import tracemalloc
 from collections.abc import Callable
@@ -116,11 +117,10 @@ def test_embed_throughput_tiny(tmp_path: Path, home: Path) -> None:
     assert seconds <= limit(n / 150 + 10)
 
 
-def test_stat_pass_time_per_100k(tmp_path: Path, home: Path) -> None:
-    """`embed_pending` stats every to-do thumbnail before a process starts. Seeding 100k real
-    files is slow, so this times the pass on 20k and scales."""
-    n = 20_000
-    cat, lib, cache = _seeded(tmp_path, "stat", n)
+def _stat_pass(tmp_path: Path, n: int) -> float:
+    """Seconds `embed_pending` takes to stat `n` seeded thumbnails (the cache is warm: the
+    files were just written), and the figure scaled to 100k is printed."""
+    cat, lib, cache = _seeded(tmp_path, f"stat{n}", n)
     try:
         t0 = time.perf_counter()
         pending = embed_pending(cat.conn, lib, models.DEFAULT, cache)
@@ -128,17 +128,49 @@ def test_stat_pass_time_per_100k(tmp_path: Path, home: Path) -> None:
     finally:
         cat.close()
     assert pending == n
-    print(f"\nstat pass: {seconds:.2f}s for {n} ({seconds / n * 100_000:.1f}s per 100k)")
-    assert seconds <= limit(n / 20_000 * 10)
+    print(
+        f"\nstat pass (warm cache): {seconds:.2f}s for {n} ({seconds / n * 100_000:.1f}s per 100k)"
+    )
+    return seconds
+
+
+def test_stat_pass_time_per_100k(tmp_path: Path, home: Path) -> None:
+    """`embed_pending` stats every to-do thumbnail before a process starts. 2k here; the 20k
+    version is `slow`. The per-100k figure is warm-cache (a cold disk is slower)."""
+    assert _stat_pass(tmp_path, 2_000) <= limit(1.0)
+
+
+@pytest.mark.slow
+def test_stat_pass_20k(tmp_path: Path, home: Path) -> None:
+    assert _stat_pass(tmp_path, 20_000) <= limit(10.0)
+
+
+def _child_peak_rss() -> int | None:
+    """The largest peak RSS (bytes on macOS, KB on Linux; only ratios are used) of any child
+    process of this one that has been waited for. None on Windows, where it isn't measured."""
+    if sys.platform == "win32":
+        return None
+    import resource
+
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 
 
 @pytest.mark.slow
 def test_embed_20k(tmp_path: Path, home: Path) -> None:
+    """tracemalloc sees only this process (the step's own memory). The embed process's memory
+    is its peak RSS from getrusage(RUSAGE_CHILDREN), a running maximum over children already
+    joined, so the 20k run raises it only if that child used more than the 2k one did. It isn't
+    measured on Windows."""
     peak_small, secs_small, _ = _run(tmp_path, home, 2_000, _spawned, trace=True)
+    rss_small = _child_peak_rss()
     peak_large, secs_large, start = _run(tmp_path, home, 20_000, _spawned, trace=True)
+    rss_large = _child_peak_rss()
+    rss = "n/a" if rss_small is None or rss_large is None else f"{rss_small} -> {rss_large}"
     print(
         f"\n2k: peak {peak_small / 1e6:.1f} MB, {2_000 / secs_small:.0f} photos/s; "
         f"20k: peak {peak_large / 1e6:.1f} MB, {20_000 / secs_large:.0f} photos/s "
-        f"(start {start:.1f}s)"
+        f"(start {start:.1f}s); embed process peak RSS {rss}"
     )
     assert peak_large < 1.5 * peak_small + 5_000_000
+    if rss_small is not None and rss_large is not None:
+        assert rss_large < 1.25 * rss_small
