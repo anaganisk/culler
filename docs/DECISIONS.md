@@ -325,7 +325,7 @@ Newest at the bottom. Format: date, decision, why.
 - **2026-12-19** Ruling (process): small, disjoint, test-only tasks were batched into one implementer (1 and 2, 5 and 6), and a review ran alongside the next task when the files didn't overlap. Linux browser proof ran in a Docker container (the Playwright image), pulled for this and removed afterwards, to spare CI runs.
 - **2026-12-19** Ruling: the proof for the lost-click fix was the Linux container, gently (less load on the laptop): 659, then 666 browser tests with no failure. The slow-benchmark asserts in `test_group`, `test_browse` and `test_similar` also use `limit(...)`.
 - **2026-12-19** Known and left as is: `disk()` in `test_safety_notices.py` matches `culler.lock` anywhere under the temp folder (harmless: one lock per test); `onAdded` can refresh twice when the job is new (harmless).
-- Green CI run: (to be filled after the push)
+- Green CI run: 50599694806 on `a855d73` (2026-12-20), all 10 jobs green on macOS, Windows and Ubuntu, browser tests included.
 - **2026-12-19** The press hold follows the address. `shell.js` keeps the address current on every `hashchange`, not only when a press begins. A new screen whose address arrives during a press with no click (Back, the mouse's back button) is drawn when the press ends; before, it was dropped at the end of the press and the old screen stayed. A `hashchange` with the same address (`go()` for the open screen) keeps the drawing that waits. A drawing dropped for another address tells main.js (`onHeldDropped`), which forgets what it thought was shown and so draws again. Tests: `test_another_screen_during_a_press_comes_in_after_it`, `test_home_shown_again_during_a_press`.
 
 ### 2026-12-19: CI green 2 (CI run 50487703423)

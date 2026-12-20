@@ -36,7 +36,7 @@ Data folder: macOS `~/Library/Application Support/Culler`, Windows `%LOCALAPPDAT
 
 ### Phase 0: Scaffold
 - [x] `uv` project, package layout above, `ruff`, `pytest`, pre-commit
-- [ ] CI on macOS arm64, Windows, Ubuntu
+- [x] CI on macOS arm64, Windows, Ubuntu (first fully green run: 50599694806 on `a855d73`, 2026-12-20)
 - [x] Synthetic library generator in `tests/fixtures/`: JPEG with EXIF (incl. SubSecTime), fake RAW partners, bursts, blurred frames, blown exposures, exact copies, sidecars, unicode/space paths
 - **Done when:** `uv run pytest` passes on all three CI runners.
 
