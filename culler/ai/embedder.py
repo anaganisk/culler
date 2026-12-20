@@ -169,7 +169,7 @@ def start_session(
     the providers `home/ai/device.json` says to avoid. `on_try(full name)` is called before each
     probe run and before opening the chosen accelerated session. Raises ModelUnusable if the
     model can't be read, opened or run on CPU."""
-    avoid = {p: f"{a.why} ({a.at[:10]})" for p, a in device.load(home, model).avoid.items()}
+    avoid = device.avoid_reasons(device.load(home, model))
     chosen = probe(
         ort,
         model,

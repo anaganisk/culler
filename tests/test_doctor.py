@@ -9,13 +9,14 @@ import os
 import re
 import socket
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import culler.doctor as doctor_mod
-from culler.ai import models
+from culler.ai import device, models
 from culler.ai.models import ModelSpec
 from culler.ai.probe import Probe, model_sha256
 from culler.ai.runtime import AddOn, ModelUnusable
@@ -29,7 +30,7 @@ COREML = "CoreMLExecutionProvider"
 ONE: tuple[tuple[str, str], ...] = (("onnxruntime", "1.32.0"),)
 TOP_KEYS = {
     "culler", "python", "os", "arch", "data_folder", "data_folder_exists", "heic", "ai",
-    "model", "providers",
+    "model", "providers", "device",
 }  # fmt: skip
 OUTCOME_KEYS = {"provider", "short", "state", "reason", "photos_per_s", "cpu_match"}
 
@@ -438,3 +439,61 @@ def test_doctor_json_model_has_name(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     flagged = to_json(gather(model=TINY_MODEL, home=tmp_path, addon=_fake()))
     flagged_model = flagged["model"]
     assert isinstance(flagged_model, dict) and flagged_model["name"] is None
+
+
+def _at(hour: int = 14, minute: int = 2) -> datetime:
+    return datetime(2026, 12, 20, hour, minute).astimezone()
+
+
+def test_doctor_shows_an_avoided_provider(tmp_path: Path) -> None:
+    device.avoid(tmp_path, TINY_MODEL, COREML, device.CRASHED, now=_at)
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=_fake({COREML: "ok"}))
+    lines = _lines(report)
+    assert (
+        "CoreML       failed: not used: it stopped Culler's lookalike process (2026-12-20)" in lines
+    )
+    assert _starting(report, "CPU          chosen: no faster provider passed")
+
+
+def test_doctor_shows_the_last_update(tmp_path: Path) -> None:
+    addon = _fake({COREML: "ok"})
+    assert not _starting(gather(model=TINY_MODEL, home=tmp_path, addon=addon), "Last update")
+    device.record_run(tmp_path, TINY_MODEL, used=CPU, problem="failed", now=_at)
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=addon)
+    assert "Last update  ran on CPU, 2026-12-20 14:02; something went wrong (failed)" in _lines(
+        report
+    )
+    device.record_run(tmp_path, TINY_MODEL, used=CPU, problem=None, now=_at)
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=addon)
+    assert "Last update  ran on CPU, 2026-12-20 14:02" in _lines(report)
+
+
+def test_doctor_fresh_forgets_avoided(tmp_path: Path) -> None:
+    device.avoid(tmp_path, TINY_MODEL, COREML, device.CRASHED, now=_at)
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=_fake({COREML: "ok"}), fresh=True)
+    assert _starting(report, "CoreML       chosen: ")
+    assert device.load(tmp_path, TINY_MODEL).avoid == {}
+
+
+def test_doctor_fresh_writes_no_device_file_when_there_was_none(tmp_path: Path) -> None:
+    gather(model=TINY_MODEL, home=tmp_path, addon=_fake({COREML: "ok"}), fresh=True)
+    assert not device.device_path(tmp_path).exists()
+
+
+def test_doctor_json_device(tmp_path: Path) -> None:
+    device.avoid(tmp_path, TINY_MODEL, COREML, device.CRASHED, now=_at)
+    device.record_run(tmp_path, TINY_MODEL, used=CPU, problem="failed", now=_at)
+    data = to_json(gather(model=TINY_MODEL, home=tmp_path, addon=_fake({COREML: "ok"})))
+    block = data["device"]
+    assert isinstance(block, dict)
+    assert set(block) == {"used", "ran_at", "avoid", "problem", "problem_at"}
+    assert block["used"] == CPU and block["problem"] == "failed"
+    assert block["ran_at"] == block["problem_at"] == _at().isoformat(timespec="seconds")
+    assert block["avoid"] == [
+        {
+            "provider": COREML,
+            "short": "CoreML",
+            "at": _at().isoformat(timespec="seconds"),
+            "why": device.CRASHED,
+        }
+    ]

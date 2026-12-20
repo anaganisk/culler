@@ -106,6 +106,11 @@ def load(home: Path, model: Path) -> Device:
     return _parse(data, key_for(model)) or Device.EMPTY
 
 
+def avoid_reasons(d: Device) -> dict[str, str]:
+    """What the probe is told to skip: full provider name -> why, with the day it was noted."""
+    return {p: f"{a.why} ({a.at[:10]})" for p, a in d.avoid.items()}
+
+
 def _save(home: Path, model: Path, d: Device) -> str | None:
     data = {
         "key": key_for(model),
