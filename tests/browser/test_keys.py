@@ -29,6 +29,7 @@ from tests.browser.holding_helpers import (
     set_aside_card,
     wedding_copy,
 )
+from tests.browser.shots import shoot
 from tests.browser.test_bursts import PileWorld, _reference
 from tests.browser.test_bursts import _reference_world as _bursts_world
 from tests.browser.test_compare import _five
@@ -912,3 +913,64 @@ def test_each_key_is_its_button(page: Page, name: str) -> None:
     assert by_key == by_button
     assert len(by_key) == sum(sends for _, _, sends in _steps(page, name))
     assert {path for _, path, _ in by_key if not DECIDING.match(path)} == set()
+
+
+# --- Screenshots (Task 7) ------------------------------------------------------------------
+
+# The toast stays while the four pictures are taken (the page reads --t-toast for each toast).
+TOAST_STAYS: Final = "document.documentElement.style.setProperty('--t-toast', '600000ms')"
+
+
+def _shot_keys(page: Page, name: str) -> None:
+    if name == "keys-dialog-every-photo":
+        _every_photo(page)
+    else:
+        _bursts(page)
+    pill = page.locator("#all-keys")
+    if name == "top-bar-hints":
+        focus_by_keyboard(page, pill)
+    elif name.startswith("keys-dialog"):
+        focus_by_keyboard(page, pill)
+        page.keyboard.press("Enter")
+        title = "Every photo" if name.endswith("every-photo") else "Bursts"
+        dialog = page.get_by_role("dialog", name=f"Keys on {title}")
+        expect(dialog.get_by_role("button", name="Close")).to_be_focused()
+    elif name == "full-screen-after-p":
+        page.evaluate(TOAST_STAYS)
+        page.keyboard.press("Space")
+        viewer = page.locator(VIEWER)
+        expect(viewer.locator(".viewer-panel img")).to_have_attribute("alt", "DSCF2042, our pick")
+        page.keyboard.press("p")
+        expect(viewer.locator(".toast")).to_have_text("Kept DSCF2042")
+        expect(viewer.locator(".viewer-panel img")).to_have_attribute("alt", "DSCF2041")
+        expect(viewer.get_by_role("button", name="100%", exact=True)).to_be_focused()
+    else:
+        page.keyboard.press("c")
+        viewer = page.get_by_role("dialog", name="Compare 3 photos")
+        expect(viewer.get_by_text("Close to decide.")).to_be_visible()
+        expect(viewer.get_by_role("button", name="100%", exact=True)).to_be_focused()
+        # In the slim strip from 1280 px, "Close to decide." has a line of its own, under the
+        # help, not a narrow column beside it.
+        help_box = viewer.locator(".viewer-help .hints-long").bounding_box()
+        decide = viewer.locator(".viewer-decide").bounding_box()
+        assert help_box is not None and decide is not None
+        assert decide["y"] >= help_box["y"] + help_box["height"]
+        assert decide["x"] == pytest.approx(help_box["x"], abs=1)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "top-bar-hints",
+        "keys-dialog-bursts",
+        "keys-dialog-every-photo",
+        "full-screen-after-p",
+        "compare-close-to-decide",
+    ],
+)
+def test_screenshots_of_keys(page: Page, name: str) -> None:
+    """The hints and the "Keys" pill, the Keys dialog (sketch AD), Full screen after P with the
+    toast in it, and Compare's "Close to decide.", each with the keyboard focus showing, light
+    and dark, 1440 and 1024 px wide."""
+    _shot_keys(page, name)
+    shoot(page, name)

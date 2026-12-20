@@ -21,6 +21,7 @@ from tests.browser.helpers import (
     round_trip,
     until,
 )
+from tests.browser.shots import shoot
 from tests.browser.test_bursts import PileWorld
 from tests.browser.test_bursts import _reference_world as _bursts_world
 from tests.browser.test_copies_screen import CopyWorld
@@ -439,3 +440,81 @@ def test_clear_mark_on_copies_is_alone_on_the_right(page: Page) -> None:
     pair = decide.locator(".decide-pair").bounding_box()
     assert clear is not None and pair is not None
     assert abs((clear["x"] + clear["width"]) - (pair["x"] + pair["width"])) <= 1
+
+
+# --- Screenshots (Task 7) --------------------------------------------------------------------
+
+
+def _grid_with_stars(page: Page, screen: str) -> None:
+    """Every photo or Keepers with twenty photos, some with stars; the keyboard focus moved by
+    the down arrow from the first tile to the one below it, then kept with four stars."""
+    mark = "keep" if screen == "keepers" else "none"
+    ratings = [0, 2, 0, 5, 0, 1, 0, 3, 0, 0] * 2
+    photos = [
+        _photo(photo_id, mark=mark, rating=rating)
+        for photo_id, rating in zip(range(2042, 2062), ratings, strict=True)
+    ]
+    world = PhotoWorld(page, (a_library(2, "Wedding copy"), photos))
+    world.open(screen)
+    expect(page.locator("main .page-count")).to_have_count(1)
+    row = page.evaluate(
+        """() => {
+      const tiles = [...document.querySelectorAll("main .photo-tile")];
+      return tiles.filter((tile) => tile.offsetTop === tiles[0].offsetTop).length;
+    }"""
+    )
+    focus_by_keyboard(page, page.locator("#tile-2042"))
+    page.keyboard.press("ArrowDown")
+    tile = page.locator(f"#tile-{2042 + row}")
+    expect(tile).to_be_focused()
+    expect(tile).to_have_attribute("aria-pressed", "true")
+    if screen == "photos":
+        page.keyboard.press("p")
+        expect(_toast(page)).to_have_text(f"Kept DSCF{2042 + row}")
+    page.keyboard.press("4")
+    expect(_toast(page)).to_have_text(f"4 stars for DSCF{2042 + row}")
+    _clear_toasts(page)
+    expect(tile).to_be_focused()
+    expect(page.get_by_role("combobox", name="Stars", exact=True)).to_be_visible()
+    expect(_star(page, 4)).to_have_attribute("aria-pressed", "true")
+
+
+def _shot_stars(page: Page, name: str) -> None:
+    if name == "bursts-stars":
+        _bursts(page)
+        page.keyboard.press("3")
+        expect(_toast(page)).to_have_text("3 stars for DSCF2042")
+        _clear_toasts(page)
+        focus_by_keyboard(page, _star(page, 3))
+    elif name == "bursts-clear-mark":
+        _bursts(page, kept=True)
+        focus_by_keyboard(page, page.locator("#clear-mark"))
+    elif name == "copies-clear-mark":
+        _copies(page, kept=True)
+        focus_by_keyboard(page, page.locator("#clear-mark"))
+    elif name == "soft-stars":
+        _soft(page)
+        page.keyboard.press("4")
+        expect(_toast(page)).to_have_text("4 stars for DSCF2041")
+        _clear_toasts(page)
+        focus_by_keyboard(page, _star(page, 4))
+    else:
+        _grid_with_stars(page, "keepers" if name == "keepers-stars" else "photos")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "bursts-stars",
+        "bursts-clear-mark",
+        "copies-clear-mark",
+        "soft-stars",
+        "every-photo-stars",
+        "keepers-stars",
+    ],
+)
+def test_screenshots_of_stars(page: Page, name: str) -> None:
+    """The Stars row and "Clear mark" (sketch AC), each with the keyboard focus on it, and the
+    grid with the focus moved there by an arrow, light and dark, 1440 and 1024 px wide."""
+    _shot_stars(page, name)
+    shoot(page, name)

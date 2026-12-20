@@ -70,9 +70,9 @@ One row per rule in `docs/SAFETY.md`, in its order, and the rules made while bui
 | Local server: closing the terminal quits in order, and a move still finishes (R21) | U `test_closing_the_terminal_lets_a_move_finish`, `test_a_terminal_that_is_really_gone`, `test_with_nohup_closing_the_terminal_changes_nothing`, `test_sighup_while_starting_is_quiet`; J `test_a_terminal_stops_an_update` |
 | Local server: one file is never in two libraries, nor in another app's library | A `test_overlapping_libraries_are_refused`, `test_links_dont_hide_an_overlap`, `test_a_library_replaced_by_a_link_still_overlaps`, `test_case_doesnt_hide_an_overlap`, `test_an_unreachable_library_still_overlaps`, `test_the_second_name_of_the_mac_disk`, `test_the_whole_mac_disk_overlaps_both_ways`, `test_folders_by_file_number_are_refused`, `test_only_one_of_two_overlapping_adds_wins`, `test_cullers_own_folders_are_refused`, `test_other_apps_libraries_are_refused` |
 
-## The screens (Phase 6c-2 with 6f)
+## The screens (Phase 6c-2 with 6f, keys from 6e)
 
-What the Holding area screen and its dialogs do for each step of `docs/SAFETY.md`, in the browser. Files: `UM` = `tests/browser/test_moving.py`, `UH` = `tests/browser/test_holding.py`, `UT` = `tests/browser/test_trash.py` (a made-up server, `tests/browser/hold_world.py`, that answers with the server's own codes and words); `RH` = `tests/browser/test_holding_real.py`, `RT` = `tests/browser/test_trash_real.py` (a real server on a temp library); `X` = `tests/browser/test_harness.py`.
+What the Holding area screen and its dialogs do for each step of `docs/SAFETY.md`, in the browser. Files: `UM` = `tests/browser/test_moving.py`, `UH` = `tests/browser/test_holding.py`, `UT` = `tests/browser/test_trash.py` (a made-up server, `tests/browser/hold_world.py`, that answers with the server's own codes and words); `RH` = `tests/browser/test_holding_real.py`, `RT` = `tests/browser/test_trash_real.py` (a real server on a temp library); `X` = `tests/browser/test_harness.py`. The keys (6e): `UK` = `tests/browser/test_keys.py` (made-up servers), `RK` = `tests/browser/test_keys_real.py`, `RS` = `tests/browser/test_stars_real.py` (a real server on a temp library).
 
 | Step | Tests |
 |---|---|
@@ -88,6 +88,7 @@ What the Holding area screen and its dialogs do for each step of `docs/SAFETY.md
 | One job at a time: Move, Put them back and Send to Trash are off while any job runs | UH `test_put_back_while_busy`, `test_a_put_back_starting_turns_move_off`, `test_a_put_back_that_ends_while_another_job_runs`; UT `test_send_to_trash_while_busy` |
 | The whole flow by keyboard, focus visible and results said | UH `test_the_whole_flow_by_keyboard` |
 | The made-up server answers as the real one | RH and RT `test_the_fake_answers_like_the_server` |
+| Nothing moves without the dialogs: no key moves, sends to the Trash, deletes, empties or puts back (6e, Review Focus 1). Every key of DESIGN §9, plain, held and with Shift, on every screen sends only GETs and the four deciding POSTs (`/api/photos/mark`, `/api/photos/rate`, `/api/piles/{id}/keep-pick`, `/api/copy-sets/{id}/keep`); the Holding area has no keys and sends nothing, also with the Move, Send to Trash and delete dialogs open; each key sends what its button sends | UK `test_no_key_reaches_a_file`, `test_no_key_reaches_a_file_in_the_holding_area`, `test_each_key_is_its_button`, `test_the_keys_dialog` (screen keys are dead under it); RK `test_a_cull_by_keyboard_only` (a real library, its folder unchanged); RS `test_stars_in_a_real_library` (stars are catalog only, the folder unchanged) |
 
 The harness guards (H14, H15):
 
