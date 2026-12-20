@@ -1,12 +1,13 @@
-<h1 align="center">Culler</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.gif">
+    <img src="docs/images/hero-light.gif" width="900" alt="Photos sort themselves: lookalikes stack, soft frames fade, one photo stays and becomes the Culler logo. Find your best shots. Clear out the rest, safely.">
+  </picture>
+</p>
 
 <p align="center">
   <strong>Find your best shots. Clear out the rest, safely.</strong><br>
   A calm, friendly photo culling app that runs entirely on your own computer.
-</p>
-
-<p align="center">
-  <img src="docs/images/bursts.png" alt="Culler's Bursts screen: a burst of three shots, with the sharpest marked Our pick, and buttons to keep it and set the rest aside" width="900">
 </p>
 
 You came home with 2,000 frames from a wedding, a trip or a Saturday at the park. Somewhere in there are the forty you love. Culler helps you find them without spending your evening squinting at near-identical shots.
@@ -31,20 +32,25 @@ Point it at a folder, and Culler goes through every photo. It gathers bursts and
 
 <table>
   <tr>
+    <td width="50%" align="center"><img src="docs/images/clip-bursts.gif" alt="A pile of lookalike shots with Our pick marked; one press keeps it and sets the rest aside, and the next pile arrives" width="100%"><br><em>Bursts: keep our pick, set the rest aside</em></td>
+    <td width="50%" align="center"><img src="docs/images/clip-compare.gif" alt="Compare shows the pile's shots side by side, zoomed to 100%; one drag pans all four panels together to the same spot, so you can check the sharp detail" width="100%"><br><em>Compare: 100%, panning together</em></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/images/clip-soft.gif" alt="The Soft screen shows a photo with the caption "Blurry, probably a miss", and one press sets it aside" width="100%"><br><em>Soft: a blurry shot, set aside</em></td>
+    <td width="50%" align="center"><img src="docs/images/clip-holding.gif" alt="Moving photos to the Holding area by typing their number, then putting them all back with one button" width="100%"><br><em>Holding area: move, then put them back</em></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Demo photos from Pexels: <a href="docs/images/CREDITS.md">credits</a>.</sub></p>
+
+<table>
+  <tr>
     <td width="50%"><img src="docs/images/copies-dark.png" alt="The Copies screen in dark mode: three copies of the same photo in different folders, with Our pick on the one that has its RAW file"></td>
-    <td width="50%"><img src="docs/images/soft.png" alt="The Soft screen: a blurry photo with boxes showing its sharpest parts, and the sharpest shot of its burst for comparison"></td>
+    <td width="50%"><img src="docs/images/keepers-dark.png" alt="The Keepers screen in dark mode: a grid of kept photos with a large preview and filters"></td>
   </tr>
   <tr>
     <td align="center"><em>Copies, in dark mode</em></td>
-    <td align="center"><em>Soft, with sharp areas shown</em></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/images/keepers-dark.png" alt="The Keepers screen in dark mode: a grid of kept photos with a large preview and filters"></td>
-    <td width="50%"><img src="docs/images/holding-area.png" alt="The Move dialog: you type the number of photos to move them to the Holding area, and it lists the photos Culler won't move and why"></td>
-  </tr>
-  <tr>
     <td align="center"><em>Keepers</em></td>
-    <td align="center"><em>Moving photos to the Holding area</em></td>
   </tr>
 </table>
 
@@ -122,8 +128,15 @@ Culler is quick to use with the keyboard. The keys for each screen are shown at 
 |---|---|
 | <kbd>P</kbd> | Keep |
 | <kbd>X</kbd> | Set aside |
+| <kbd>U</kbd> | Clear mark |
+| <kbd>1</kbd> to <kbd>5</kbd> | Stars |
 | <kbd>A</kbd> | Keep our pick and set the rest aside |
 | <kbd>S</kbd> | Show sharp areas |
+| <kbd>Space</kbd> | Full screen |
+| <kbd>C</kbd> | Compare |
+| Arrow keys | Move between photos |
+
+Press the **Keys** button to see the keys for the screen you're on.
 
 Light and dark themes follow your computer, and you can switch with one button.
 
@@ -133,8 +146,6 @@ Light and dark themes follow your computer, and you can switch with one button.
 
 Culler is built step by step. Here's what's on the way:
 
-- **Full screen and compare:** look at up to four photos side by side, zoomed to 100% and moving together.
-- **More keyboard control:** star ratings, arrow keys and full screen from the keyboard.
 - **Smarter lookalikes:** on-device AI that recognises the same scene even when the framing changes. It's optional, and the model is downloaded only if you agree.
 - **Lightroom, Capture One and darktable:** your keeps, ratings and set-asides written to XMP sidecar files, so your editor sees them.
 - **Better judgement:** closed eyes, faces in focus, and a pick that learns your taste over time.
@@ -174,6 +185,8 @@ uv run culler            # run from source
 uv run pytest            # tests (browser tests: uv run playwright install chromium)
 uv run ruff check && uv run mypy
 ```
+
+Regenerate the README media: `uv run python scripts/make_demo.py` (needs ffmpeg and a network connection).
 
 To try Culler without touching your usual data, give it a separate data folder: `CULLER_HOME=~/culler-test uv run culler`.
 
