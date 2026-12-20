@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from culler import __version__
+from culler.ai import models
 from culler.ai.probe import Outcome, Probe, model_sha256, probe
 from culler.ai.runtime import (
     CPU,
@@ -39,11 +40,12 @@ _MB: Final = 1_000_000
 
 @dataclass(frozen=True)
 class ModelInfo:
-    state: Literal["not_downloaded", "ok", "unusable"]
+    state: Literal["not_downloaded", "ok", "unusable", "broken"]
     path: Path | None
     size: int | None
     sha256: str | None
     error: str | None
+    name: str | None = None  # the registry's name; None for a model given with --model
 
 
 @dataclass(frozen=True)
@@ -96,17 +98,26 @@ def _model_info(
     home: Path,
     fresh: bool,
     on_try: Callable[[str], None],
+    spec: models.ModelSpec | None = None,
 ) -> tuple[ModelInfo, Probe | None]:
-    def unusable(error: str, size: int | None = None, sha: str | None = None) -> ModelInfo:
-        return ModelInfo("unusable", model, size, sha, error)
+    """`spec` is given for the downloaded model, already checked against its checksum."""
+    name = None if spec is None else spec.name
 
-    try:
-        size = model.stat().st_size
-        sha = model_sha256(model)
-    except FileNotFoundError:
-        return unusable("the file isn't there"), None
-    except OSError as exc:
-        return unusable(first_line(exc)), None
+    def unusable(error: str, size: int | None = None, sha: str | None = None) -> ModelInfo:
+        return ModelInfo("unusable", model, size, sha, error, name)
+
+    if spec is not None:
+        size, sha = spec.size, spec.sha256
+        if addon.ort is None:
+            return ModelInfo("ok", model, size, sha, None, name), None  # nothing to probe with
+    else:
+        try:
+            size = model.stat().st_size
+            sha = model_sha256(model)
+        except FileNotFoundError:
+            return unusable("the file isn't there"), None
+        except OSError as exc:
+            return unusable(first_line(exc)), None
     if addon.ort is None:
         reason = "the AI add-on can't start" if addon.error else "the AI add-on isn't installed"
         return unusable(reason, size, sha), None
@@ -118,7 +129,7 @@ def _model_info(
         return unusable(str(exc), size, sha), None
     except Exception as exc:  # anything else the runtime throws: report it, never a traceback
         return unusable(first_line(exc), size, sha), None
-    return ModelInfo("ok", model, size, sha, None), result
+    return ModelInfo("ok", model, size, sha, None, name), result
 
 
 def gather(
@@ -129,7 +140,7 @@ def gather(
     addon: AddOn | None = None,
     on_try: Callable[[str], None] = lambda _: None,
 ) -> Report:
-    """Everything the doctor reports. Probes only when a model is given."""
+    """Everything the doctor reports. Probes the model given, or else the downloaded one."""
     home = data_dir() if home is None else home
     addon = load_ort() if addon is None else addon
     available: tuple[str, ...] = ()
@@ -137,7 +148,15 @@ def gather(
         have = set(addon.ort.get_available_providers())
         available = tuple(p for p in PROVIDER_ORDER if p in have)
     if model is None:
-        info, result = ModelInfo("not_downloaded", None, None, None, None), None
+        spec = models.DEFAULT
+        found = models.status(home, spec, fresh=True)
+        if found.state == "not_downloaded":
+            info, result = ModelInfo("not_downloaded", None, None, None, None, spec.name), None
+        elif found.state == "broken":
+            info = ModelInfo("broken", found.path, found.size, None, found.error, spec.name)
+            result = None
+        else:
+            info, result = _model_info(found.path, addon, home, fresh, on_try, spec)
     else:
         info, result = _model_info(model, addon, home, fresh, on_try)
     return Report(
@@ -176,10 +195,16 @@ def _addon_text(addon: AddOn) -> str:
 
 def _model_text(model: ModelInfo) -> str:
     if model.state == "not_downloaded" or model.path is None:
-        return "not downloaded"
-    name = model.path.name
+        if model.name is None:
+            return "not downloaded"
+        return "not downloaded (culler model download gets it)"
+    if model.state == "broken":
+        return f"{model.name} is damaged: {model.error} (culler model download gets it again)"
+    name = model.name or model.path.name
     if model.state == "unusable":
         return f"can't use {name}: {model.error}"
+    if model.name is not None:
+        return f"{name}, {models.mb(model.size or 0)}, checksum ok"
     size = (model.size or 0) / _MB
     return f"{name}, {size:.1f} MB, sha256 {(model.sha256 or '')[:12]}…"
 
@@ -245,6 +270,8 @@ def to_text(report: Report) -> str:
     elif report.addon.ort is not None and report.model.state == "not_downloaded":
         shorts = ", ".join(SHORT[p] for p in report.available)
         lines.append(_line("Providers", f"{shorts}; tested once there is a model"))
+    elif report.addon.ort is None and report.model.state == "ok":
+        lines.append(_line("Providers", "tested once the AI add-on is installed"))
     return "\n".join(lines)
 
 
@@ -266,6 +293,7 @@ def to_json(report: Report) -> dict[str, object]:
         },
         "model": {
             "state": model.state,
+            "name": model.name,
             "path": None if model.path is None else str(model.path),
             "size": model.size,
             "sha256": model.sha256,
@@ -293,16 +321,16 @@ def to_json(report: Report) -> dict[str, object]:
 
 
 def exit_code(report: Report) -> int:
-    """0 when the report is done (no add-on and no model included); 1 when a model was given
-    and can't be used, or the add-on failed while a model was given."""
-    return 1 if report.model.state == "unusable" else 0
+    """0 when the report is done (no add-on and no model included); 1 when the model is damaged,
+    or a model was given (or downloaded) and can't be used."""
+    return 1 if report.model.state in ("unusable", "broken") else 0
 
 
 def _say_testing(short: str) -> None:
     print(f"Testing {short} (the first time can take a minute)…", file=sys.stderr, flush=True)
 
 
-def _utf8_output() -> None:
+def utf8_output() -> None:
     """Windows gives redirected output the locale code page, which can't spell every path."""
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
@@ -310,7 +338,7 @@ def _utf8_output() -> None:
 
 
 def run(argv_ns: argparse.Namespace) -> int:
-    _utf8_output()
+    utf8_output()
     model: Path | None = argv_ns.model
     report = gather(model=model, fresh=bool(argv_ns.fresh), on_try=_say_testing)
     if argv_ns.json:

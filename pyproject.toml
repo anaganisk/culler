@@ -76,11 +76,12 @@ select = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow and not raw_samples and not browser"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not slow and not raw_samples and not browser and not ai_model"]
 markers = [
     "slow: long benchmarks (`pytest -m slow`); CI runs them with a slack factor",
     "browser: the page in a real browser (run `playwright install chromium` first)",
     "raw_samples: real RAW files from raw.pixls.us (run scripts/fetch_raw_samples.py first)",
+    "ai_model: the real DINOv2-small (run `culler model download` with CULLER_TEST_MODEL_HOME set first)",
 ]
 
 [tool.mypy]
