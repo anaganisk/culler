@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ast
 import inspect
+import os
+import time
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +16,7 @@ import pytest
 from culler.group import bursts, similar, thresholds
 from culler.group.thresholds import LOOK_COSINE, NEIGHBOURS
 from culler.group.vectors import Vectors, cosine_pairs
+from tests.bench import limit
 from tests.fixtures.vectors import near, unit
 
 
@@ -190,3 +194,79 @@ def test_constants_in_one_place() -> None:
             ):
                 found.append(f"{path.name}:{node.lineno}")
     assert found == []
+
+
+def _bursts_and_noise(
+    rng: np.random.Generator, bursts: int, noise: int, size: int = 5
+) -> npt.NDArray[np.float16]:
+    """`bursts` groups of `size` vectors at cosine about 0.95 to their first, then `noise`
+    random ones, shuffled. Random 384-d vectors are nearly orthogonal, so this is the
+    realistic, clustered case: a few hundred thousand pairs at most, not the dense worst case
+    (copies or flat frames, where every vector is close to many others and the top-50 bound
+    can make millions of pairs and far more memory)."""
+    rows: list[npt.NDArray[np.float16]] = []
+    for centre in unit(rng, bursts):
+        rows.append(centre)
+        rows.extend(near(centre, 0.95, rng) for _ in range(size - 1))
+    rows.extend(unit(rng, noise))
+    matrix = np.stack(rows)
+    return matrix[rng.permutation(len(matrix))]
+
+
+def _found_all_bursts(got: list[tuple[int, int, float]], bursts: int, size: int = 5) -> None:
+    # every burst of 5 has at least its 4 links to the first member above the threshold
+    assert len(got) >= bursts * (size - 1)
+
+
+def test_cosine_search_2k() -> None:
+    v = _vectors(_bursts_and_noise(np.random.default_rng(2), 100, 1500))
+    start = time.perf_counter()
+    got = cosine_pairs(v)
+    elapsed = time.perf_counter() - start
+    print(f"\ncosine_pairs on 2,000 vectors: {elapsed:.3f} s, {len(got)} pairs")
+    _found_all_bursts(got, 100)
+    assert elapsed < limit(3.0)
+
+
+@pytest.mark.slow
+def test_cosine_search_20k() -> None:
+    """2,000 bursts of 5 at cosine about 0.95 plus 10,000 random vectors (clustered)."""
+    v = _vectors(_bursts_and_noise(np.random.default_rng(20), 2000, 10_000))
+    start = time.perf_counter()
+    got = cosine_pairs(v)
+    elapsed = time.perf_counter() - start
+    print(f"\ncosine_pairs on 20,000 vectors: {elapsed:.2f} s, {len(got)} pairs")
+    _found_all_bursts(got, 2000)
+    assert elapsed < limit(15.0)
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    bool(os.environ.get("CI")), reason="owner decision: the 100k benchmark is skipped in CI"
+)
+def test_cosine_search_100k() -> None:
+    """100,000 vectors: 10,000 bursts of 5 at cosine about 0.95 plus 50,000 random ones.
+
+    This is the clustered, realistic distribution. It is not the dense worst case: a library
+    where most photos are near-copies of each other can make about 5 million pairs, and
+    the memory bound below then no longer holds. The time limit is only a hang guard; the
+    memory bound is the point (matrix + top-50 state + 96 MB of working space)."""
+    n = 100_000
+    v = _vectors(_bursts_and_noise(np.random.default_rng(100), 10_000, 50_000))
+    assert len(v) == n
+    tracemalloc.start()
+    start = time.perf_counter()
+    try:
+        got = cosine_pairs(v)
+        elapsed = time.perf_counter() - start
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    bound = n * 384 * 2 + n * 50 * 8 + 96 * 1024 * 1024
+    print(
+        f"\ncosine_pairs on {n:,} vectors: {elapsed:.1f} s, {len(got)} pairs, "
+        f"peak {peak / 2**20:.0f} MB (bound {bound / 2**20:.0f} MB)"
+    )
+    _found_all_bursts(got, 10_000)
+    assert peak < bound
+    assert elapsed < limit(180.0)

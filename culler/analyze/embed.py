@@ -67,6 +67,14 @@ def _params(library_id: int, spec: ModelSpec) -> tuple[int, str, int]:
     return library_id, model_tag(spec), embedder.EMBEDDER_VERSION
 
 
+def current_model(home: Path | None = None, spec: ModelSpec | None = None) -> str | None:
+    """The tag of the model whose vectors count for grouping: `spec`'s (the default one if None)
+    while it is downloaded and its checksum is right, else None."""
+    home = data_dir() if home is None else home
+    spec = models.DEFAULT if spec is None else spec
+    return model_tag(spec) if models.status(home, spec).state == "ready" else None
+
+
 def embed_todo(conn: sqlite3.Connection, library_id: int, spec: ModelSpec) -> int:
     """How many photos have no up-to-date vector (or error) for `spec`."""
     row = conn.execute(f"SELECT count(*) {_EMBED_TODO}", _params(library_id, spec)).fetchone()
@@ -120,7 +128,9 @@ def _decoded(
         yield fid, r, fut.result()
 
 
-def _save(catalog: Catalog, spec: ModelSpec, rows: list[_Row], report: EmbedReport) -> None:
+def _save(
+    catalog: Catalog, library_id: int, spec: ModelSpec, rows: list[_Row], report: EmbedReport
+) -> None:
     tag, version = model_tag(spec), embedder.EMBEDDER_VERSION
     with catalog.write() as conn:
         conn.executemany(
@@ -129,6 +139,9 @@ def _save(catalog: Catalog, spec: ModelSpec, rows: list[_Row], report: EmbedRepo
             "VALUES (?, ?, ?, ?, ?, ?, unixepoch('subsec'))",
             [(fid, tag, version, thumb, vec, err) for fid, thumb, vec, err in rows],
         )
+        if any(vec is not None for _, _, vec, _ in rows):
+            # The piles were made without these vectors; the update groups again right after.
+            conn.execute("UPDATE libraries SET sorted = 0 WHERE id = ?", (library_id,))
     report.embedded += sum(vec is not None for _, _, vec, _ in rows)
     report.errors += sum(vec is None for _, _, vec, _ in rows)
 
@@ -211,7 +224,7 @@ def _run(
     def save() -> None:
         nonlocal waiting
         if waiting:
-            _save(catalog, spec, waiting, report)
+            _save(catalog, library_id, spec, waiting, report)
             waiting = []
 
     def receive() -> None:

@@ -204,9 +204,9 @@ def load_vectors(conn: sqlite3.Connection, library_id: int, model: str, version:
     """
     params = (library_id, model, version)
     found = conn.execute(
-        f"SELECT length(e.vector) AS size, count(*) AS n {_CURRENT} "
+        f"SELECT length(e.vector) AS blob_len, count(*) AS n {_CURRENT} "
         "AND length(e.vector) > 0 AND length(e.vector) % 2 = 0 "
-        "GROUP BY size ORDER BY n DESC, size DESC LIMIT 1",
+        "GROUP BY blob_len ORDER BY n DESC, blob_len DESC LIMIT 1",
         params,
     ).fetchone()
     if found is None:

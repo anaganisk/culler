@@ -25,6 +25,8 @@ import pytest
 
 from culler import instance
 from culler.ai import models
+from culler.ai.engine import InlineEngine
+from culler.analyze import embed as embed_mod
 from culler.analyze import hashing, runner
 from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
@@ -649,6 +651,72 @@ def test_update_scans_analyses_and_groups(
         assert any(expected.values())
     assert (analysis.total, analysis.total) in progress
     assert progress[-1] == (analysis.full_hashed, analysis.full_hashed)  # comparing copies
+
+
+def _update(ctx: Any, catalog: Catalog, library_id: int) -> dict[str, Any]:
+    with client(ctx) as c:
+        assert c.post(f"/api/libraries/{library_id}/update").status_code == 202
+        _ended(ctx.jobs)
+        ended = c.get("/api/job").json()["job"]
+    ctx.jobs.shutdown()
+    assert ended["state"] == "done", ended
+    result: dict[str, Any] = ended["result"]
+    return result
+
+
+def _piles(catalog: Catalog, library_id: int) -> list[tuple[str, int, list[int]]]:
+    out = []
+    for s in catalog.conn.execute(
+        "SELECT id, kind, pick_photo_id FROM stacks WHERE library_id = ?", (library_id,)
+    ).fetchall():
+        members = sorted(
+            int(r[0])
+            for r in catalog.conn.execute(
+                "SELECT photo_id FROM stack_members WHERE stack_id = ?", (s["id"],)
+            )
+        )
+        out.append((str(s["kind"]), int(s["pick_photo_id"]), members))
+    return sorted(out)
+
+
+def _is_sorted(catalog: Catalog, library_id: int) -> bool:
+    row = catalog.conn.execute("SELECT sorted FROM libraries WHERE id = ?", (library_id,))
+    return bool(row.fetchone()[0])
+
+
+def test_update_groups_with_vectors(
+    catalog: Catalog, library: Path, in_process: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("onnxruntime")
+    ctx = make_ctx(catalog)
+    monkeypatch.setattr(models, "DEFAULT", install_tiny(ctx.home))
+    monkeypatch.setattr(embed_mod, "SpawnedEngine", InlineEngine)  # no process in a test
+    library_id = add_library(catalog, library)
+    result = _update(ctx, catalog, library_id)
+    group = result["group"]
+    assert result["embed"]["embedded"] > 0
+    assert group["with_vectors"] == result["embed"]["embedded"]
+    # the other counters reach the result too
+    assert {"vetoed", "burst_help", "vector_links"} <= set(group)
+    assert all(isinstance(group[k], int) for k in ("vetoed", "burst_help", "vector_links"))
+    assert _is_sorted(catalog, library_id)
+
+
+def test_update_without_model_groups_by_phash(
+    catalog: Catalog, library: Path, in_process: None
+) -> None:
+    ctx = make_ctx(catalog)
+    library_id = add_library(catalog, library)
+    result = _update(ctx, catalog, library_id)
+    group = result["group"]
+    assert result["embed"]["skipped"] == "no_model"
+    assert (group["with_vectors"], group["vetoed"], group["burst_help"]) == (0, 0, 0)
+    assert group["vector_links"] == 0
+    assert _is_sorted(catalog, library_id)
+    made = _piles(catalog, library_id)
+    assert made
+    group_library(catalog, library_id, vectors_from=None)
+    assert _piles(catalog, library_id) == made
 
 
 @pytest.mark.parametrize("step", ["scan", "analyse", "group"])

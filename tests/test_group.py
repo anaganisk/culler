@@ -376,6 +376,47 @@ def test_group_20k_under_15s(tmp_path: Path) -> None:
     cat.close()
 
 
+@pytest.mark.slow
+def test_group_20k_with_vectors_under_15s(tmp_path: Path) -> None:
+    cat, lib = fresh(tmp_path)
+    rng = random.Random(20_000)
+    rows: list[tuple[int | None, str | None, str | None]] = []
+    start = datetime(2024, 1, 1, 8, 0, 0)
+    for b in range(2000):
+        base = rng.getrandbits(64)
+        camera = f"Camera {b % 20}"
+        t0 = start + timedelta(seconds=30 * b)
+        for i in range(5):
+            h = base ^ (1 << rng.randrange(64)) if i else base
+            when = (t0 + timedelta(milliseconds=100 * i)).isoformat(
+                sep=" ", timespec="milliseconds"
+            )
+            rows.append((h, camera, when))
+    rows += [(rng.getrandbits(64), None, None) for _ in range(10_000)]
+    ids = insert_photos(cat, lib, rows)
+    # A vector per photo: the 2,000 bursts of 5 are near each other, the rest random.
+    vrng = np.random.default_rng(20_000)
+    vecs: dict[int, np.ndarray] = {}
+    for b in range(2000):
+        centre = unit(vrng, 1)[0]
+        vecs[ids[5 * b]] = centre
+        for i in range(1, 5):
+            vecs[ids[5 * b + i]] = near(centre, 0.95, vrng)
+    for pid, vec in zip(ids[10_000:], unit(vrng, 10_000), strict=True):
+        vecs[pid] = vec
+    insert_vectors(cat, vecs)
+
+    t = time.perf_counter()
+    report = group_library(cat, lib, vectors_from=VEC)
+    elapsed = time.perf_counter() - t
+    print(f"\ngroup_library on 20,000 photos with vectors: {elapsed:.2f} s ({report})")
+    assert report.bursts >= 2000
+    assert report.with_vectors == 20_000
+    print(f"limit {limit(15.0):.1f}s")
+    assert elapsed < limit(15.0)
+    cat.close()
+
+
 def test_held_photos_are_left_out_of_grouping(own_library: Grouped) -> None:
     g = own_library
     burst_pid = g.photo_of(g.m.bursts[0].frames[1])
@@ -639,4 +680,17 @@ def test_marks_survive_regrouping(tmp_path: Path) -> None:
         with pytest.raises(marks.PileChanged):
             marks.keep_pick(cat, pile_id, pick, sorted(members))
     assert {int(r[0]): int(r[1]) for r in cat.conn.execute("SELECT id, flag FROM photos")} == flags
+    cat.close()
+
+
+def test_vectors_load_whatever_the_file_sizes(tmp_path: Path) -> None:
+    """Files of different sizes must not split the vectors into separate groups."""
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(cat, lib, [(0, None, None)] * 6)
+    insert_vectors(cat, dict(zip(ids, unit(np.random.default_rng(3), 6), strict=True)))
+    with cat.write() as conn:
+        for i, pid in enumerate(ids):
+            conn.execute("UPDATE files SET size = ? WHERE photo_id = ?", (1000 + i, pid))
+    report = group_library(cat, lib, vectors_from=VEC)
+    assert report.with_vectors == 6
     cat.close()
