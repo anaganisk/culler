@@ -119,6 +119,31 @@ def _job(state: str = "running", **changes: object) -> Json:
     }
 
 
+def _ai(**changes: Json) -> Json:
+    """GET /api/ai: no model yet, the add-on installed, nothing run. Each change is merged
+    into its block ("model", "addon" or "device")."""
+    body: Json = {
+        "model": {
+            "id": "dinov2-small",
+            "name": "DINOv2-small",
+            "size": 88_532_934,
+            "source": "Hugging Face, onnx-community/dinov2-small",
+            "licence": "Apache-2.0",
+            "licence_note": "Meta's DINOv2-small, converted to ONNX by onnx-community",
+            "state": "not_downloaded",
+            "done": 0,
+            "total": 88_532_934,
+            "partial": 0,
+            "error": None,
+        },
+        "addon": {"installed": True},
+        "device": {"runs_on": None, "ran_at": None, "fell_back": None, "problem": None},
+    }
+    for block, change in changes.items():
+        body[block] = {**body[block], **change}
+    return body
+
+
 class World:
     """What the server says, until the test changes it. With `slow`, the libraries are only
     answered when the test says so (`answer`), as a server that takes its time."""
@@ -136,12 +161,14 @@ class World:
         self.asked = 0  # how many times the libraries were asked for
         self.groups: list[str] = []  # the piles, copies and soft asked for, as path?query
         self.no_picture: set[int] = set()  # photos whose thumbnail isn't there
+        self.ai = _ai()  # GET /api/ai
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?"), self._library)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route("**/api/job", self._job)
         page.route("**/api/libraries/*/update", self._update)
         page.route("**/api/job/*/stop", self._stop)
+        page.route("**/api/ai", lambda route: route.fulfill(json=self.ai))
 
     def open(self, screen: str = "home") -> None:
         self.page.goto(f"/#/{screen}")
@@ -1264,9 +1291,34 @@ def test_long_names_stay_in_their_cards(page: Page, width: int, name: str) -> No
 @pytest.mark.parametrize(
     ("width", "rows"),
     [
-        (1440, [["hero", "Libraries"], ["More photos?"], ["Still climbing", "Space"]]),
-        (1024, [["hero"], ["Libraries", "More photos?"], ["Still climbing", "Space"]]),
-        (800, [["hero"], ["Libraries"], ["More photos?"], ["Still climbing"], ["Space"]]),
+        (
+            1440,
+            [
+                ["hero", "Libraries"],
+                ["More photos?"],
+                ["Still climbing", "Space", "Finding lookalikes"],
+            ],
+        ),
+        (
+            1024,
+            [
+                ["hero"],
+                ["Libraries", "More photos?"],
+                ["Still climbing", "Space"],
+                ["Finding lookalikes"],
+            ],
+        ),
+        (
+            800,
+            [
+                ["hero"],
+                ["Libraries"],
+                ["More photos?"],
+                ["Still climbing"],
+                ["Space"],
+                ["Finding lookalikes"],
+            ],
+        ),
     ],
 )
 def test_where_the_cards_go(page: Page, width: int, rows: list[list[str]]) -> None:
