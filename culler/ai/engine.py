@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -21,7 +22,7 @@ import numpy as np
 import numpy.typing as npt
 
 from culler.ai.embedder import VECTOR_DTYPE, EmbedSession, start_session
-from culler.ai.runtime import SHORT, ModelUnusable, OrtLike, first_line, load_ort
+from culler.ai.runtime import CPU, FULL, SHORT, ModelUnusable, OrtLike, first_line, load_ort
 from culler.analyze.signals import ignore_the_terminal, terminal_signals_blocked
 
 SkipReason = Literal[
@@ -50,8 +51,18 @@ class EngineFailed(Exception):
 
 class Engine(Protocol):
     @property
+    def current_provider(self) -> str | None:
+        """The provider (full name) the model is opening or running on, None before any."""
+        ...
+
+    @property
     def fell_back(self) -> str | None:
         """Why the engine switched to CPU during the run, or None if it didn't."""
+        ...
+
+    @property
+    def fell_back_from(self) -> str | None:
+        """The provider (full name) it switched to CPU from, or None."""
         ...
 
     def start(self, stop: threading.Event) -> str | None:
@@ -72,18 +83,30 @@ class Engine(Protocol):
 
 
 class InlineEngine:
-    """The model in this process. A batch runs when it is received."""
+    """The model in this process. A batch runs when it is received. A native crash in a
+    provider here takes this process with it: nothing can catch it, so only SpawnedEngine can
+    tell which provider crashed."""
 
     def __init__(self, model: Path, home: Path, ort: OrtLike | None = None) -> None:
         self._model = model
         self._home = home
         self._ort = ort
         self._session: EmbedSession | None = None
+        # current_provider, fell_back and fell_back_from as they were at close
+        self._ended: tuple[str | None, str | None, str | None] = (None, None, None)
         self._queue: deque[tuple[int, npt.NDArray[np.uint8], int]] = deque()
 
     @property
+    def current_provider(self) -> str | None:
+        return self._ended[0] if self._session is None else self._session.provider
+
+    @property
     def fell_back(self) -> str | None:
-        return self._session.fell_back if self._session else None
+        return self._ended[1] if self._session is None else self._session.fell_back
+
+    @property
+    def fell_back_from(self) -> str | None:
+        return self._ended[2] if self._session is None else self._session.fell_back_from
 
     def start(self, stop: threading.Event) -> str | None:
         if stop.is_set():
@@ -115,6 +138,8 @@ class InlineEngine:
 
     def close(self, *, now: bool = False) -> None:
         self._queue.clear()
+        if self._session is not None:
+            self._ended = (self.current_provider, self.fell_back, self.fell_back_from)
         self._session = None
 
 
@@ -151,7 +176,12 @@ def serve(conn: Conn, model: str, home: str) -> None:
             conn.send(("failed", "no_add_on", add_on.error or "onnxruntime isn't installed"))
             return
         try:
-            session = start_session(add_on.ort, Path(model), home=Path(home))
+            session = start_session(
+                add_on.ort,
+                Path(model),
+                home=Path(home),
+                on_try=lambda provider: conn.send(("trying", provider)),
+            )
         except ModelUnusable as exc:
             conn.send(("failed", "model_unusable", first_line(exc)))
             return
@@ -183,6 +213,7 @@ def serve(conn: Conn, model: str, home: str) -> None:
                     vecs.shape[1],
                     bad,
                     session.fell_back,
+                    session.fell_back_from,
                     peak_rss(),
                 )
             )
@@ -200,30 +231,46 @@ class SpawnedEngine:
     with it, and Stop can end it at once even while the model is still opening. Messages go over
     one duplex Pipe:
     - to the child: `(batch_id, pixels, n)`, or None to finish;
-    - from it: `("ready", provider)`,
-      `("done", batch_id, vectors bytes, D, bad rows, fell_back, its peak RSS in bytes or None)`
-      or `("failed", SkipReason, message)`.
-    The child answers batches in the order they were sent."""
+    - from it: `("trying", full provider name)` before each probe run and before opening the
+      chosen accelerated session (so if it dies, `current_provider` names the provider that
+      was running), then `("ready", short provider name)`,
+      `("done", batch_id, vectors bytes, D, bad rows, fell_back, fell_back_from,
+      its peak RSS in bytes or None)` or `("failed", SkipReason, message)`.
+    The child answers batches in the order they were sent. `target` is the child's function
+    (tests give one that crashes)."""
 
-    def __init__(self, model: Path, home: Path) -> None:
+    def __init__(
+        self, model: Path, home: Path, *, target: Callable[[Conn, str, str], None] = serve
+    ) -> None:
         self._model = model
         self._home = home
+        self._target = target
         self._stop = threading.Event()
         self._conn: Conn | None = None
+        self._current: str | None = None
         self._fell_back: str | None = None
+        self._fell_back_from: str | None = None
         self.peak_rss: int | None = None  # the child's own peak memory, as of its last batch
         self.process: BaseProcess | None = None
 
     @property
+    def current_provider(self) -> str | None:
+        return self._current
+
+    @property
     def fell_back(self) -> str | None:
         return self._fell_back
+
+    @property
+    def fell_back_from(self) -> str | None:
+        return self._fell_back_from
 
     def start(self, stop: threading.Event) -> str | None:
         self._stop = stop
         context = multiprocessing.get_context("spawn")  # the same on every OS
         parent, child = context.Pipe()
         process = context.Process(
-            target=serve,
+            target=self._target,
             args=(child, str(self._model), str(self._home)),
             name="culler-embed",
             daemon=True,  # never outlives Culler
@@ -238,7 +285,9 @@ class SpawnedEngine:
             return None
         if message[0] != "ready":
             raise EngineFailed("failed", f"the embed process said {message[0]!r} first")
-        return str(message[1])
+        short = str(message[1])
+        self._current = FULL.get(short, short)
+        return short
 
     def send(self, batch_id: int, pixels: npt.NDArray[np.uint8], n: int) -> None:
         conn, process = self._conn, self.process
@@ -255,15 +304,19 @@ class SpawnedEngine:
         message = self._wait(watch_stop=False)
         if message is None or message[0] != "done":
             raise EngineFailed("failed", "the embed process answered out of turn")
-        _, batch_id, data, dims, bad, fell_back, peak = message
+        _, batch_id, data, dims, bad, fell_back, fell_back_from, peak = message
+        if fell_back is not None and self._fell_back is None:
+            self._current = CPU  # it switched to CPU during this batch
         self._fell_back = fell_back
+        self._fell_back_from = fell_back_from
         self.peak_rss = None if peak is None else int(peak)
         vecs = np.frombuffer(data, dtype=VECTOR_DTYPE).reshape(-1, int(dims))
         return int(batch_id), vecs, [int(i) for i in bad]
 
     def _wait(self, *, watch_stop: bool) -> tuple[Any, ...] | None:
-        """The child's next message. With `watch_stop` (while the model opens), None as soon as
-        `stop` is set. Otherwise a stop gives the child FINISH seconds for the batch it has.
+        """The child's next message other than "trying" (which only sets `current_provider`).
+        With `watch_stop` (while the model opens), None as soon as `stop` is set. Otherwise a
+        stop gives the child FINISH seconds for the batch it has.
         Raises EngineFailed if the child reports a failure, dies or takes too long after Stop."""
         conn, process = self._conn, self.process
         if conn is None or process is None:
@@ -287,6 +340,9 @@ class SpawnedEngine:
                 if message[0] == "failed":
                     reason = message[1] if message[1] in get_args(SkipReason) else "failed"
                     raise EngineFailed(cast(SkipReason, reason), str(message[2]))
+                if message[0] == "trying":
+                    self._current = str(message[1])
+                    continue
                 if watch_stop and self._stop.is_set():
                     return None  # Stop came while it was answering: Stop wins
                 return message

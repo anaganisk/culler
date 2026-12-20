@@ -17,12 +17,14 @@ import culler.analyze.embed as embed_mod
 from culler.ai import models, runtime
 from culler.ai.embedder import prepare
 from culler.ai.engine import EngineFailed, InlineEngine, SpawnedEngine, serve
+from culler.ai.runtime import COREML, CPU
 from culler.analyze import runner
 from culler.analyze.cache import cache_dir
 from culler.catalog.db import Catalog
 from culler.server import routes_jobs
 from culler.server.jobs import JobControl, JobRunner, JobStatus
 from culler.server.routes_jobs import EMBED, update_work
+from tests.fake_children import crash_after_ready, crash_while_trying
 from tests.fixtures.thumbs import embed_library_fixture, install_tiny
 from tests.server_client import client, make_ctx
 
@@ -205,17 +207,84 @@ def test_serve_runs_batches_until_told_to_finish(tmp_path: Path, model: Path, ho
     parent, child = multiprocessing.Pipe()
     worker = threading.Thread(target=serve, args=(child, str(model), str(home)))
     worker.start()
-    assert parent.poll(30)
-    kind, provider = parent.recv()
+    kind, provider = _after_trying(parent)
     assert (kind, isinstance(provider, str)) == ("ready", True)
     parent.send((7, pixels, 3))
     assert parent.poll(30)
-    kind, batch_id, data, dims, bad, fell_back, peak = parent.recv()
-    assert (kind, batch_id, len(data), bad, fell_back) == ("done", 7, 3 * dims * 2, [], None)
+    kind, batch_id, data, dims, bad, fell_back, fell_back_from, peak = parent.recv()
+    assert (kind, batch_id, len(data), bad) == ("done", 7, 3 * dims * 2, [])
+    assert (fell_back, fell_back_from) == (None, None)
     assert peak is None or peak > 1_000_000
     parent.send(None)
     worker.join(10)
     assert not worker.is_alive()
+
+
+def _after_trying(parent: Any) -> tuple[Any, ...]:
+    """The first message after the child's "trying" ones."""
+    while True:
+        assert parent.poll(30)
+        message = parent.recv()
+        if message[0] != "trying":
+            return tuple(message)
+
+
+def test_serve_names_each_provider_first(model: Path, home: Path) -> None:
+    """The child says which provider it is about to try before each probe run (the CPU
+    reference first) and before opening the chosen one, so the parent knows who crashed."""
+    parent, child = multiprocessing.Pipe()
+    worker = threading.Thread(target=serve, args=(child, str(model), str(home)))
+    worker.start()
+    messages: list[tuple[Any, ...]] = []
+    while not messages or messages[-1][0] == "trying":
+        assert parent.poll(30)
+        messages.append(parent.recv())
+    parent.send(None)
+    worker.join(10)
+    assert not worker.is_alive()
+    trying = [m[1] for m in messages[:-1]]
+    assert trying[0] == CPU
+    assert all(m[0] == "trying" and m[1] in runtime.SHORT for m in messages[:-1])
+    ready = messages[-1]
+    assert ready[0] == "ready"
+    ort = runtime.load_ort().ort
+    assert ort is not None
+    if runtime.candidates(ort)[0] == [CPU]:  # CPU-only, as in CI
+        assert messages == [("trying", CPU), ("ready", "CPU")]
+    else:
+        assert runtime.FULL[ready[1]] == CPU or runtime.FULL[ready[1]] in trying
+
+
+def test_crash_while_opening_names_the_provider(model: Path, home: Path) -> None:
+    """A native crash during the first Core ML compile: the parent knows it was Core ML."""
+    eng = SpawnedEngine(model, home, target=crash_while_trying)
+    try:
+        with pytest.raises(EngineFailed) as failed:
+            eng.start(threading.Event())
+        assert failed.value.reason == "stopped_unexpectedly"
+        assert eng.current_provider == COREML
+    finally:
+        eng.close(now=True)
+    process = eng.process
+    assert process is not None
+    assert _until(lambda: not process.is_alive(), 5.0)
+    assert process.exitcode != 0
+
+
+def test_crash_after_ready_names_the_provider(model: Path, home: Path) -> None:
+    eng = SpawnedEngine(model, home, target=crash_after_ready)
+    try:
+        assert eng.start(threading.Event()) == "CoreML"
+        assert eng.current_provider == COREML
+        eng.send(0, np.zeros(SHAPE, dtype=np.uint8), 16)
+        with pytest.raises(EngineFailed) as failed:
+            eng.receive()
+        assert failed.value.reason == "stopped_unexpectedly"
+        assert eng.current_provider == COREML
+    finally:
+        eng.close(now=True)
+    process = eng.process
+    assert process is not None and process.exitcode != 0
 
 
 def test_stop_while_a_batch_is_with_the_child(

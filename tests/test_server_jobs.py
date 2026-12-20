@@ -26,6 +26,7 @@ import pytest
 from culler import instance
 from culler.ai import models
 from culler.ai.engine import InlineEngine
+from culler.ai.runtime import COREML, CPU
 from culler.analyze import embed as embed_mod
 from culler.analyze import hashing, runner
 from culler.analyze.runner import analyze_library
@@ -38,6 +39,7 @@ from culler.scan.scanner import add_library, scan_library
 from culler.server import routes_jobs, run
 from culler.server.jobs import REMOVALS, JobBusy, JobControl, JobKind, JobRunner, JobStatus
 from culler.server.work import Work
+from tests.fake_children import Script, ScriptedEngines
 from tests.fixtures import assert_in_temp
 from tests.fixtures.drive import unplug
 from tests.fixtures.images import encode_jpeg, scene
@@ -700,6 +702,40 @@ def test_update_groups_with_vectors(
     assert {"vetoed", "burst_help", "vector_links"} <= set(group)
     assert all(isinstance(group[k], int) for k in ("vetoed", "burst_help", "vector_links"))
     assert _is_sorted(catalog, library_id)
+
+
+def test_update_survives_an_unwritable_device_file(
+    catalog: Catalog, library: Path, in_process: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`home/ai` is a file, so neither the probe's answer nor what the run used can be saved:
+    the update still embeds and groups."""
+    pytest.importorskip("onnxruntime")
+    ctx = make_ctx(catalog)
+    monkeypatch.setattr(models, "DEFAULT", install_tiny(ctx.home))
+    monkeypatch.setattr(embed_mod, "SpawnedEngine", InlineEngine)
+    (ctx.home / "ai").write_bytes(b"not a folder")
+    library_id = add_library(catalog, library)
+    result = _update(ctx, catalog, library_id)
+    assert result["embed"]["skipped"] is None and result["embed"]["embedded"] > 0
+    assert result["group"]["with_vectors"] == result["embed"]["embedded"]
+    assert (ctx.home / "ai").read_bytes() == b"not a folder"
+
+
+def test_update_after_a_crash_groups_with_vectors(
+    catalog: Catalog, library: Path, in_process: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("onnxruntime")
+    ctx = make_ctx(catalog)
+    monkeypatch.setattr(models, "DEFAULT", install_tiny(ctx.home))
+    factory = ScriptedEngines(Script(COREML, crash_after=0), Script(CPU))
+    monkeypatch.setattr(embed_mod, "SpawnedEngine", factory)
+    library_id = add_library(catalog, library)
+    result = _update(ctx, catalog, library_id)
+    embed = result["embed"]
+    assert (embed["crashed"], embed["skipped"], embed["provider"]) == ("CoreML", None, "CPU")
+    assert embed["embedded"] == embed["total"] > 0
+    assert result["group"]["with_vectors"] > 0
+    assert len(factory.engines) == 2
 
 
 def test_update_without_model_groups_by_phash(

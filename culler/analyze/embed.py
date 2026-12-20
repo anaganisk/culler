@@ -6,10 +6,16 @@ saves the results every SAVE_EVERY. It reads only thumbnails in Culler's cache, 
 file. A thumbnail missing from the cache gets no row, so the photo is tried again later; one that
 can't be read, or that the model gave nothing usable for, gets an error row, which isn't tried
 again until the embedder version, the model or the thumbnail changes.
+
+It remembers in `home/ai/device.json` what each run used and how it ended. If the embed process
+dies while an accelerator is opening or running (a native crash Culler can't catch), that
+provider is avoided from then on and one new engine, which skips it, does the rest; a provider
+that wouldn't start or failed mid-run (the session's own fallback to CPU) is avoided too.
 """
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from collections import deque
@@ -17,12 +23,12 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, cast, get_args
 
 import numpy as np
 import numpy.typing as npt
 
-from culler.ai import embedder, models, runtime
+from culler.ai import device, embedder, models, runtime
 from culler.ai.embedder import CROP, VECTOR_DTYPE, ThumbError, ThumbMissing, model_tag, prepare
 from culler.ai.engine import Engine, EngineFailed, SkipReason, SpawnedEngine
 from culler.ai.models import ModelSpec
@@ -36,6 +42,10 @@ PAGE: Final = 500
 DECODERS: Final = 3
 IN_FLIGHT: Final = 2
 NO_RESULT: Final = "The model gave no usable result for this photo"
+RESTARTS: Final = 1  # new engines an update may start after a crash
+_PROBLEMS: Final = frozenset(get_args(device.Problem))  # the failures a run records
+
+log = logging.getLogger(__name__)
 
 # The measured, present, unheld files of library ? with a thumbnail and no embedding for model ?
 # at version ? or later made from that thumbnail. Use it with `f` and `a`.
@@ -61,6 +71,7 @@ class EmbedReport:
     fell_back: str | None = None
     skipped: SkipReason | None = None
     stopped: bool = False
+    crashed: str | None = None  # the provider (short name) that stopped the embed process
 
 
 def _params(library_id: int, spec: ModelSpec) -> tuple[int, str, int]:
@@ -159,7 +170,10 @@ def embed_library(
 ) -> EmbedReport:
     """Make the library's missing vectors. Skips, saying why in `skipped`, if the model isn't
     there or is damaged, or the add-on isn't installed. Starts no engine if nothing is to do.
-    If the engine fails, what it had made is saved and `skipped` names the reason."""
+    If the engine fails, what it had made is saved and `skipped` names the reason. If it dies
+    on an accelerator (not after Stop), that provider is avoided, named in `crashed`, and one
+    new engine goes on with the rest. Records the last engine's provider and problem in
+    `home/ai/device.json` once an engine started (or failed with a problem)."""
     home = data_dir() if home is None else home
     cache = cache_dir() if cache is None else cache
     spec = models.DEFAULT if spec is None else spec
@@ -183,23 +197,73 @@ def embed_library(
     if progress:
         progress(0, report.total)
 
-    eng = (engine or SpawnedEngine)(state.path, home)
+    make = engine or SpawnedEngine
+    restarts = 0
+    while True:
+        eng = make(state.path, home)
+        started, failed = _attempt(catalog, library_id, spec, cache, eng, stop, progress, report)
+        if eng.fell_back_from is not None:
+            _note(device.avoid(home, state.path, eng.fell_back_from, eng.fell_back or ""))
+        provider = eng.current_provider
+        crashed = (
+            failed is not None
+            and failed.reason == "stopped_unexpectedly"
+            and not stop.is_set()
+            and provider not in (None, runtime.CPU)
+        )
+        if not crashed or provider is None:
+            break
+        _note(device.avoid(home, state.path, provider, device.CRASHED))
+        report.crashed = report.crashed or runtime.SHORT.get(provider, provider)
+        if restarts == RESTARTS:
+            break
+        restarts += 1  # the new engine's probe skips the provider just avoided
+
+    report.skipped = None if failed is None else failed.reason
+    problem: device.Problem | None = None
+    if failed is not None and failed.reason in _PROBLEMS and not stop.is_set():
+        problem = cast(device.Problem, failed.reason)  # a Stop isn't the model's problem
+    if started or problem is not None:
+        _note(device.record_run(home, state.path, used=eng.current_provider, problem=problem))
+    report.stopped = stop.is_set()
+    return report
+
+
+def _note(note: str | None) -> None:
+    """Log a note from saving `device.json`; never fails the step (docs/CONTRIBUTING.md §2)."""
+    if note:
+        log.warning("Couldn't remember what the lookalike model ran on: %s", note)
+
+
+def _attempt(
+    catalog: Catalog,
+    library_id: int,
+    spec: ModelSpec,
+    cache: Path,
+    eng: Engine,
+    stop: threading.Event,
+    progress: Progress | None,
+    report: EmbedReport,
+) -> tuple[bool, EngineFailed | None]:
+    """Start `eng` and do what is still to do with it, then close it. Returns whether it
+    started (opened the model) and how it failed, if it did."""
+    started = False
     now = True
     try:
         provider = eng.start(stop)
         if provider is None:
-            report.stopped = True
-            return report
+            return False, None
+        started = True
         report.provider = provider
-        _run(catalog, library_id, spec, cache, eng, stop, progress, report)
+        done_before = report.embedded + report.errors  # saved by an engine before this one
+        _run(catalog, library_id, spec, cache, eng, stop, progress, report, done_before)
         now = False
+        return True, None
     except EngineFailed as exc:
-        report.skipped = exc.reason
+        return started, exc
     finally:
         report.fell_back = eng.fell_back
         eng.close(now=now)
-    report.stopped = stop.is_set()
-    return report
 
 
 def _run(
@@ -211,15 +275,17 @@ def _run(
     stop: threading.Event,
     progress: Progress | None,
     report: EmbedReport,
+    done_before: int = 0,
 ) -> None:
+    """Embed what is to do with a started engine. Progress counts on from `done_before`."""
     batch = runtime.BATCH
     waiting: list[_Row] = []
     in_flight: dict[int, list[tuple[int, str]]] = {}
     pixels = np.zeros((batch, CROP, CROP, 3), dtype=np.uint8)
     members: list[tuple[int, str]] = []
     next_id = 0
-    done = 0
-    told = 0  # the last `done` passed to progress
+    done = done_before
+    told = done_before  # the last `done` passed to progress
 
     def save() -> None:
         nonlocal waiting
