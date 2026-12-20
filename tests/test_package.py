@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import ast
 import importlib
+import re
+import subprocess
+import sys
+import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -62,3 +67,51 @@ def test_engine_has_no_web_imports() -> None:
                 names = [node.module]
             offenders += [f"{py.name}: {n}" for n in names if n.split(".")[0] in WEB_MODULES]
     assert offenders == []
+
+
+def _pyproject() -> dict[str, Any]:
+    root = Path(__file__).resolve().parent.parent
+    data: dict[str, Any] = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    return data
+
+
+def _req_name(requirement: str) -> str:
+    return re.split(r"[ ;<>=!~\[]", requirement.strip(), maxsplit=1)[0]
+
+
+def test_ai_extras_exist() -> None:
+    extras = _pyproject()["project"]["optional-dependencies"]
+    expected = {
+        "cpu": "onnxruntime",
+        "cuda": "onnxruntime-gpu",
+        "directml": "onnxruntime-directml",
+        "openvino": "onnxruntime-openvino",
+    }
+    assert set(expected) <= set(extras)
+    for extra, name in expected.items():
+        assert len(extras[extra]) == 1
+        assert _req_name(extras[extra][0]) == name
+
+
+def test_ai_extras_conflict() -> None:
+    conflicts = [
+        {frozenset(item.items()) for item in group}
+        for group in _pyproject()["tool"]["uv"]["conflicts"]
+    ]
+    four = {frozenset({("extra", e)}) for e in ("cpu", "cuda", "directml", "openvino")}
+    assert four in conflicts
+    for extra in ("cuda", "directml", "openvino"):
+        assert {frozenset({("group", "dev")}), frozenset({("extra", extra)})} in conflicts
+
+
+def test_onnxruntime_is_not_a_base_dependency() -> None:
+    deps = _pyproject()["project"]["dependencies"]
+    assert not [d for d in deps if _req_name(d).startswith("onnxruntime")]
+
+
+def test_importing_culler_ai_does_not_import_onnxruntime() -> None:
+    code = "import culler.ai, culler.cli; import sys; print('onnxruntime' in sys.modules)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.strip() == "False"

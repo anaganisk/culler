@@ -18,6 +18,13 @@ dependencies = [
 
 [project.optional-dependencies]
 heic = ["pillow-heif>=1.9.0"]  # iPhone photos
+# The AI runtime (Phase 7). Pick one: they provide the same module and overwrite each other.
+cpu = ["onnxruntime>=1.32.0"]
+cuda = ["onnxruntime-gpu>=1.32.0; sys_platform == 'linux' or sys_platform == 'win32'"]
+directml = ["onnxruntime-directml>=1.24.0; sys_platform == 'win32'"]
+openvino = [
+    "onnxruntime-openvino>=1.24.0; (sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')",
+]
 
 [project.scripts]
 culler = "culler.cli:main"
@@ -26,6 +33,7 @@ culler = "culler.cli:main"
 dev = [
     "httpx2>=2.0.0",  # Starlette's TestClient
     "mypy>=2.4.1",
+    "onnxruntime>=1.32.0",  # the dev runtime; the cuda, directml and openvino extras replace it
     "pillow-heif>=1.9.0",
     "playwright>=1.66.0",  # the browser tests
     "pre-commit>=4.7.0",
@@ -36,6 +44,15 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
+
+[tool.uv]
+# One onnxruntime package at a time: they all install the same module.
+conflicts = [
+    [{ extra = "cpu" }, { extra = "cuda" }, { extra = "directml" }, { extra = "openvino" }],
+    [{ group = "dev" }, { extra = "cuda" }],
+    [{ group = "dev" }, { extra = "directml" }],
+    [{ group = "dev" }, { extra = "openvino" }],
+]
 
 [tool.uv.build-backend]
 module-root = ""
@@ -70,5 +87,6 @@ files = ["culler", "tests", "scripts"]
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["rawpy", "rawpy.*", "pillow_heif", "pillow_heif.*", "send2trash", "send2trash.*"]
+module = ["rawpy", "rawpy.*", "pillow_heif", "pillow_heif.*", "send2trash", "send2trash.*",
+    "onnxruntime", "onnxruntime.*", "onnx", "onnx.*"]
 ignore_missing_imports = true
