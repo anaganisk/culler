@@ -206,3 +206,7 @@ The project's docs:
 - [Decisions and why we made them](docs/DECISIONS.md)
 
 Issues and ideas are welcome.
+
+## Licence
+
+Culler is free software under the [GNU General Public License v3.0](LICENSE).
