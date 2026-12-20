@@ -115,3 +115,42 @@ def test_importing_culler_ai_does_not_import_onnxruntime() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
     assert out.strip() == "False"
+
+
+def test_cli_port_still_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[int | None, bool]] = []
+
+    def fake_serve(port: int | None, *, open_browser: bool) -> int:
+        calls.append((port, open_browser))
+        return 0
+
+    monkeypatch.setattr("culler.server.run.serve", fake_serve)
+    assert main(["--port", "5000", "--no-browser"]) == 0
+    assert calls == [(5000, False)]
+
+
+def test_cli_help_shows_doctor_and_its_model_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert "doctor" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["doctor", "--help"])
+    out = capsys.readouterr().out
+    assert "--model PATH" in out
+    assert "--fresh" in out
+    assert "--json" in out
+
+
+def test_server_starts_without_onnxruntime() -> None:
+    code = (
+        "import sys\n"
+        "sys.modules['onnxruntime'] = None\n"
+        "import culler.cli\n"
+        "culler.cli.build_parser()\n"
+        "import culler.server.run, culler.server.app, culler.doctor\n"
+        "print('ok')\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+    assert out.strip() == "ok"
