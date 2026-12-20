@@ -34,6 +34,7 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run mypy
       - run: uv run pytest
+      - run: uv run culler doctor --model tests/data/tiny_embedder.onnx --fresh
       - name: "Benchmarks (Phase 1: 20k-file rescan < 5 s)"
         run: uv run pytest -m slow -s
         env:
