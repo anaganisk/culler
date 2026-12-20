@@ -47,3 +47,34 @@ def install_tiny(home: Path) -> ModelSpec:
     spec = tiny_spec()
     models.install_file(TINY_MODEL, home, spec)
     return spec
+
+
+def seed_thumbnails(catalog: Catalog, root: Path, cache: Path, n: int) -> int:
+    """A library of `n` measured photos with no files on disk: catalog rows, and a varied
+    480x320 JPEG thumbnail for each written straight to `cache`, with no analysis. 64 distinct
+    scenes are encoded once and their bytes reused, so 20,000 thumbnails take seconds. Returns
+    the library id."""
+    assert_in_temp(root)
+    assert_in_temp(cache)
+    root.mkdir(parents=True, exist_ok=True)
+    scenes = [encode_jpeg(scene(i, 480, 320), quality=80) for i in range(64)]
+    lib = add_library(catalog, root)
+    with catalog.write() as conn:
+        for i in range(n):
+            rel = f"thumbs/{i % 256:02x}/{i}.jpg"
+            target = cache.joinpath(*rel.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(scenes[i % len(scenes)])
+            photo = conn.execute(
+                "INSERT INTO photos (library_id, folder, key) VALUES (?, '', ?)", (lib, f"p{i}")
+            ).lastrowid
+            file_id = conn.execute(
+                "INSERT INTO files (library_id, photo_id, rel_path, role, size, mtime_ns, "
+                "needs_analysis) VALUES (?, ?, ?, 'jpeg', 1, 1, 0)",
+                (lib, photo, f"p{i}.jpg"),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO analysis (file_id, thumb, analyzed_at) VALUES (?, ?, 0)",
+                (file_id, rel),
+            )
+    return lib
