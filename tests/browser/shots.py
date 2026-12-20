@@ -1,4 +1,4 @@
-"""Screenshots to look at: light and dark, 1440 and 1024 px wide (docs/CONTRIBUTING.md §4)."""
+"""Screenshots to look at: light and dark, 1440 and 1024 px wide (docs/CONTRIBUTING.md §3)."""
 
 from __future__ import annotations
 

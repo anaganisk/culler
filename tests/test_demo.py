@@ -785,8 +785,8 @@ def test_check_duration_bounds(tmp_path: Path) -> None:
 
 
 def test_hero_uses_tokens_only() -> None:
-    """The hero's colours, type and radii come from tokens.css (docs/CONTRIBUTING.md §4): no hex value
-    and no px font size typed in its stylesheet or script."""
+    """The hero's colours, type and radii come from tokens.css (docs/CONTRIBUTING.md §3): no
+    hex value and no px font size typed in its stylesheet or script."""
     folder = Path(__file__).resolve().parent.parent / "scripts" / "demo"
     css = (folder / "hero.css").read_text(encoding="utf-8")
     js = (folder / "hero.js").read_text(encoding="utf-8")

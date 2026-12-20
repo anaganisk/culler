@@ -30,7 +30,7 @@ class _GuardedApp(FastAPI):
             openapi_url=None,
             redirect_slashes=False,  # an address is right or it is a 404
             # FastAPI can export traces, metrics and logs if environment variables ask for
-            # it. Culler sends nothing anywhere (docs/CONTRIBUTING.md §3).
+            # it. Culler sends nothing anywhere (docs/CONTRIBUTING.md §2).
             telemetry={
                 "auto_configure": False,
                 "tracing": False,

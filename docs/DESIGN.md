@@ -1,9 +1,8 @@
 # Design: Friendly bento (approved 16 Dec 2026)
 
-**Status: approved.** Direction F (light) and F2 (dark) on the design canvas:
-the design canvas (artboards "F. Friendly bento, light" and "F2. Friendly bento, dark").
+**Status: approved.** Direction F (light) and F2 (dark) from the design canvas (artboards "F. Friendly bento, light" and "F2. Friendly bento, dark").
 
-Build exactly this. Anything not covered here follows the same system; if a screen needs a pattern that doesn't exist yet, propose it before building it (`docs/CONTRIBUTING.md` §1).
+Build exactly this. Anything not covered here follows the same system; if a screen needs a pattern that doesn't exist yet, propose it before building it (`docs/CONTRIBUTING.md` §3).
 
 ## 1. The idea in one line
 

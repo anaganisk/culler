@@ -53,7 +53,7 @@ def test_cli_no_args(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_engine_has_no_web_imports() -> None:
-    """docs/CONTRIBUTING.md §3: the engine never imports web code; only culler/server may."""
+    """docs/CONTRIBUTING.md §2: the engine never imports web code; only culler/server may."""
     pkg = Path(culler.__file__).parent
     offenders: list[str] = []
     for py in pkg.rglob("*.py"):

@@ -1998,7 +1998,7 @@ def test_a_mark_made_during_a_new_scan_moves_in(page: Page) -> None:
     until(page, lambda: _motion(page, "mark-in", "shot-badge") == {"0.15s"})
 
 
-# --- Screenshots (docs/CONTRIBUTING.md §4) ----------------------------------------------------------
+# --- Screenshots (docs/CONTRIBUTING.md §3) --------------------------------------------------
 
 
 def _tab_to(page: Page, target: Locator) -> None:
