@@ -25,7 +25,12 @@ def main() -> None:
     graph = helper.make_graph(
         [
             helper.make_node(
-                "AveragePool", ["pixel_values"], ["pooled"], kernel_shape=[56, 56], strides=[56, 56]
+                "AveragePool",
+                ["pixel_values"],
+                ["pooled"],
+                kernel_shape=[56, 56],
+                strides=[56, 56],
+                pads=[0, 0, 0, 0],  # Core ML refuses the node without explicit pads
             ),
             helper.make_node("Flatten", ["pooled"], ["flat"], axis=1),
             helper.make_node("MatMul", ["flat", "W"], ["embedding"]),
