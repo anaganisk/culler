@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import http.client
 import shutil
 import socket
 import threading
@@ -263,3 +264,126 @@ def test_garbage_reply_is_plain_words(home: Path) -> None:
         spec = replace(DINOV2_SMALL, url=url)
         with pytest.raises(Offline):
             fetch(spec, home)
+
+
+class FakeResponse:
+    """A reply made by hand: status, headers and a body that can fail part-way."""
+
+    def __init__(
+        self,
+        status: int,
+        headers: dict[str, str],
+        body: bytes = b"",
+        fail: BaseException | None = None,
+    ) -> None:
+        self.status = status
+        self.headers = headers
+        self._body = body
+        self._fail = fail
+        self._at = 0
+
+    def __enter__(self) -> FakeResponse:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self, n: int) -> bytes:
+        if self._at >= len(self._body) and self._fail is not None:
+            raise self._fail
+        data = self._body[self._at : self._at + n]
+        self._at += len(data)
+        return data
+
+
+def opener_of(*replies: FakeResponse) -> tuple[Any, list[Any]]:
+    queue = list(replies)
+    seen: list[Any] = []
+
+    def open_url(request: Any, timeout: float) -> FakeResponse:
+        seen.append(request)
+        return queue.pop(0)
+
+    return open_url, seen
+
+
+def fake_spec() -> ModelSpec:
+    return replace(
+        DINOV2_SMALL,
+        url="https://example.invalid/m.onnx",
+        size=len(PAYLOAD),
+        sha256=hashlib.sha256(PAYLOAD).hexdigest(),
+    )
+
+
+def test_206_from_the_wrong_place_restarts_once(home: Path) -> None:
+    spec = fake_spec()
+    part = part_path(home, spec)
+    part.parent.mkdir(parents=True)
+    part.write_bytes(PAYLOAD[:1000])
+    total = len(PAYLOAD)
+    wrong = FakeResponse(206, {"Content-Range": f"bytes 500-{total - 1}/{total}"})
+    full = FakeResponse(200, {"Content-Length": str(total)}, PAYLOAD)
+    open_url, seen = opener_of(wrong, full)
+    path = fetch(spec, home, opener=open_url)
+    assert path.read_bytes() == PAYLOAD
+    assert len(seen) == 2
+    assert seen[0].get_header("Range") == "bytes=1000-"
+    assert seen[1].get_header("Range") is None
+
+
+def test_206_from_the_wrong_place_twice_is_an_error(home: Path) -> None:
+    spec = fake_spec()
+    part = part_path(home, spec)
+    part.parent.mkdir(parents=True)
+    part.write_bytes(PAYLOAD[:1000])
+    total = len(PAYLOAD)
+    bad = {"Content-Range": f"bytes 500-{total - 1}/{total}"}
+    # The first answer restarts; the second is a 206 to a request with no Range.
+    open_url, seen = opener_of(FakeResponse(206, bad), FakeResponse(206, bad))
+    part.write_bytes(PAYLOAD[:1000])
+    with pytest.raises(DownloadError):
+        fetch(spec, home, opener=open_url)
+    assert len(seen) == 2
+    assert not part.exists()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        http.client.IncompleteRead(b"x"),
+        http.client.LineTooLong("chunk size"),
+        ValueError("invalid literal for int() with base 16"),
+        ConnectionResetError(),
+    ],
+)
+def test_read_error_mid_body_is_plain_and_keeps_the_part(
+    home: Path, failure: BaseException
+) -> None:
+    spec = fake_spec()
+    body = PAYLOAD[: CHUNK * 2]
+    reply = FakeResponse(200, {"Content-Length": str(len(PAYLOAD))}, body, fail=failure)
+    open_url, _ = opener_of(reply)
+    with pytest.raises(DownloadError, match="the connection dropped at"):
+        fetch(spec, home, opener=open_url)
+    assert part_path(home, spec).stat().st_size == len(body)
+    assert not model_path(home, spec).exists()
+
+
+def test_a_non_numeric_content_length_is_plain_words(home: Path) -> None:
+    spec = fake_spec()
+    open_url, _ = opener_of(FakeResponse(200, {"Content-Length": "lots"}))
+    with pytest.raises(DownloadError, match="Hugging Face answered 200"):
+        fetch(spec, home, opener=open_url)
+    assert not part_path(home, spec).exists()
+
+
+def test_a_non_numeric_content_range_is_plain_words(home: Path) -> None:
+    spec = fake_spec()
+    part = part_path(home, spec)
+    part.parent.mkdir(parents=True)
+    part.write_bytes(PAYLOAD[:1000])
+    open_url, _ = opener_of(FakeResponse(206, {"Content-Range": "bytes a-b/c"}))
+    with pytest.raises(DownloadError, match="the server sent a file of -1 bytes"):
+        fetch(spec, home, opener=open_url)
+    assert not part.exists()

@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -106,14 +107,25 @@ class ModelDownloads:
         with self._lock:
             return self._view
 
-    def shutdown(self) -> None:
+    def clear(self) -> None:
+        """Forget the last download's progress and message (the model was removed)."""
+        with self._lock:
+            if not self._view.running:
+                self._view = DownloadView(False, 0, 0, None, False)
+
+    def shutdown(self, on_wait: Callable[[], None] | None = None, *, after: float = 1.0) -> None:
         """Refuse new downloads, stop the running one (its partial file stays) and wait for its
-        thread to end."""
+        thread to end. Calls `on_wait` once if that takes longer than `after` seconds."""
         with self._lock:
             self._closed = True
             self._stop.set()
             thread = self._thread
-        if thread is not None:
+        if thread is None:
+            return
+        thread.join(after)
+        if thread.is_alive():
+            if on_wait is not None:
+                on_wait()
             thread.join()
 
 
@@ -184,7 +196,9 @@ def router(ctx: ServerContext) -> APIRouter:
         if ctx.downloads.view().running:
             raise ApiError(409, "busy", BUSY_REMOVING)
         try:
-            return {"freed": models.remove(ctx.home, models.DEFAULT)}
+            freed = models.remove(ctx.home, models.DEFAULT)
+            ctx.downloads.clear()  # no stale "Stopped…" or progress for a model that is gone
+            return {"freed": freed}
         except ModelBusy as exc:
             raise ApiError(409, "busy", str(exc)) from exc
         except OSError as exc:

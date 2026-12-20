@@ -253,6 +253,57 @@ def test_download_and_update_run_side_by_side(
         c.post("/api/ai/download/stop")
 
 
+def test_remove_clears_the_stale_view(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    with served(catalog, tmp_path, mp, delay=0.05) as (_, c, _, _):
+        c.post("/api/ai/download", json={"consent": True})
+        _wait(c, lambda m: m["done"] > 0, "some progress")
+        c.post("/api/ai/download/stop")
+        stopped = _wait(c, lambda m: m["state"] != "downloading", "the stop")["model"]
+        assert stopped["error"].startswith("Stopped")
+        assert c.delete("/api/ai/model").status_code == 200
+        after = c.get("/api/ai").json()["model"]
+    assert after["state"] == "not_downloaded"
+    assert after["error"] is None
+    assert after["done"] == 0
+    assert after["partial"] == 0
+
+
+def test_remove_after_ready_does_not_show_full_progress(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    with served(catalog, tmp_path, mp) as (_, c, _, _):
+        c.post("/api/ai/download", json={"consent": True})
+        _wait(c, lambda m: m["state"] == "ready", "the model")
+        c.delete("/api/ai/model")
+        after = c.get("/api/ai").json()["model"]
+    assert (after["state"], after["done"], after["error"]) == ("not_downloaded", 0, None)
+
+
+def test_a_damaged_file_is_broken_with_its_error(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    with served(catalog, tmp_path, mp) as (_, c, _, spec):
+        path = model_path(tmp_path / "home", spec)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"not the model")
+        model = c.get("/api/ai").json()["model"]
+    assert model["state"] == "broken"
+    assert model["error"] == "the file is the wrong size"
+
+
+def test_shutdown_says_so_when_it_has_to_wait(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    said: list[str] = []
+    with served(catalog, tmp_path, mp, delay=0.2) as (ctx, c, _, _):
+        c.post("/api/ai/download", json={"consent": True})
+        _wait(c, lambda m: m["done"] > 0, "some progress")
+        ctx.downloads.shutdown(lambda: said.append("waiting"), after=0.0)
+    assert said == ["waiting"]
+
+
 def test_shutdown_stops_the_download(
     catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
 ) -> None:

@@ -64,7 +64,7 @@ def test_registry_pins_dinov2_small() -> None:
     assert "8b1f705a3a7f6f062f6bdd21986c1583d3ef105d" in s.url
     assert s.source == "Hugging Face, onnx-community/dinov2-small"
     assert s.licence == "Apache-2.0"
-    assert s.licence_note == "Meta's DINOv2-small (Apache-2.0), converted to ONNX by onnx-community"
+    assert s.licence_note == "Meta's DINOv2-small, converted to ONNX by onnx-community"
     assert models.mb(88_532_934) == "89 MB"
 
 

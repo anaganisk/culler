@@ -101,7 +101,7 @@ DINOV2_SMALL: Final = ModelSpec(
     sha256="f22797eabf810a75e41de68d378541ebea372122b25c4ce3ef25ff618250c20a",
     source="Hugging Face, onnx-community/dinov2-small",
     licence="Apache-2.0",
-    licence_note="Meta's DINOv2-small (Apache-2.0), converted to ONNX by onnx-community",
+    licence_note="Meta's DINOv2-small, converted to ONNX by onnx-community",
 )
 DEFAULT: Final = DINOV2_SMALL
 REGISTRY: Final[dict[str, ModelSpec]] = {DINOV2_SMALL.id: DINOV2_SMALL}

@@ -193,9 +193,14 @@ def _fetch(
             mode, done = "ab", partial
         elif code == 200:
             length = response.headers.get("Content-Length")
-            if length is not None and int(length) != spec.size:
-                _discard(part)
-                raise DownloadError(_size_message(int(length), spec.size))
+            if length is not None:
+                try:
+                    n = int(length)
+                except ValueError:
+                    raise DownloadError(HTTP_MESSAGE.format(code=code)) from None
+                if n != spec.size:
+                    _discard(part)
+                    raise DownloadError(_size_message(n, spec.size))
             mode, done = "wb", 0
         else:
             raise DownloadError(HTTP_MESSAGE.format(code=code))
@@ -208,10 +213,11 @@ def _fetch(
                     try:
                         data = response.read(min(chunk, spec.size - done))
                     except (
-                        http.client.IncompleteRead,
+                        http.client.HTTPException,  # incl. IncompleteRead, a bad chunk header
                         ConnectionError,
                         TimeoutError,
                         ssl.SSLError,
+                        ValueError,  # a chunk size that isn't a number
                     ):
                         data = b""
                     if not data:

@@ -113,6 +113,43 @@ def test_model_download_yes_and_y(
     assert "Downloaded DINOv2-small, checksum ok." in capsys.readouterr().out
 
 
+class Interrupted(Tty):
+    def __init__(self, error: BaseException) -> None:
+        super().__init__()
+        self.error = error
+
+    def readline(self, size: int | None = -1) -> str:  # type: ignore[override]
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), EOFError()])
+def test_model_download_ctrl_c_or_eof_at_the_prompt(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: BaseException,
+) -> None:
+    calls = Calls()
+    assert run_download(monkeypatch, Interrupted(error), calls) == 1
+    assert calls.n == 0
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_model_download_reads_stdin_at_call_time(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    from culler.cli import build_parser
+    from culler.model_cli import run
+
+    monkeypatch.setattr("sys.stdin", Tty("y\n"))
+    calls = Calls()
+    ns: argparse.Namespace = build_parser().parse_args(["model", "download"])
+    assert run(ns, downloader=calls) == 0
+    assert calls.n == 1
+
+
 def test_model_download_blank_answer_is_no(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = Calls()
     assert run_download(monkeypatch, Tty("\n"), calls) == 1
@@ -221,8 +258,7 @@ def test_model_status_lines(
     tail = [
         f"File         {path}",
         "Source       Hugging Face, onnx-community/dinov2-small",
-        "Licence      Apache-2.0 (Meta's DINOv2-small (Apache-2.0), converted to ONNX by "
-        "onnx-community)",
+        "Licence      Apache-2.0 (Meta's DINOv2-small, converted to ONNX by onnx-community)",
     ]
     size = models.mb(spec.size)
 

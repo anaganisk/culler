@@ -177,8 +177,10 @@ def serve(port: int | None, *, open_browser: bool) -> int:
                 signals.ignored = True
                 say_once = functools.cache(_say_finishing)  # whichever we wait for
                 work.refuse()
-                jobs.shutdown(say_once)  # refuses new jobs before it waits
-                downloads.shutdown()  # stops the download; its partial file stays
+                try:
+                    jobs.shutdown(say_once)  # refuses new jobs before it waits
+                finally:
+                    downloads.shutdown(say_once)  # stops the download; its partial file stays
                 work.finish(say_once)
     except KeyboardInterrupt:  # Ctrl+C while starting
         pass

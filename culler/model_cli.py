@@ -94,7 +94,12 @@ def _download(
         if not stdin.isatty():
             return _fail("Add --yes to download without asking.", 2)
         print("Download it? [y/N] ", end="", flush=True)
-        if stdin.readline().strip().lower() not in ("y", "yes"):
+        try:
+            answer = stdin.readline()
+        except (KeyboardInterrupt, EOFError):
+            print(file=sys.stderr)  # end the prompt's line; nothing was downloaded
+            return 1
+        if answer.strip().lower() not in ("y", "yes"):
             return 1
     stop = threading.Event()
     progress = _Progress()
@@ -142,7 +147,7 @@ def _remove(home: Path) -> int:
 def run(
     ns: argparse.Namespace,
     *,
-    stdin: TextIO = sys.stdin,
+    stdin: TextIO | None = None,
     downloader: Callable[..., Path] = download,
 ) -> int:
     utf8_output()
@@ -151,7 +156,7 @@ def run(
         case "status":
             return _status(home)
         case "download":
-            return _download(home, ns, stdin, downloader)
+            return _download(home, ns, sys.stdin if stdin is None else stdin, downloader)
         case "install":
             return _install(home, ns.file)
         case _:
