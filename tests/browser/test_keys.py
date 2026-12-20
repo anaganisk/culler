@@ -408,6 +408,7 @@ def test_arrows_with_reduced_motion(page: Page) -> None:
 
     world = PileWorld(page, *_bursts_world())
     world.open()
+    expect(page.locator("main .pile-photo .reason b")).to_have_text("DSCF2042")  # loaded (K7)
     _press(page, "ArrowRight")
     expect(page.locator("#shot-2041")).to_have_attribute("aria-pressed", "true")
     assert page.evaluate("document.getAnimations().length") == 0
