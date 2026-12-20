@@ -406,9 +406,13 @@ def test_arrows_with_reduced_motion(page: Page) -> None:
     assert moved["inView"], "scrolled into view at once"
     assert moved["animations"] == 0
 
+    # Bursts opens with the libraries Every photo had, one, and loads again once the new list
+    # of two comes. DSCF2042 is on show after the first load already, but the arrow is ignored
+    # while the second is under way (K7): the place, "155 of 212", counts both libraries.
     world = PileWorld(page, *_bursts_world())
     world.open()
-    expect(page.locator("main .pile-photo .reason b")).to_have_text("DSCF2042")  # loaded (K7)
+    expect(page.locator("main .pile-meta span").first).to_have_text("Pile 155 of 212")
+    expect(page.locator("main .pile-photo .reason b")).to_have_text("DSCF2042")
     _press(page, "ArrowRight")
     expect(page.locator("#shot-2041")).to_have_attribute("aria-pressed", "true")
     assert page.evaluate("document.getAnimations().length") == 0
