@@ -25,6 +25,7 @@ import uvicorn
 from culler.catalog.db import Catalog
 from culler.paths import catalog_path
 from culler.server import errors
+from culler.server.ai import ModelDownloads
 from culler.server.app import create_app
 from culler.server.context import ServerContext
 from culler.server.jobs import JobRunner
@@ -160,6 +161,7 @@ def serve(port: int | None, *, open_browser: bool) -> int:
     signals = _Signals()
     work = Work()
     jobs = JobRunner()
+    downloads = ModelDownloads()
     try:
         with (
             signals.handled(),
@@ -168,7 +170,7 @@ def serve(port: int | None, *, open_browser: bool) -> int:
         ):
             try:
                 with work.counting():
-                    _run(sock, catalog, jobs, signals, open_browser=open_browser)
+                    _run(sock, catalog, jobs, downloads, signals, open_browser=open_browser)
             finally:
                 # The server has stopped. Whatever still uses the catalog ends here, before
                 # it closes, however we got here.
@@ -176,6 +178,7 @@ def serve(port: int | None, *, open_browser: bool) -> int:
                 say_once = functools.cache(_say_finishing)  # whichever we wait for
                 work.refuse()
                 jobs.shutdown(say_once)  # refuses new jobs before it waits
+                downloads.shutdown()  # stops the download; its partial file stays
                 work.finish(say_once)
     except KeyboardInterrupt:  # Ctrl+C while starting
         pass
@@ -210,6 +213,7 @@ def _run(
     sock: socket.socket,
     catalog: Catalog,
     jobs: JobRunner,
+    downloads: ModelDownloads,
     signals: _Signals,
     *,
     open_browser: bool,
@@ -219,6 +223,7 @@ def _run(
         token=secrets.token_urlsafe(32),
         port=sock.getsockname()[1],
         jobs=jobs,
+        downloads=downloads,
     )
     url = f"http://{HOST}:{ctx.port}"
 
