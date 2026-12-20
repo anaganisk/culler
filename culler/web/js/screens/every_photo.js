@@ -475,9 +475,13 @@ export function openPhotoGrid({
     draw(); // Clear mark is off again, now that the photo has no mark
   }
 
-  /** K12: `n` stars for the selected photo, none if it has `n` already. 1 to 5 do this. */
+  /** K12: `n` stars for the selected photo, none if it has `n` already. 1 to 5 do this. The
+   * Stars filter's counts are asked for again (`filterTurn` leaves an older answer behind). */
   function rateShown(n) {
-    return decisions.decide(`stars-${n}`, () => decisions.rateShown(n, cards.starsSaid));
+    return decisions.decide(`stars-${n}`, async () => {
+      await decisions.rateShown(n, cards.starsSaid);
+      if (!closed) loadFilters();
+    });
   }
 
   // --- Drawing -----------------------------------------------------------------------------

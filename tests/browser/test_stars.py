@@ -352,6 +352,23 @@ def test_the_stars_filter(page: Page, screen: str) -> None:
     assert "stars" not in parse_qs(world.listed[-1].partition("?")[2])
 
 
+@pytest.mark.parametrize("screen", ["photos", "keepers"])
+def test_the_stars_filter_counts_follow_a_rating(page: Page, screen: str) -> None:
+    """A rating changes the Stars filter's counts: 5 stars for a photo with 3, and "5 stars"
+    goes from 2 to 3."""
+    world = _stars_world(page, mark="keep" if screen == "keepers" else "none")
+    world.open(screen)
+    expect(page.locator("main .page-count")).to_have_count(1)
+    select = page.get_by_role("combobox", name="Stars", exact=True)
+    expect(select.locator("option").nth(1)).to_have_text("5 stars (2)")
+    page.locator("#tile-2047").click()
+    expect(page.locator("main .selected-name")).to_have_text("DSCF2047.JPG")
+    page.keyboard.press("5")
+    expect(_toast(page)).to_have_text("5 stars for DSCF2047")
+    expect(select.locator("option").nth(1)).to_have_text("5 stars (3)")
+    expect(select.locator("option").nth(3)).to_have_text("3 stars or more (6)")
+
+
 def test_the_fake_takes_the_stars_filter(page: Page, problems: list[str]) -> None:
     """PhotoWorld refuses a Stars value the server refuses."""
     world = _stars_world(page)
