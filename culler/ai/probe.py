@@ -251,6 +251,8 @@ def _try(
         match = cpu_match(ref, out)
     except WrongOutput as exc:
         return failed(str(exc))
+    except Exception:  # output numpy can't check (not numbers, an odd dtype): R6's reason
+        return failed("output is not finite")
     speed = _speed(seconds)
     if match < MATCH_AT_LEAST:
         return failed(f"doesn't match CPU ({match:.4f})", speed, match)

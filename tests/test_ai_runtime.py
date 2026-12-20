@@ -319,3 +319,9 @@ def test_fixed_dims_refuses_bool_dims(tmp_path: Path) -> None:
     ort = FakeOrt([CPU], input_shape=[16, True, 224, 224])
     with pytest.raises(ModelUnusable):
         fixed_dims(session_for(ort, TINY_MODEL, CPU, home=tmp_path, fixed={}))
+
+
+def test_fixed_dims_refuses_a_model_with_no_inputs(tmp_path: Path) -> None:
+    ort = FakeOrt([CPU], no_inputs=True)
+    with pytest.raises(ModelUnusable, match="input"):
+        fixed_dims(session_for(ort, TINY_MODEL, CPU, home=tmp_path, fixed={}))

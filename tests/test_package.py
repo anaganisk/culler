@@ -104,13 +104,29 @@ def test_ai_extras_conflict() -> None:
         assert {frozenset({("group", "dev")}), frozenset({("extra", extra)})} in conflicts
 
 
+def test_dev_runtime_is_skipped_where_it_has_no_wheel() -> None:
+    """onnxruntime 1.32 has no wheel for Python 3.15, Intel Macs or macOS before 14."""
+    dev = _pyproject()["dependency-groups"]["dev"]
+    runtime = [d for d in dev if _req_name(d).startswith("onnxruntime")]
+    assert len(runtime) == 1 and _req_name(runtime[0]) == "onnxruntime"
+    marker = runtime[0].split(";", 1)[1]
+    assert "python_version < '3.15'" in marker
+    assert "sys_platform != 'darwin'" in marker
+    assert "platform_machine == 'arm64'" in marker
+    assert "platform_release >= '23'" in marker
+
+
 def test_onnxruntime_is_not_a_base_dependency() -> None:
     deps = _pyproject()["project"]["dependencies"]
     assert not [d for d in deps if _req_name(d).startswith("onnxruntime")]
 
 
 def test_importing_culler_ai_does_not_import_onnxruntime() -> None:
-    code = "import culler.ai, culler.cli; import sys; print('onnxruntime' in sys.modules)"
+    code = (
+        "import culler.ai, culler.cli, culler.doctor, culler.ai.probe, culler.server.app\n"
+        "import sys\n"
+        "print('onnxruntime' in sys.modules)\n"
+    )
     out = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout

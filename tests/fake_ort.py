@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -16,7 +16,7 @@ TINY_MODEL: Path = Path(__file__).parent / "data" / "tiny_embedder.onnx"
 
 Behaviour = Literal[
     "ok", "fails_to_start", "drops_to_cpu", "run_fails", "garbage", "nan", "wrong_shape",
-    "slightly_off",
+    "slightly_off", "strings",
 ]  # fmt: skip
 
 # The tiny model's maths: 56x56 average pool -> 48 means -> fixed rng(7) projection to 384.
@@ -80,25 +80,32 @@ class FakeNodeArg:
 
 class FakeSession:
     def __init__(
-        self, running: list[str], behaviour: Behaviour, input_shape: list[int | str | None]
+        self,
+        running: list[str],
+        behaviour: Behaviour,
+        input_shape: list[int | str | None],
+        no_inputs: bool = False,
     ) -> None:
         self._running = running
         self._behaviour = behaviour
         self._input = FakeNodeArg("pixel_values", input_shape)
+        self._no_inputs = no_inputs
 
     def get_providers(self) -> list[str]:
         return list(self._running)
 
     def get_inputs(self) -> Sequence[FakeNodeArg]:
-        return [self._input]
+        return [] if self._no_inputs else [self._input]
 
     def run(
         self, output_names: None, input_feed: Mapping[str, npt.NDArray[np.float32]], /
-    ) -> list[npt.NDArray[np.float32]]:
+    ) -> list[npt.NDArray[Any]]:
         if self._behaviour == "run_fails":
             raise RuntimeError("fake run failed\nsecond line")
         out = tiny_features(input_feed[self._input.name])
         rng = np.random.default_rng(11)
+        if self._behaviour == "strings":
+            return [np.full(out.shape, "x")]  # the right shape, but not numbers
         if self._behaviour == "garbage":
             out = rng.standard_normal(out.shape).astype(np.float32)
         elif self._behaviour == "nan":
@@ -129,11 +136,13 @@ class FakeOrt:
         behaviour: Mapping[str, Behaviour] | None = None,
         version: str = "1.32.0",
         input_shape: Sequence[int | str | None] | None = None,
+        no_inputs: bool = False,
     ) -> None:
         self.__version__ = version
         self.available = list(available)
         self.behaviour: dict[str, Behaviour] = dict(behaviour or {})
         self.input_shape: list[int | str | None] = list(input_shape or [16, 3, 224, 224])
+        self.no_inputs = no_inputs
         self.calls: list[tuple[list[ProviderSpec], dict[str, object]]] = []
         self.paths: list[str] = []
 
@@ -160,6 +169,8 @@ class FakeOrt:
         if behaviour == "fails_to_start":
             raise RuntimeError(f"fake {first} could not start\nsecond line")
         if behaviour == "drops_to_cpu" or (first != CPU and first not in self.available):
-            return FakeSession([CPU], self.behaviour.get(CPU, "ok"), self.input_shape)
+            return FakeSession(
+                [CPU], self.behaviour.get(CPU, "ok"), self.input_shape, self.no_inputs
+            )
         running = [first] if first == CPU else [first, CPU]
-        return FakeSession(running, behaviour, self.input_shape)
+        return FakeSession(running, behaviour, self.input_shape, self.no_inputs)

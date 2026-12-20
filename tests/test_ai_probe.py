@@ -398,3 +398,23 @@ def test_on_try_names_each_provider_run(model: Path, home: Path) -> None:
     tried.clear()
     assert _run(FakeOrt([COREML, CPU]), model, home, on_try=tried.append).cached
     assert tried == []
+
+
+def test_non_numeric_output_is_not_finite(model: Path, home: Path) -> None:
+    result = _run(FakeOrt([COREML, CPU], {COREML: "strings"}), model, home)
+    out = _by_provider(result)
+    assert out[COREML].state == "failed"
+    assert out[COREML].reason == "output is not finite"
+    assert result.chosen == CPU
+
+
+def test_an_odd_error_in_the_match_is_a_failure_not_a_crash(
+    model: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def odd(*_args: object) -> float:
+        raise ValueError("odd")
+
+    monkeypatch.setattr(probe_mod, "cpu_match", odd)
+    result = _run(FakeOrt([COREML, CPU], {COREML: "ok"}), model, home)
+    assert _by_provider(result)[COREML].reason == "output is not finite"
+    assert result.chosen == CPU

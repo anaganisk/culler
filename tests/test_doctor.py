@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import io
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import numpy as np
 import pytest
 
 import culler.doctor as doctor_mod
+from culler.ai.probe import Probe
 from culler.ai.runtime import AddOn
 from culler.cli import main
 from culler.doctor import Report, exit_code, gather, to_json, to_text
@@ -291,3 +294,59 @@ def test_doctor_text_never_says_delete(tmp_path: Path) -> None:
         gather(model=tmp_path / "nope.onnx", home=tmp_path, addon=_fake()),
     ):
         assert "delete" not in to_text(report).lower()
+
+
+def _cp1252() -> tuple[io.BytesIO, io.TextIOWrapper]:
+    buf = io.BytesIO()
+    return buf, io.TextIOWrapper(buf, encoding="cp1252", errors="strict")
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_doctor_writes_utf8_on_a_legacy_code_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_json: bool
+) -> None:
+    """Windows gives redirected output the locale code page; a non-Western path must not crash."""
+    home = tmp_path / "Дом 家"
+    monkeypatch.setenv("CULLER_HOME", str(home))
+    out_buf, out = _cp1252()
+    err_buf, err = _cp1252()
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.stderr", err)
+    args = argparse.Namespace(model=None, fresh=False, json=as_json)
+    assert doctor_mod.run(args) == 0
+    out.flush()
+    err.flush()
+    text = out_buf.getvalue().decode("utf-8")
+    if as_json:
+        assert json.loads(text)["data_folder"] == str(home)
+    else:
+        assert f"Data folder  {home} (not made yet)" in text.splitlines()
+    err_buf.getvalue().decode("utf-8")
+
+
+def test_doctor_turns_an_unexpected_probe_error_into_unusable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: object, **_kwargs: object) -> Probe:
+        raise RuntimeError("something odd\nsecond line")
+
+    monkeypatch.setattr(doctor_mod, "probe", boom)
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=_fake())
+    assert report.model.state == "unusable"
+    assert report.model.error == "something odd"
+    assert f"Model        can't use {TINY_MODEL.name}: something odd" in _lines(report)
+    assert exit_code(report) == 1
+
+
+def test_doctor_reports_a_model_with_no_inputs(tmp_path: Path) -> None:
+    addon = AddOn(FakeOrt([COREML, CPU], no_inputs=True), ONE, None)
+    report = gather(model=TINY_MODEL, home=tmp_path, addon=addon)
+    assert report.model.state == "unusable"
+    assert report.model.error is not None and "input" in report.model.error
+    assert exit_code(report) == 1
+
+
+def test_doctor_hides_the_providers_line_for_an_unusable_model(tmp_path: Path) -> None:
+    report = gather(model=tmp_path / "missing.onnx", home=tmp_path, addon=_fake())
+    assert report.model.state == "unusable"
+    assert not _starting(report, "Providers")

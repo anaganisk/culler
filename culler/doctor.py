@@ -8,6 +8,7 @@ under `home/ai/`. It makes no network call.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import platform
 import sys
@@ -115,6 +116,8 @@ def _model_info(
         )
     except ModelUnusable as exc:
         return unusable(str(exc), size, sha), None
+    except Exception as exc:  # anything else the runtime throws: report it, never a traceback
+        return unusable(first_line(exc), size, sha), None
     return ModelInfo("ok", model, size, sha, None), result
 
 
@@ -239,7 +242,7 @@ def to_text(report: Report) -> str:
     lines.append(_line("Model", _model_text(report.model)))
     if report.probe is not None:
         lines += _probe_lines(report.probe)
-    elif report.addon.ort is not None:
+    elif report.addon.ort is not None and report.model.state == "not_downloaded":
         shorts = ", ".join(SHORT[p] for p in report.available)
         lines.append(_line("Providers", f"{shorts}; tested once there is a model"))
     return "\n".join(lines)
@@ -299,7 +302,15 @@ def _say_testing(short: str) -> None:
     print(f"Testing {short} (the first time can take a minute)…", file=sys.stderr, flush=True)
 
 
+def _utf8_output() -> None:
+    """Windows gives redirected output the locale code page, which can't spell every path."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def run(argv_ns: argparse.Namespace) -> int:
+    _utf8_output()
     model: Path | None = argv_ns.model
     report = gather(model=model, fresh=bool(argv_ns.fresh), on_try=_say_testing)
     if argv_ns.json:

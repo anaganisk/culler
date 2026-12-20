@@ -221,7 +221,10 @@ def session_for(
 def fixed_dims(session: SessionLike) -> dict[str, int]:
     """Names of the model's symbolic input dimensions, pinned to INPUT_SHAPE. Raises
     ModelUnusable if the input isn't rank 4 or a fixed dimension disagrees with INPUT_SHAPE."""
-    shape = list(session.get_inputs()[0].shape)
+    inputs = session.get_inputs()
+    if not inputs:
+        raise ModelUnusable(f"the model has no input, Culler feeds {INPUT_SHAPE}")
+    shape = list(inputs[0].shape)
     mismatch = f"the model expects input {shape}, Culler feeds {INPUT_SHAPE}"
     if len(shape) != len(INPUT_SHAPE):
         raise ModelUnusable(mismatch)
