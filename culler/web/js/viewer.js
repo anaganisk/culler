@@ -11,6 +11,7 @@ import { announce, liveRegion } from "./live.js";
 import { askForPicture } from "./previews.js";
 import { check, markPill, shortNames, starWords, stem, thumbnail } from "./screens/pile_cards.js";
 import { count, number } from "./text.js";
+import { toast } from "./ui.js";
 import { fitBox, fullBox, panBy, pointAt } from "./zoom.js";
 
 const FULL_LIMIT = 120_000; // ms to wait for why a full-size picture failed: a demosaic is slow
@@ -557,7 +558,8 @@ export function openViewer({
     if (!run || !(arrow || DECIDING.has(name))) return;
     event.preventDefault();
     if (panels.length !== 1 || (event.repeat && !arrow)) return;
-    press(run, Boolean(arrow));
+    // A screen's function says its own refusals; anything else it throws is said here.
+    press(run, Boolean(arrow)).catch(() => toast(UNEXPECTED));
   }
 
   /**
@@ -578,7 +580,7 @@ export function openViewer({
   /**
    * K13: the screen's photo on show now, in place of the one shown, at the same Fit or 100%
    * and place; none closes the viewer, the focus going back as on Escape. A new photo is said
-   * by its alt text, but after an arrow: the screen says the move itself (K16); a mark or stars
+   * by its alt text, except after an arrow: the screen says the move itself (K16); a mark or stars
    * on the same photo are said by their toast.
    */
   function follow(byArrow) {

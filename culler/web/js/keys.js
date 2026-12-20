@@ -39,7 +39,9 @@ export function onKeys(bindings, { repeat = [] } = {}) {
   const known = new Map(Object.entries(bindings).map(([key, run]) => [key.toLowerCase(), run]));
   const repeats = new Set(repeat.map((key) => key.toLowerCase()));
   let spaceDown = false; // its keydown was ours, so its keyup is too
-  let passed = null; // the key let through on its first press, while it is held
+  // The key let through on its first press, while it is held. Left stale after its keyup, it
+  // only lets a later held repeat of that key keep its browser default, as the first press did.
+  let passed = null;
   const ours = (event) => {
     if (!isPlainPress(event)) return null;
     if (event.target instanceof Element && event.target.closest(FIELDS)) return null;

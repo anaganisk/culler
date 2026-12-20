@@ -88,22 +88,21 @@ export function setHints(keys = [], how = {}) {
   hintsShown = same;
   const line = (pick, gap) =>
     keys.flatMap((key, i) => [i ? gap : "", el("b", {}, key[0]), ` ${pick(key)}`]);
-  const pill = el(
-    "button",
-    {
-      class: "btn btn-small",
-      id: "all-keys",
-      type: "button",
-      onclick: () => openKeysDialog(screen, allKeys),
-    },
-    "Keys",
-  );
   hints.replaceChildren(
     ...(keys.length
       ? [
           el("span", { class: "hints-long" }, "Shortcuts: ", ...line(([, does]) => does, ", ")),
           el("span", { class: "hints-short" }, ...line(([, does, short = does]) => short, " · ")),
-          pill,
+          el(
+            "button",
+            {
+              class: "btn btn-small",
+              id: "all-keys",
+              type: "button",
+              onclick: () => openKeysDialog(screen, allKeys),
+            },
+            "Keys",
+          ),
         ]
       : []),
   );

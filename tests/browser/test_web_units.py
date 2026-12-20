@@ -1448,3 +1448,33 @@ def test_caption_of(page: Page) -> None:
         "mark": "set-aside",
     }
     assert caption(2, None) == {"text": "", "kind": "note", "mark": None}
+
+
+FAILING_KEY: Final = """async () => {
+  const { openViewer } = await import("/app/js/viewer.js");
+  const photo = { id: 7, name: "DSCF0007.JPG", folder: "2024", mark: "none", rating: 0,
+                  width: 300, height: 200, has_raw: false, has_thumb: true, error: null };
+  const shown = () => ({ photos: [photo], chosen: [7], title: "Full screen" });
+  window.ran = 0;
+  openViewer({
+    ...shown(),
+    captions: () => ({ text: "DSCF0007", kind: "note", mark: null }),
+    alt: () => "DSCF0007",
+    keys: { p: async () => { window.ran += 1; throw new Error("the screen failed"); } },
+    current: shown,
+  });
+}"""
+
+
+def test_a_key_that_fails_in_the_viewer(page: Page) -> None:
+    """K13: a screen's function that fails in Full screen leaves no error unhandled; the
+    viewer says so in its own words and still shows the screen's photo."""
+    ready(page)
+    page.route("**/api/photos/7/*", lambda route: route.fulfill(body=_picture()))
+    page.evaluate(FAILING_KEY)
+    viewer = page.locator("dialog.viewer[open]")
+    expect(viewer).to_be_visible()
+    page.keyboard.press("p")
+    until(page, lambda: page.evaluate("window.ran") == 1)
+    expect(viewer.locator(".toast")).to_have_text("Something went wrong in Culler. Try again.")
+    expect(viewer.locator(".viewer-panel img")).to_have_attribute("alt", "DSCF0007")
