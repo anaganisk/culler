@@ -89,9 +89,9 @@ Split into reviewable steps; each needs its own approval.
 
 ### Phase 7: AI similarity
 - [ ] Opt-in: the user approves a one-time model download (DINOv2-small, ONNX; chosen over CLIP ViT-B/32 on 2026-12-20, see DECISIONS)
-- [ ] Provider auto-selection and CPU fallback; `culler doctor` reports what was chosen and why
+- [x] Provider auto-selection and CPU fallback; `culler doctor` reports what was chosen and why (7a, merged 2026-12-20; checked on real models in 7f)
 - [ ] Embeddings computed from cached thumbnails
-- [ ] pip extras: `cpu`, `cuda`, `directml`, `openvino`; ROCm documented
+- [x] pip extras: `cpu`, `cuda`, `directml`, `openvino`; ROCm documented (7a, 2026-12-20: AMD through MIGraphX only, see DECISIONS)
 - **Done when:** verified on real hardware for each platform the user can test (Apple Silicon at least).
 
 ### Phase 8: XMP and pro workflow

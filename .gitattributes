@@ -13,4 +13,5 @@
 *.woff2 binary
 *.gif binary
 *.mp4 binary
+*.onnx binary
 *.svg text

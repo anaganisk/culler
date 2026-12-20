@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from culler import __version__, instance
 from culler.catalog.db import CatalogTooNewError
@@ -33,11 +34,34 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-browser", action="store_true", help="don't open Culler in the browser"
     )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    doctor = commands.add_parser(
+        "doctor",
+        help="check the add-ons, the model and which provider Culler would use",
+        description=(
+            "Check the add-ons, the model and which provider Culler would use, and why. "
+            "Works while Culler is open."
+        ),
+    )
+    doctor.add_argument(
+        "--model",
+        type=Path,
+        metavar="PATH",
+        help="an .onnx model to test every provider with (the result is saved)",
+    )
+    doctor.add_argument(
+        "--fresh", action="store_true", help="test again instead of using the saved result"
+    )
+    doctor.add_argument("--json", action="store_true", help="print the report as JSON")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "doctor":
+        from culler.doctor import run  # no lock, no catalog, no data folder: works while open
+
+        return run(args)
     folder = data_dir()
     try:
         handle = instance.acquire(folder)
