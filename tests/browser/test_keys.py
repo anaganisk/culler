@@ -5,6 +5,7 @@ grid. A held arrow asks for one preview, where it rests. With made-up servers.""
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from typing import Any, Final
 from urllib.parse import urlparse
@@ -421,6 +422,31 @@ def test_arrows_with_reduced_motion(page: Page) -> None:
 # --- Screens without arrows ---------------------------------------------------------------
 
 
+def _model_asks(page: Page) -> Callable[[], None]:
+    """Home's model card asks GET /api/ai each time it is drawn, and if it is drawn again while
+    an ask is under way, asks once more as that answer comes (docs/DESIGN.md, Finding
+    lookalikes). The wait this gives ends when no ask is under way, two round trips running."""
+    under_way: set[Request] = set()
+
+    def sent(request: Request) -> None:
+        if request.method == "GET" and urlparse(request.url).path == "/api/ai":
+            under_way.add(request)
+
+    page.on("request", sent)
+    page.on("requestfinished", under_way.discard)
+    page.on("requestfailed", under_way.discard)
+
+    def wait() -> None:
+        deadline = time.monotonic() + 10
+        quiet = 0
+        while quiet < 2:
+            assert time.monotonic() < deadline, "the card never stopped asking"
+            round_trip(page)
+            quiet = 0 if under_way else quiet + 1
+
+    return wait
+
+
 def _no_arrows(page: Page) -> None:
     page.evaluate(WATCH_KEYS)
     asked = requests_from_now(page)
@@ -438,8 +464,9 @@ def test_no_arrows_on_holding_and_home(page: Page) -> None:
     _no_arrows(page)
 
     world = PileWorld(page, *_bursts_world())
+    model_known = _model_asks(page)
     world.open("home")
-    round_trip(page)
+    model_known()
     _no_arrows(page)
     assert world.sent == []
 
