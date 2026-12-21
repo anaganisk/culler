@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from culler.ai import models
+from culler.ai import device, models, runtime
 from culler.ai.models import ModelSpec, model_path, part_path
 from culler.catalog.db import Catalog
 from culler.server.context import ServerContext
@@ -88,7 +89,7 @@ def test_get_ai_not_downloaded(catalog: Catalog, tmp_path: Path, mp: pytest.Monk
         answer = c.get("/api/ai")
     assert answer.status_code == 200
     body = answer.json()
-    assert set(body) == {"model", "addon"}
+    assert set(body) == {"model", "addon", "device"}
     assert set(body["model"]) == KEYS
     assert body["model"]["state"] == "not_downloaded"
     assert body["model"]["size"] == spec.size
@@ -335,3 +336,87 @@ def test_server_imports_no_downloader_at_start() -> None:
     )
     done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, check=False)
     assert done.returncode == 0, done.stderr.decode()
+
+
+def _ai_get(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch, setup: Callable[[Path, Path], None]
+) -> dict[str, Any]:
+    with served(catalog, tmp_path, mp) as (ctx, c, _, spec):
+        setup(ctx.home, model_path(ctx.home, spec))
+        body: dict[str, Any] = c.get("/api/ai").json()
+    return body
+
+
+NO_DEVICE = {"runs_on": None, "ran_at": None, "fell_back": None, "problem": None}
+
+
+def test_get_ai_device_before_any_run(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    body = _ai_get(catalog, tmp_path, mp, lambda home, model: None)
+    assert body["device"] == NO_DEVICE
+
+
+def test_get_ai_device_after_a_run(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    def setup(home: Path, model: Path) -> None:
+        device.record_run(home, model, used=runtime.COREML, problem=None)
+
+    body = _ai_get(catalog, tmp_path, mp, setup)
+    stored = device.load(tmp_path / "home", model_path(tmp_path / "home", models.DEFAULT))
+    assert body["device"] == {**NO_DEVICE, "runs_on": "CoreML", "ran_at": stored.ran_at}
+    assert stored.ran_at is not None
+
+
+def test_get_ai_device_fell_back(catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch) -> None:
+    def setup(home: Path, model: Path) -> None:
+        device.avoid(home, model, "CUDAExecutionProvider", "it failed", now=lambda: _at(1))
+        device.avoid(home, model, runtime.DML, "it stopped it", now=lambda: _at(2))
+        device.record_run(home, model, used=runtime.CPU, problem=None)
+
+    body = _ai_get(catalog, tmp_path, mp, setup)["device"]
+    assert body["runs_on"] == "CPU"
+    assert body["fell_back"] == {
+        "from": "DirectML",
+        "at": _at(2).isoformat(timespec="seconds"),
+        "why": "it stopped it",
+    }
+
+
+def _at(minute: int) -> Any:
+    from datetime import datetime
+
+    return datetime(2026, 12, 20, 9, minute, tzinfo=UTC)
+
+
+def test_get_ai_device_problem(catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch) -> None:
+    def setup(home: Path, model: Path) -> None:
+        device.record_run(home, model, used=None, problem="model_unusable")
+
+    assert _ai_get(catalog, tmp_path, mp, setup)["device"]["problem"] == "model_unusable"
+
+
+def test_get_ai_device_other_onnxruntime(
+    catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch
+) -> None:
+    def setup(home: Path, model: Path) -> None:
+        device.record_run(home, model, used=runtime.COREML, problem="failed")
+        mp.setattr("culler.server.ai._packages", lambda: (("onnxruntime-gpu", "9.9.9"),))
+
+    assert _ai_get(catalog, tmp_path, mp, setup)["device"] == NO_DEVICE
+
+
+def test_get_ai_never_downloads(catalog: Catalog, tmp_path: Path, mp: pytest.MonkeyPatch) -> None:
+    def setup(home: Path, model: Path) -> None:
+        device.device_path(home).parent.mkdir(parents=True)
+        device.device_path(home).write_bytes(b"{not json")
+        part_path(home, models.DEFAULT).parent.mkdir(parents=True, exist_ok=True)
+        part_path(home, models.DEFAULT).write_bytes(b"stale")
+
+    with served(catalog, tmp_path, mp) as (ctx, c, server, spec):
+        setup(ctx.home, model_path(ctx.home, spec))
+        body = c.get("/api/ai").json()
+        assert server.requests == []
+    assert body["device"] == NO_DEVICE
+    assert body["model"]["state"] != "downloading"

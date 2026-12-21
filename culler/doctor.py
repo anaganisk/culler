@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from culler import __version__
+from culler.ai import device as device_mod
 from culler.ai import models
 from culler.ai.probe import Outcome, Probe, model_sha256, probe
 from culler.ai.runtime import (
@@ -61,6 +62,7 @@ class Report:
     model: ModelInfo
     available: tuple[str, ...]
     probe: Probe | None
+    device: device_mod.Device = device_mod.Device.EMPTY
 
 
 def version_of(dist: str) -> str | None:
@@ -121,9 +123,18 @@ def _model_info(
     if addon.ort is None:
         reason = "the AI add-on can't start" if addon.error else "the AI add-on isn't installed"
         return unusable(reason, size, sha), None
+    if fresh:
+        device_mod.forget_avoided(home, model)
+    avoid = device_mod.avoid_reasons(device_mod.load(home, model))
     try:
         result = probe(
-            addon.ort, model, home=home, packages=addon.packages, fresh=fresh, on_try=on_try
+            addon.ort,
+            model,
+            home=home,
+            packages=addon.packages,
+            fresh=fresh,
+            on_try=on_try,
+            avoid=avoid,
         )
     except ModelUnusable as exc:
         return unusable(str(exc), size, sha), None
@@ -159,6 +170,7 @@ def gather(
             info, result = _model_info(found.path, addon, home, fresh, on_try, spec)
     else:
         info, result = _model_info(model, addon, home, fresh, on_try)
+    remembered = device_mod.Device.EMPTY if info.path is None else device_mod.load(home, info.path)
     return Report(
         culler=__version__,
         python=platform.python_version(),
@@ -171,6 +183,7 @@ def gather(
         model=info,
         available=available,
         probe=result,
+        device=remembered,
     )
 
 
@@ -248,6 +261,23 @@ def _probe_lines(result: Probe) -> list[str]:
     return lines
 
 
+def _stamp_text(stamp: str) -> str:
+    try:
+        return datetime.fromisoformat(stamp).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return stamp
+
+
+def _last_update_line(d: device_mod.Device) -> str | None:
+    if d.ran_at is None:
+        return None
+    ran = "ran on " + SHORT.get(d.used or "", d.used or "no provider")
+    text = f"{ran}, {_stamp_text(d.ran_at)}"
+    if d.problem:
+        text += f"; something went wrong ({d.problem})"
+    return _line("Last update", text)
+
+
 def to_text(report: Report) -> str:
     heic = (
         f"pillow-heif {report.heic}" if report.heic else "not installed (iPhone photos wait for it)"
@@ -272,11 +302,15 @@ def to_text(report: Report) -> str:
         lines.append(_line("Providers", f"{shorts}; tested once there is a model"))
     elif report.addon.ort is None and report.model.state == "ok":
         lines.append(_line("Providers", "tested once the AI add-on is installed"))
+    last = _last_update_line(report.device)
+    if last is not None:
+        lines.append(last)
     return "\n".join(lines)
 
 
 def to_json(report: Report) -> dict[str, object]:
     result = report.probe
+    d = report.device
     model = report.model
     return {
         "culler": report.culler,
@@ -316,6 +350,16 @@ def to_json(report: Report) -> dict[str, object]:
                 }
                 for o in (() if result is None else result.outcomes)
             ],
+        },
+        "device": {
+            "used": d.used,
+            "ran_at": d.ran_at,
+            "avoid": [
+                {"provider": p, "short": SHORT.get(p, p), "at": a.at, "why": a.why}
+                for p, a in d.avoid.items()
+            ],
+            "problem": d.problem,
+            "problem_at": d.problem_at,
         },
     }
 

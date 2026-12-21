@@ -11,6 +11,7 @@ import numpy.typing as npt
 import pytest
 from PIL import Image
 
+from culler.ai.device import CRASHED, avoid
 from culler.ai.embedder import (
     EMBEDDER_VERSION,
     EmbedSession,
@@ -27,7 +28,7 @@ from culler.ai.probe import open_chosen
 from culler.ai.runtime import CPU, ModelUnusable
 from culler.catalog.db import Catalog
 from culler.catalog.migrations import LATEST
-from tests.fake_ort import TINY_MODEL, FakeOrt, tiny_features
+from tests.fake_ort import TINY_MODEL, FakeOrt, FakeSession, tiny_features
 
 COREML = "CoreMLExecutionProvider"
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
@@ -217,8 +218,9 @@ def test_float16_moves_cosine_little() -> None:
 
 def test_open_chosen_pins_fixed_dims(model: Path, tmp_path: Path) -> None:
     ort = FakeOrt([COREML, CPU], input_shape=["batch", 3, 224, 224])
-    session, provider = open_chosen(ort, model, COREML, home=tmp_path)
+    session, provider, why = open_chosen(ort, model, COREML, home=tmp_path)
     assert provider == COREML
+    assert why is None
     assert session.get_providers()[0] == COREML
     asked, options = ort.calls[-1]
     assert asked[0][0] == COREML
@@ -227,17 +229,19 @@ def test_open_chosen_pins_fixed_dims(model: Path, tmp_path: Path) -> None:
 
 def test_open_chosen_cpu_opens_once(model: Path, tmp_path: Path) -> None:
     ort = FakeOrt([COREML, CPU])
-    session, provider = open_chosen(ort, model, CPU, home=tmp_path)
+    session, provider, why = open_chosen(ort, model, CPU, home=tmp_path)
     assert provider == CPU
+    assert why is None
     assert session.get_providers() == [CPU]
     assert len(ort.calls) == 1
 
 
 def test_open_chosen_falls_back_to_cpu(model: Path, tmp_path: Path) -> None:
     ort = FakeOrt([COREML, CPU], {COREML: "fails_to_start"})
-    session, provider = open_chosen(ort, model, COREML, home=tmp_path)
+    session, provider, why = open_chosen(ort, model, COREML, home=tmp_path)
     assert provider == CPU
     assert session.get_providers() == [CPU]
+    assert why == "CoreML wouldn't start: fake CoreMLExecutionProvider could not start"
 
 
 def test_open_chosen_cpu_fails_is_unusable(model: Path, tmp_path: Path) -> None:
@@ -252,7 +256,7 @@ def _pixels(seed: int = 5) -> npt.NDArray[np.uint8]:
 
 def test_session_runs_first_n(model: Path, tmp_path: Path) -> None:
     ort = FakeOrt([COREML, CPU])
-    session, provider = open_chosen(ort, model, COREML, home=tmp_path)
+    session, provider, _ = open_chosen(ort, model, COREML, home=tmp_path)
     emb = EmbedSession(ort, model, session, provider, home=tmp_path)
     x = _pixels()
     vecs, bad = emb.run(x, 10)
@@ -263,11 +267,12 @@ def test_session_runs_first_n(model: Path, tmp_path: Path) -> None:
     assert np.allclose(vecs.astype(np.float32), want, atol=1e-3)
     assert emb.provider == COREML
     assert emb.fell_back is None
+    assert emb.fell_back_from is None
 
 
 def test_session_falls_back_when_a_run_fails(model: Path, tmp_path: Path) -> None:
     ort = FakeOrt([COREML, CPU], {COREML: "run_fails"})
-    session, provider = open_chosen(ort, model, COREML, home=tmp_path)
+    session, provider, _ = open_chosen(ort, model, COREML, home=tmp_path)
     assert provider == COREML
     emb = EmbedSession(ort, model, session, provider, home=tmp_path)
     vecs, bad = emb.run(_pixels(), 16)
@@ -276,12 +281,13 @@ def test_session_falls_back_when_a_run_fails(model: Path, tmp_path: Path) -> Non
     assert emb.provider == CPU
     assert emb.fell_back is not None
     assert emb.fell_back.startswith("CoreML failed: fake run failed")
+    assert emb.fell_back_from == COREML
     calls = len(ort.calls)
     emb.run(_pixels(6), 16)  # for good: no new session on the next run
     assert len(ort.calls) == calls
 
     both = FakeOrt([COREML, CPU], {COREML: "run_fails", CPU: "run_fails"})
-    session, provider = open_chosen(both, model, COREML, home=tmp_path)
+    session, provider, _ = open_chosen(both, model, COREML, home=tmp_path)
     emb = EmbedSession(both, model, session, provider, home=tmp_path)
     with pytest.raises(ModelUnusable):
         emb.run(_pixels(), 16)
@@ -289,7 +295,7 @@ def test_session_falls_back_when_a_run_fails(model: Path, tmp_path: Path) -> Non
 
 def test_session_on_cpu_run_fails_is_unusable(model: Path, tmp_path: Path) -> None:
     ort = FakeOrt([CPU], {CPU: "run_fails"})
-    session, provider = open_chosen(ort, model, CPU, home=tmp_path)
+    session, provider, _ = open_chosen(ort, model, CPU, home=tmp_path)
     emb = EmbedSession(ort, model, session, provider, home=tmp_path)
     with pytest.raises(ModelUnusable):
         emb.run(_pixels(), 16)
@@ -300,6 +306,94 @@ def test_start_session_uses_the_probe(model: Path, tmp_path: Path) -> None:
     emb = start_session(ort, model, home=tmp_path)
     assert emb.provider == COREML
     assert (tmp_path / "ai" / "probe.json").is_file()
+
+
+def test_on_try_sees_every_run(model: Path, tmp_path: Path) -> None:
+    seen: list[str] = []
+    start_session(FakeOrt([COREML, CPU]), model, home=tmp_path, on_try=seen.append)
+    # reference, warm-up, then open_chosen's CPU session and the chosen one
+    assert seen == [CPU, COREML, CPU, COREML]
+    seen.clear()
+    start_session(FakeOrt([COREML, CPU]), model, home=tmp_path, on_try=seen.append)
+    assert seen == [CPU, COREML]
+
+
+def test_on_try_names_cpu_when_cpu_is_chosen(model: Path, tmp_path: Path) -> None:
+    seen: list[str] = []
+    start_session(FakeOrt([CPU]), model, home=tmp_path, on_try=seen.append)
+    assert seen == [CPU, CPU]  # the probe's reference, then opening the CPU session
+    seen.clear()
+    start_session(FakeOrt([CPU]), model, home=tmp_path, on_try=seen.append)
+    assert seen == [CPU]
+
+
+class _WatchingOrt(FakeOrt):
+    """Notes, as each session opens, which provider it asks for and which one was last named
+    by on_try (so a native crash right there would be blamed on that one)."""
+
+    def __init__(self, available: list[str], **kwargs: Any) -> None:
+        super().__init__(available, **kwargs)
+        self.tried: list[str] = []
+        self.opened: list[tuple[str, str | None]] = []
+
+    def InferenceSession(self, path: str, *args: Any, **kwargs: Any) -> FakeSession:
+        providers = kwargs.get("providers") or (args[1] if len(args) > 1 else [CPU])
+        first = providers[0] if isinstance(providers[0], str) else providers[0][0]
+        self.opened.append((first, self.tried[-1] if self.tried else None))
+        return super().InferenceSession(path, *args, **kwargs)
+
+
+@pytest.mark.parametrize("available", [[COREML, CPU], [CPU]])
+def test_each_session_opens_under_its_own_name(
+    model: Path, tmp_path: Path, available: list[str]
+) -> None:
+    """A crash while a session opens is blamed on the provider it opens on: the CPU session
+    open_chosen opens first is never blamed on the accelerator the probe tried last."""
+    for _ in ("fresh", "cached"):
+        ort = _WatchingOrt(available)
+        start_session(ort, model, home=tmp_path, on_try=ort.tried.append)
+        assert ort.opened
+        assert all(asked == named for asked, named in ort.opened), ort.opened
+
+
+def test_a_fresh_probe_that_ends_on_cpu_names_cpu(model: Path, tmp_path: Path) -> None:
+    """Every accelerator failed in the probe: the CPU session isn't opened under its name."""
+    ort = _WatchingOrt([COREML, CPU], behaviour={COREML: "run_fails"})
+    emb = start_session(ort, model, home=tmp_path, on_try=ort.tried.append)
+    assert emb.provider == CPU
+    assert ort.tried[-1] == CPU
+    assert ort.opened[-1] == (CPU, CPU)
+
+
+def test_start_session_reads_the_device_file(model: Path, tmp_path: Path) -> None:
+    assert avoid(tmp_path, model, COREML, CRASHED) is None
+    ort = FakeOrt([COREML, CPU])
+    emb = start_session(ort, model, home=tmp_path)
+    assert emb.provider == CPU
+    assert emb.fell_back is None
+    assert emb.fell_back_from is None
+    asked = [first if isinstance(first, str) else first[0] for (first, *_), _ in ort.calls]
+    assert COREML not in asked
+
+
+class _BoomOrt(FakeOrt):
+    """CoreML sessions raise "boom" when they are opened."""
+
+    def InferenceSession(self, path: str, *args: Any, **kwargs: Any) -> FakeSession:
+        session = super().InferenceSession(path, *args, **kwargs)
+        if session.get_providers()[0] == COREML:
+            raise RuntimeError("boom\nsecond line")
+        return session
+
+
+def test_open_chosen_says_why_it_used_cpu(model: Path, tmp_path: Path) -> None:
+    session, provider, why = open_chosen(_BoomOrt([COREML, CPU]), model, COREML, home=tmp_path)
+    assert (session.get_providers(), provider, why) == ([CPU], CPU, "CoreML wouldn't start: boom")
+    start_session(FakeOrt([COREML, CPU]), model, home=tmp_path)  # the probe picks CoreML
+    emb = start_session(_BoomOrt([COREML, CPU]), model, home=tmp_path)
+    assert emb.provider == CPU
+    assert emb.fell_back == "CoreML wouldn't start: boom"
+    assert emb.fell_back_from == COREML
 
 
 def test_tiny_model_vectors(tmp_path: Path) -> None:

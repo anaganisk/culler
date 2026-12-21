@@ -38,6 +38,7 @@ SHORT: Final[dict[str, str]] = {
     "OpenVINOExecutionProvider": "OpenVINO",
     CPU: "CPU",
 }
+FULL: Final[dict[str, str]] = {short: full for full, short in SHORT.items()}
 BATCH: Final = 16
 INPUT_SHAPE: Final = (16, 3, 224, 224)
 PACKAGES: Final[dict[str, str]] = {

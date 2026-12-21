@@ -7,13 +7,10 @@ not tried. The result is cached in `home/ai/probe.json`, keyed by everything tha
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
-import os
-import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +19,7 @@ from typing import Any, Final, Literal, get_args
 import numpy as np
 import numpy.typing as npt
 
+from culler.ai.jsonfile import write_atomic
 from culler.ai.runtime import (
     BATCH,
     CPU,
@@ -125,18 +123,26 @@ def _timed_runs(
     return np.asarray(out), seconds
 
 
-def _key(ort: OrtLike, model: Path, packages: tuple[tuple[str, str], ...]) -> dict[str, Any]:
+def _key(
+    ort: OrtLike,
+    model: Path,
+    packages: tuple[tuple[str, str], ...],
+    avoid: Mapping[str, str],
+) -> dict[str, Any]:
     try:
         sha = model_sha256(model)
     except OSError as exc:
         raise ModelUnusable(f"can't read the model: {first_line(exc)}") from exc
-    return {
+    key: dict[str, Any] = {
         "probe_version": PROBE_VERSION,
         "onnxruntime": str(ort.__version__),
         "packages": [[dist, v] for dist, v in packages],
         "model_sha256": sha,
         "available": sorted(ort.get_available_providers()),
     }
+    if avoid:  # only then, so caches written before device.json stay valid
+        key["avoid"] = sorted(avoid)
+    return key
 
 
 def _outcome_from(raw: object) -> Outcome | None:
@@ -181,20 +187,7 @@ def _write_cache(path: Path, key: dict[str, Any], result: Probe) -> str | None:
         "outcomes": [asdict(o) for o in result.outcomes],
         "tested_at": result.tested_at,
     }
-    tmp: Path | None = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(dir=path.parent, prefix=".probe-", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        tmp.replace(path)  # os.replace underneath: atomic on every OS
-    except OSError as exc:
-        if tmp is not None:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-        return f"couldn't save the result: {first_line(exc)}"
-    return None
+    return write_atomic(path, data, prefix=".probe-")
 
 
 def _reference(
@@ -268,10 +261,13 @@ def probe(
     fresh: bool = False,
     on_try: Callable[[str], None] = lambda _: None,
     clock: Callable[[], float] = time.perf_counter,
+    avoid: Mapping[str, str] | None = None,
 ) -> Probe:
     """Pick the provider for `model`, or reuse the cached pick. Raises ModelUnusable if the model
-    can't be read, opened or run on CPU. `on_try(short name)` is called before each real run."""
-    key = _key(ort, model, packages)
+    can't be read, opened or run on CPU. `on_try(short name)` is called before each real run.
+    `avoid` maps full provider names Culler stopped using to the reason; they aren't run."""
+    avoid = avoid or {}
+    key = _key(ort, model, packages, avoid)
     path = probe_path(home)
     if not fresh and (cached := _read_cache(path, key)) is not None:
         return cached
@@ -290,6 +286,11 @@ def probe(
             continue
         if chosen is not None:
             found[provider] = Outcome(provider, "not_tried", "an earlier one passed", None, None)
+            continue
+        if provider in avoid:
+            found[provider] = Outcome(
+                provider, "failed", f"not used: {avoid[provider]}", None, None
+            )
             continue
         on_try(SHORT[provider])
         outcome = _try(
@@ -316,19 +317,30 @@ def probe(
     return result if note is None else replace(result, note=note)
 
 
-def open_chosen(ort: OrtLike, model: Path, chosen: str, *, home: Path) -> tuple[SessionLike, str]:
-    """A session on the probe's `chosen` provider, with the model's free dimensions pinned, and
-    the provider actually running. A CPU session is opened first to read those dimensions; it is
-    the answer when `chosen` is CPU or the chosen provider won't start. Raises ModelUnusable if
-    the model can't be opened on CPU or its input isn't what Culler feeds."""
+def open_chosen(
+    ort: OrtLike,
+    model: Path,
+    chosen: str,
+    *,
+    home: Path,
+    on_try: Callable[[str], None] = lambda _: None,
+) -> tuple[SessionLike, str, str | None]:
+    """A session on the probe's `chosen` provider, with the model's free dimensions pinned, the
+    provider actually running and why it isn't `chosen` (None when it is). A CPU session is
+    opened first to read those dimensions; it is the answer when `chosen` is CPU or the chosen
+    provider won't start. `on_try(full name)` is called right before each session opens, so a
+    native crash there is blamed on the provider it was opening. Raises ModelUnusable if the
+    model can't be opened on CPU or its input isn't what Culler feeds."""
+    on_try(CPU)
     try:
         cpu = session_for(ort, model, CPU, home=home, fixed={})
     except Exception as exc:
         raise ModelUnusable(f"can't open the model: {first_line(exc)}") from exc
     fixed = fixed_dims(cpu)
     if chosen == CPU:
-        return cpu, CPU
+        return cpu, CPU, None
+    on_try(chosen)
     try:
-        return session_for(ort, model, chosen, home=home, fixed=fixed), chosen
-    except Exception:
-        return cpu, CPU
+        return session_for(ort, model, chosen, home=home, fixed=fixed), chosen, None
+    except Exception as exc:
+        return cpu, CPU, f"{SHORT.get(chosen, chosen)} wouldn't start: {first_line(exc)}"

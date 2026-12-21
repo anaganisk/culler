@@ -50,7 +50,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="an .onnx model to test every provider with (the result is saved)",
     )
     doctor.add_argument(
-        "--fresh", action="store_true", help="test again instead of using the saved result"
+        "--fresh",
+        action="store_true",
+        help="test every provider again, also one Culler stopped using after a crash",
     )
     doctor.add_argument("--json", action="store_true", help="print the report as JSON")
     model = commands.add_parser(

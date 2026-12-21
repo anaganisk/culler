@@ -9,6 +9,7 @@ stored as little-endian float16. Nothing here opens a library file: only cache t
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -16,10 +17,12 @@ import numpy as np
 import numpy.typing as npt
 from PIL import Image
 
+from culler.ai import device
 from culler.ai.models import ModelSpec
 from culler.ai.probe import open_chosen, probe
 from culler.ai.runtime import (
     CPU,
+    FULL,
     SHORT,
     ModelUnusable,
     OrtLike,
@@ -108,7 +111,9 @@ def vectors(out: npt.NDArray[Any]) -> tuple[npt.NDArray[np.float16], list[int]]:
 
 class EmbedSession:
     """The model on one provider. If an accelerated provider fails during a run, the session
-    switches to CPU once, for good, runs the batch again and notes why in `fell_back`."""
+    switches to CPU once, for good, runs the batch again and notes why in `fell_back` and which
+    provider (full name) in `fell_back_from`. `start_session` sets both too when the chosen
+    provider wouldn't open."""
 
     def __init__(
         self, ort: OrtLike, model: Path, session: SessionLike, provider: str, *, home: Path
@@ -119,6 +124,7 @@ class EmbedSession:
         self._session = session
         self.provider: str = provider
         self.fell_back: str | None = None
+        self.fell_back_from: str | None = None
 
     def _infer(self, pixels: npt.NDArray[np.float32]) -> npt.NDArray[Any]:
         feed = {self._session.get_inputs()[0].name: pixels}
@@ -131,6 +137,7 @@ class EmbedSession:
         except Exception as exc:
             raise ModelUnusable(f"can't open the model on CPU: {first_line(exc)}") from exc
         self.fell_back = f"{short} failed: {first_line(why)}"
+        self.fell_back_from = self.provider
         self.provider = CPU
 
     def run(
@@ -155,9 +162,24 @@ class EmbedSession:
         return vecs[:n], [i for i in bad if i < n]
 
 
-def start_session(ort: OrtLike, model: Path, *, home: Path) -> EmbedSession:
-    """The model on the provider the probe chose (its cached answer if there is one). Raises
-    ModelUnusable if the model can't be read, opened or run on CPU."""
-    chosen = probe(ort, model, home=home, packages=installed_packages()).chosen
-    session, provider = open_chosen(ort, model, chosen, home=home)
-    return EmbedSession(ort, model, session, provider, home=home)
+def start_session(
+    ort: OrtLike, model: Path, *, home: Path, on_try: Callable[[str], None] = lambda _: None
+) -> EmbedSession:
+    """The model on the provider the probe chose (its cached answer if there is one), skipping
+    the providers `home/ai/device.json` says to avoid. `on_try(full name)` is called before each
+    probe run and before each session open_chosen opens (CPU first, then the chosen one).
+    Raises ModelUnusable if the model can't be read, opened or run on CPU."""
+    avoid = device.avoid_reasons(device.load(home, model))
+    chosen = probe(
+        ort,
+        model,
+        home=home,
+        packages=installed_packages(),
+        on_try=lambda short: on_try(FULL[short]),
+        avoid=avoid,
+    ).chosen
+    session, provider, why = open_chosen(ort, model, chosen, home=home, on_try=on_try)
+    emb = EmbedSession(ort, model, session, provider, home=home)
+    if why is not None:
+        emb.fell_back, emb.fell_back_from = why, chosen
+    return emb

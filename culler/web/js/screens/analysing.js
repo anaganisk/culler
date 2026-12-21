@@ -124,6 +124,7 @@ function build() {
       "section",
       { class: "card span-5 half" },
       el("h2", {}, "Nothing is deleted until you say so"),
+      el("p", {}, "What you set aside goes to the Holding area first."),
     ),
   ];
   return { cards, title, text, bar, stop, later, next, lines: null, job: null, stopping: null };

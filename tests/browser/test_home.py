@@ -11,6 +11,7 @@ from typing import Any, Final
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from culler.ai import models
 from culler.paths import LibraryUnreachable
 from culler.server import errors, jobs
 from tests.browser.helpers import (
@@ -119,6 +120,31 @@ def _job(state: str = "running", **changes: object) -> Json:
     }
 
 
+def _ai(**changes: Json) -> Json:
+    """GET /api/ai: no model yet, the add-on installed, nothing run. Each change is merged
+    into its block ("model", "addon" or "device")."""
+    body: Json = {
+        "model": {
+            "id": "dinov2-small",
+            "name": "DINOv2-small",
+            "size": 88_532_934,
+            "source": "Hugging Face, onnx-community/dinov2-small",
+            "licence": "Apache-2.0",
+            "licence_note": "Meta's DINOv2-small, converted to ONNX by onnx-community",
+            "state": "not_downloaded",
+            "done": 0,
+            "total": 88_532_934,
+            "partial": 0,
+            "error": None,
+        },
+        "addon": {"installed": True},
+        "device": {"runs_on": None, "ran_at": None, "fell_back": None, "problem": None},
+    }
+    for block, change in changes.items():
+        body[block] = {**body[block], **change}
+    return body
+
+
 class World:
     """What the server says, until the test changes it. With `slow`, the libraries are only
     answered when the test says so (`answer`), as a server that takes its time."""
@@ -136,12 +162,19 @@ class World:
         self.asked = 0  # how many times the libraries were asked for
         self.groups: list[str] = []  # the piles, copies and soft asked for, as path?query
         self.no_picture: set[int] = set()  # photos whose thumbnail isn't there
+        self.ai = _ai()  # GET /api/ai
+        self.ai_gets = 0  # how many times it was asked for
+        self.ai_step = 4_000_000  # bytes a download moves on at each GET
         page.route("**/api/libraries", self._libraries)
         page.route(re.compile(r"/api/libraries/\d+/(piles|copies|soft)\?"), self._library)
         page.route(re.compile(r"/api/photos/\d+/thumb$"), self._thumb)
         page.route("**/api/job", self._job)
         page.route("**/api/libraries/*/update", self._update)
         page.route("**/api/job/*/stop", self._stop)
+        page.route("**/api/ai", self._ai)
+        page.route("**/api/ai/download", self._download)
+        page.route("**/api/ai/download/stop", self._stop_download)
+        page.route("**/api/ai/model", self._remove)
 
     def open(self, screen: str = "home") -> None:
         self.page.goto(f"/#/{screen}")
@@ -243,6 +276,50 @@ class World:
         assert self.job is not None
         self.job = {**self.job, "state": "stopping"}
         route.fulfill(json=self.job)
+
+    def _ai(self, route: Route) -> None:
+        """GET /api/ai. While the model downloads, each answer has `ai_step` more of it."""
+        self.ai_gets += 1
+        model = self.ai["model"]
+        if model["state"] == "downloading":
+            done = min(model["done"] + self.ai_step, model["total"])
+            self.ai = {**self.ai, "model": {**model, "done": done}}
+        route.fulfill(json=self.ai)
+
+    def _download(self, route: Route) -> None:
+        """POST /api/ai/download as ai.download answers it, from where the partial file is."""
+        self.sent.append(f"ai/download {route.request.post_data}")
+        model = self.ai["model"]
+        if model["state"] == "downloading":
+            busy = "Culler is already downloading the model. Wait for it to finish."
+            route.fulfill(status=409, json={"error": {"code": "busy", "message": busy}})
+            return
+        downloading = {"state": "downloading", "done": model["partial"], "error": None}
+        self.ai = {**self.ai, "model": {**model, **downloading}}
+        route.fulfill(status=202, json=self.ai)
+
+    def _stop_download(self, route: Route) -> None:
+        """POST /api/ai/download/stop: the download ends at once, with the server's words."""
+        self.sent.append("ai/download/stop")
+        model = self.ai["model"]
+        if model["state"] != "downloading":
+            nothing = {"error": {"code": "cant_stop", "message": "Nothing is downloading."}}
+            route.fulfill(status=409, json=nothing)
+            return
+        error = models.STOPPED_MESSAGE.format(done=model["done"] / 1e6)
+        stopped = {"state": "not_downloaded", "partial": model["done"], "error": error}
+        self.ai = {**self.ai, "model": {**model, **stopped}}
+        route.fulfill(json=self.ai)
+
+    def _remove(self, route: Route) -> None:
+        """DELETE /api/ai/model: the model is gone and 412 MB are free; or the server's 409."""
+        self.sent.append(f"ai/remove {route.request.method}")
+        if self.ai["model"]["state"] == "downloading":
+            why = "The model is downloading. Stop it first, then remove it."
+            route.fulfill(status=409, json={"error": {"code": "busy", "message": why}})
+            return
+        self.ai = _ai()
+        route.fulfill(json={"freed": 412_000_000})
 
     def polled(self, times: int = 2) -> None:
         """So many more answers about the job have been given."""
@@ -933,13 +1010,24 @@ def test_the_steps(page: Page, job: Json, heading: str, line: str, share: float 
     expect(page.get_by_text("You can stop and go on later.")).to_be_visible(
         visible=bool(job["stoppable"])
     )
-    expect(_card(page, "Nothing is deleted until you say so")).to_be_visible()
+    assert texts_of(_card(page, "Nothing is deleted until you say so")) == [
+        "Nothing is deleted until you say so",
+        "What you set aside goes to the Holding area first.",
+    ]
     assert 2 <= _card(page, "What happens next").get_by_role("listitem").count() <= 3
     if heading == "Comparing copies" and share:
         shoot(page, "analysing-compare")
     if heading == "Looking for lookalikes" and share:
-        stop.focus()
+        focus_by_keyboard(page, stop)
         shoot(page, "analysing-embed")
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1024, 768)])
+def test_the_reassurance_fits(page: Page, size: tuple[int, int]) -> None:
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    World(page, _library(), job=_job(done=1000, total=2000)).open()
+    expect(page.get_by_text("What you set aside goes to the Holding area first.")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
 
 
 def test_the_numbers_move_and_the_button_stays(page: Page) -> None:
@@ -1264,9 +1352,34 @@ def test_long_names_stay_in_their_cards(page: Page, width: int, name: str) -> No
 @pytest.mark.parametrize(
     ("width", "rows"),
     [
-        (1440, [["hero", "Libraries"], ["More photos?"], ["Still climbing", "Space"]]),
-        (1024, [["hero"], ["Libraries", "More photos?"], ["Still climbing", "Space"]]),
-        (800, [["hero"], ["Libraries"], ["More photos?"], ["Still climbing"], ["Space"]]),
+        (
+            1440,
+            [
+                ["hero", "Libraries"],
+                ["More photos?"],
+                ["Still climbing", "Space", "Finding lookalikes"],
+            ],
+        ),
+        (
+            1024,
+            [
+                ["hero"],
+                ["Libraries", "More photos?"],
+                ["Still climbing", "Space"],
+                ["Finding lookalikes"],
+            ],
+        ),
+        (
+            800,
+            [
+                ["hero"],
+                ["Libraries"],
+                ["More photos?"],
+                ["Still climbing"],
+                ["Space"],
+                ["Finding lookalikes"],
+            ],
+        ),
     ],
 )
 def test_where_the_cards_go(page: Page, width: int, rows: list[list[str]]) -> None:

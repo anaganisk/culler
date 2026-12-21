@@ -547,6 +547,39 @@ p {
   font-weight: 700;
 }
 
+/* Finding lookalikes: the model's card, its lines and buttons one under the other. */
+.model-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-6);
+}
+
+.model-card h2 {
+  margin: 0;
+}
+
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-8);
+  margin-top: var(--gap-4);
+}
+
+.model-card [hidden] {
+  display: none;
+}
+
+/* Sketch AG: the consent dialog, what is downloaded with its labels on the left. */
+.consent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-10);
+}
+
+.consent-list {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
 /* Bursts: one pile at a time (docs/DESIGN.md §6, the reference layout) */
 
 @media (min-width: 1280px) {

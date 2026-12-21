@@ -18,10 +18,11 @@ import pytest
 import culler.ai.embedder as embedder_mod
 import culler.ai.engine as engine_mod
 import culler.analyze.embed as embed_mod
-from culler.ai import models, runtime
+from culler.ai import device, models, runtime
 from culler.ai.embedder import EMBEDDER_VERSION, model_tag, prepare, to_pixels
 from culler.ai.engine import Engine, EngineFailed, InlineEngine
 from culler.ai.models import ModelSpec
+from culler.ai.runtime import COREML, CPU
 from culler.analyze.cache import cache_dir
 from culler.analyze.embed import (
     EmbedReport,
@@ -33,6 +34,7 @@ from culler.analyze.embed import (
 from culler.analyze.runner import analyze_library
 from culler.catalog.db import Catalog
 from culler.scan.scanner import add_library, scan_library
+from tests.fake_children import Script, ScriptedEngines
 from tests.fake_ort import TINY_MODEL, tiny_features
 from tests.fixtures.images import encode_jpeg, scene
 from tests.fixtures.thumbs import embed_library_fixture, install_tiny, tiny_spec
@@ -59,19 +61,24 @@ def spec(home: Path) -> ModelSpec:
 
 
 class RecordingEngine:
-    """An InlineEngine that keeps (pixels.shape, n) of each send. `fail_on_receive` makes that
-    receive (counted from 1) raise EngineFailed("stopped_unexpectedly")."""
+    """An InlineEngine that keeps (pixels.shape, n) of each send."""
 
-    def __init__(self, model: Path, home: Path, fail_on_receive: int = 0) -> None:
+    def __init__(self, model: Path, home: Path) -> None:
         self.inner = InlineEngine(model, home)
         self.sends: list[tuple[tuple[int, ...], int]] = []
         self.starts = 0
-        self.receives = 0
-        self.fail_on_receive = fail_on_receive
+
+    @property
+    def current_provider(self) -> str | None:
+        return self.inner.current_provider
 
     @property
     def fell_back(self) -> str | None:
         return self.inner.fell_back
+
+    @property
+    def fell_back_from(self) -> str | None:
+        return self.inner.fell_back_from
 
     def start(self, stop: threading.Event) -> str | None:
         self.starts += 1
@@ -82,9 +89,6 @@ class RecordingEngine:
         self.inner.send(batch_id, pixels, n)
 
     def receive(self) -> tuple[int, npt.NDArray[np.float16], list[int]]:
-        self.receives += 1
-        if self.receives == self.fail_on_receive:
-            raise EngineFailed("stopped_unexpectedly", "the child died")
         return self.inner.receive()
 
     def close(self, *, now: bool = False) -> None:
@@ -92,12 +96,11 @@ class RecordingEngine:
 
 
 class Factory:
-    def __init__(self, fail_on_receive: int = 0) -> None:
+    def __init__(self) -> None:
         self.engines: list[RecordingEngine] = []
-        self.fail_on_receive = fail_on_receive
 
     def __call__(self, model: Path, home: Path) -> Engine:
-        engine = RecordingEngine(model, home, self.fail_on_receive)
+        engine = RecordingEngine(model, home)
         self.engines.append(engine)
         return engine
 
@@ -361,10 +364,187 @@ def test_stop_finishes_the_batch(lib40: tuple[Catalog, int], spec: ModelSpec) ->
 
 def test_engine_dies_mid_run_saves_what_it_had(lib40: tuple[Catalog, int], spec: ModelSpec) -> None:
     cat, lib = lib40
-    report = embed_library(cat, lib, engine=Factory(fail_on_receive=2))
+    # on CPU, so no new engine takes over (whatever this computer's accelerators)
+    report = embed_library(cat, lib, engine=ScriptedEngines(Script(CPU, crash_after=1)))
     assert report.skipped == "stopped_unexpectedly"
     assert len(rows(cat)) == 16 == report.embedded
     assert embed_todo(cat.conn, lib, spec) == 24
+
+
+# --- A crash, a fallback, and what a run remembers (docs/CONTRIBUTING.md §2) --------------------
+
+CUDA = "CUDAExecutionProvider"
+
+
+def _device(home: Path, spec: ModelSpec) -> device.Device:
+    return device.load(home, models.model_path(home, spec))
+
+
+def test_a_crash_is_remembered(lib40: tuple[Catalog, int], home: Path, spec: ModelSpec) -> None:
+    cat, lib = lib40
+    embed_library(cat, lib, engine=ScriptedEngines(Script(COREML, crash_after=1), Script(CPU)))
+    avoid = _device(home, spec).avoid
+    assert list(avoid) == [COREML]
+    assert avoid[COREML].why == device.CRASHED
+
+
+def test_a_crash_goes_on_without_that_provider(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    cat, lib = lib40
+    factory = ScriptedEngines(Script(COREML, crash_after=1), Script(CPU))
+    seen: list[tuple[int, int]] = []
+    report = embed_library(
+        cat, lib, engine=factory, progress=lambda done, total: seen.append((done, total))
+    )
+    assert (report.embedded, report.total, report.errors) == (40, 40, 0)
+    assert report.skipped is None and not report.stopped
+    assert (report.crashed, report.provider) == ("CoreML", "CPU")
+    assert len(factory.engines) == 2
+    assert all(e.closed for e in factory.engines)
+    assert all(done <= total == 40 for done, total in seen)
+    assert seen[-1] == (40, 40)
+    assert len(rows(cat)) == 40 and embed_todo(cat.conn, lib, spec) == 0
+    assert _device(home, spec).used == CPU
+
+
+def test_only_one_restart(lib40: tuple[Catalog, int], home: Path, spec: ModelSpec) -> None:
+    cat, lib = lib40
+    factory = ScriptedEngines(Script(COREML, crash_after=1), Script(CUDA, crash_after=0))
+    report = embed_library(cat, lib, engine=factory)
+    assert len(factory.engines) == 2
+    assert report.skipped == "stopped_unexpectedly"
+    assert report.crashed == "CoreML"
+    remembered = _device(home, spec)
+    assert set(remembered.avoid) == {COREML, CUDA}
+    assert remembered.problem == "stopped_unexpectedly"
+    assert len(rows(cat)) == 16 == report.embedded  # the first engine's saved batch stays
+
+
+def test_two_crashes_record_no_provider_as_used(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    """The second engine crashed on CUDA too: the run didn't run on CUDA, so `used` isn't CUDA
+    (the card would say "Runs on CUDA", and that CUDA stopped working)."""
+    cat, lib = lib40
+    factory = ScriptedEngines(Script(COREML, crash_after=1), Script(CUDA, crash_after=1))
+    embed_library(cat, lib, engine=factory)
+    remembered = _device(home, spec)
+    assert set(remembered.avoid) == {COREML, CUDA}
+    assert (remembered.used, remembered.problem) == (None, "stopped_unexpectedly")
+    assert remembered.ran_at is not None
+
+
+def test_a_restart_then_stop_still_records_the_run(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    """The first engine ran and crashed on Core ML; Stop ends the second one while it opens.
+    The run is still recorded (it ran), with no problem (Stop isn't one)."""
+    cat, lib = lib40
+    factory = ScriptedEngines(
+        Script(COREML, crash_after=1), Script(CPU, crash_after=0, stop_first=True)
+    )
+    report = embed_library(cat, lib, engine=factory)
+    assert report.stopped and len(factory.engines) == 2
+    remembered = _device(home, spec)
+    assert list(remembered.avoid) == [COREML]
+    assert remembered.ran_at is not None
+    assert (remembered.used, remembered.problem) == (CPU, None)
+
+
+def _crash_not_avoided(cat: Catalog, lib: int, home: Path, spec: ModelSpec, script: Script) -> None:
+    factory = ScriptedEngines(script)
+    report = embed_library(cat, lib, engine=factory)
+    assert len(factory.engines) == 1
+    assert report.skipped == "stopped_unexpectedly" and report.crashed is None
+    remembered = _device(home, spec)
+    assert dict(remembered.avoid) == {}
+    assert (remembered.problem, remembered.used) == ("stopped_unexpectedly", script.provider)
+
+
+def test_a_crash_on_cpu_is_a_problem_not_avoided(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    _crash_not_avoided(*lib40, home, spec, Script(CPU, crash_after=1))
+
+
+def test_a_crash_before_any_provider(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    _crash_not_avoided(*lib40, home, spec, Script(None, crash_after=0))
+
+
+def test_stop_is_not_a_crash(lib40: tuple[Catalog, int], home: Path, spec: ModelSpec) -> None:
+    """Stop pressed while the child compiles ends it: that isn't the provider's fault."""
+    cat, lib = lib40
+    for crash_after in (0, 1):
+        factory = ScriptedEngines(Script(COREML, crash_after=crash_after, stop_first=True))
+        report = embed_library(cat, lib, engine=factory)
+        assert report.stopped is True
+        assert len(factory.engines) == 1
+        assert report.crashed is None
+        remembered = _device(home, spec)
+        assert dict(remembered.avoid) == {}
+        assert remembered.problem is None
+
+
+def test_a_python_fallback_is_remembered(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    cat, lib = lib40
+    script = Script(CPU, fell_back="CoreML failed: boom", fell_back_from=COREML)
+    report = embed_library(cat, lib, engine=ScriptedEngines(script))
+    assert report.embedded == 40 and report.fell_back == "CoreML failed: boom"
+    remembered = _device(home, spec)
+    assert list(remembered.avoid) == [COREML]
+    assert remembered.avoid[COREML].why == "CoreML failed: boom"
+    assert (remembered.used, remembered.problem) == (CPU, None)
+
+
+def test_a_good_run_records_what_it_used(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    cat, lib = lib40
+    factory = Factory()
+    embed_library(cat, lib, engine=factory)
+    remembered = _device(home, spec)
+    used = factory.engines[0].current_provider
+    assert used is not None and remembered.used == used
+    assert remembered.problem is None and remembered.ran_at is not None
+    assert dict(remembered.avoid) == {}
+
+
+def test_engine_failures_are_recorded(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    cat, lib = lib40
+
+    class Unusable(RecordingEngine):
+        def start(self, stop: threading.Event) -> str | None:
+            raise EngineFailed("model_unusable", "can't open it")
+
+    embed_library(cat, lib, engine=lambda m, h: Unusable(m, h))
+    remembered = _device(home, spec)
+    assert (remembered.used, remembered.problem) == (None, "model_unusable")
+
+
+def test_nothing_to_do_records_nothing(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    cat, lib = lib40
+    embed_library(cat, lib, engine=Factory())
+    device.device_path(home).unlink()
+    factory = Factory()
+    report = embed_library(cat, lib, engine=factory)
+    assert report.total == 0 and factory.engines == []
+    assert not device.device_path(home).exists()
+
+
+def test_no_model_records_nothing(lib40: tuple[Catalog, int], home: Path, spec: ModelSpec) -> None:
+    cat, lib = lib40
+    models.model_path(home, spec).unlink()
+    assert embed_library(cat, lib, engine=Factory()).skipped == "no_model"
+    assert not device.device_path(home).exists()
 
 
 def test_library_scoped(tmp_path: Path, home: Path) -> None:

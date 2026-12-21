@@ -4,6 +4,7 @@ import { el } from "../dom.js";
 import { progressCard } from "../hill.js";
 import { count, number, size } from "../text.js";
 import { oneAtATime } from "../ui.js";
+import { modelCard } from "./model_card.js";
 
 const NOT_KNOWN = "Not known yet. Culler hasn't finished looking.";
 const BUSY = "Culler is busy with something else. You can go on when it's done.";
@@ -81,8 +82,10 @@ export function home({ libraries, job, busy, onLook, onAdd }) {
       el("p", {}, busy ? BUSY : "Culler can go through another folder too."),
       el("div", {}, addButton({ label: "Add a folder", look: "btn", busy, onAdd })),
     ),
-    progressCard({ piles: sum("piles"), left: sum("left"), known, span: 7 }),
+    // The bottom row, a third each (docs/DESIGN.md §8 Home).
+    progressCard({ piles: sum("piles"), left: sum("left"), known, span: 4 }),
     spaceCard(sum("bytes_back"), known),
+    modelCard({ busy }),
   ];
 }
 
@@ -240,7 +243,7 @@ function spaceCard(bytes, known) {
   const shown = shows(bytes, known);
   return el(
     "section",
-    { class: "card span-5 half" },
+    { class: "card span-4 half" },
     el("h2", {}, "Space you'll get back"),
     shown && bytes > 0 && el("p", { class: "big" }, size(bytes)),
     el("p", {}, shown ? spaceText(bytes, known) : NOT_KNOWN),
