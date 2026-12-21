@@ -1018,7 +1018,7 @@ def test_the_steps(page: Page, job: Json, heading: str, line: str, share: float 
     if heading == "Comparing copies" and share:
         shoot(page, "analysing-compare")
     if heading == "Looking for lookalikes" and share:
-        stop.focus()
+        focus_by_keyboard(page, stop)
         shoot(page, "analysing-embed")
 
 

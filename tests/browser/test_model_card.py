@@ -24,6 +24,7 @@ from tests.browser.helpers import (
     toast_of,
     until,
 )
+from tests.browser.holding_helpers import pictures_shown
 from tests.browser.shots import shoot
 from tests.browser.test_home import BUSY, FULL, World, _ai, _empty, _job, _library
 
@@ -133,7 +134,6 @@ def test_no_add_on(page: Page) -> None:
         "culler doctor says how to add it.",
     ]
     expect(card.get_by_role("button")).to_have_count(0)
-    shoot(page, "home-model-no-add-on")
 
 
 def test_damaged(page: Page) -> None:
@@ -150,7 +150,6 @@ def test_ready_on_core_ml(page: Page) -> None:
     assert texts_of(card) == [TITLE, "On. Runs on Core ML.", EACH_TIME, "Remove the model"]
     expect(card.get_by_text(EACH_TIME)).to_have_class("note")
     expect(card.locator("#model-remove")).not_to_have_attribute("aria-disabled", "true")
-    shoot(page, "home-model-ready")
 
 
 def test_ready_not_run_yet(page: Page) -> None:
@@ -358,7 +357,6 @@ def test_consent_dialog_says_what_where_and_licence(page: Page) -> None:
     expect(dialog.locator("dl")).to_have_class(re.compile(r"\bstat-list\b"))
     expect(dialog.get_by_role("button", name="Download 50 MB")).to_have_class("btn btn-primary")
     expect(dialog.get_by_role("button", name="Cancel")).to_be_focused()
-    shoot(page, "home-model-consent")
     round_trip(page)
     assert _ai_posts(world) == []
 
@@ -493,7 +491,6 @@ def test_a_failed_download_says_why(page: Page) -> None:
     assert texts_of(card) == [TITLE, offline, "Download again", FROM]
     expect(card.get_by_text(offline)).to_have_class("note trouble")
     expect(card.locator("#model-again")).to_have_class(re.compile(r"\bbtn btn-small\b"))
-    shoot(page, "home-model-failed")
     card.locator("#model-again").click()
     expect(card.get_by_text(DOWNLOADING)).to_be_visible()
     expect(card.get_by_text("41.2 of 88.5 MB")).to_be_visible()
@@ -759,3 +756,94 @@ def test_download_again_comes_back_if_nothing_changes(page: Page) -> None:
     expect(again).to_have_attribute("aria-disabled", "true")
     expect(again).not_to_have_attribute("aria-disabled", "true", timeout=6000)
     assert _ai_posts(world) == []
+
+
+# --- Screenshots (docs/CONTRIBUTING.md §3) -------------------------------------------------
+
+
+def _real(**changes: Json) -> Json:
+    """GET /api/ai with the registry's own file (models.DEFAULT), as the owner will see it."""
+    spec = models.DEFAULT
+    real = {
+        "id": spec.id,
+        "name": spec.name,
+        "size": spec.size,
+        "total": spec.size,
+        "source": spec.source,
+        "licence": spec.licence,
+        "licence_note": spec.licence_note,
+    }
+    ai = _ai(**changes)
+    return {**ai, "model": {**ai["model"], **real}}
+
+
+SHOT_STATES: Final[dict[str, Json]] = {
+    "home-model-off": _real(),
+    "home-model-consent": _real(),
+    "home-model-downloading": _real(
+        model={"state": "downloading", "done": round(models.DEFAULT.size * 0.45)}
+    ),
+    "home-model-failed": _real(model={"error": models.OFFLINE_MESSAGE, "partial": 41_200_000}),
+    "home-model-ready": _real(model=READY, device={"runs_on": "CoreML", "ran_at": AT}),
+    "home-model-fell-back": _real(model=READY, device=STATES["fell back to CPU"]["device"]),
+    "home-model-problem": _real(
+        model=READY,
+        device={"runs_on": "CoreML", "ran_at": AT, "problem": "stopped_unexpectedly"},
+    ),
+    "home-model-no-add-on": _real(addon={"installed": False}),
+    "home-model-remove-confirm": _real(model=READY, device={"runs_on": "CoreML", "ran_at": AT}),
+    "home-model-busy": _real(model=READY, device={"runs_on": "CoreML", "ran_at": AT}),
+    "home-model-check-failed": _real(),
+}
+# Where the keyboard focus is in each shot (None: the card has no control to show it on).
+SHOT_FOCUS: Final[dict[str, str | None]] = {
+    "home-model-off": "#model-get",
+    "home-model-consent": "Cancel",
+    "home-model-downloading": "#model-stop",
+    "home-model-failed": "#model-again",
+    "home-model-ready": "#model-remove",
+    "home-model-fell-back": "#model-remove",
+    "home-model-problem": "#model-remove",
+    "home-model-no-add-on": None,
+    "home-model-remove-confirm": "Cancel",
+    "home-model-busy": None,
+    "home-model-check-failed": None,
+}
+
+
+@pytest.mark.parametrize("name", SHOT_STATES)
+def test_screenshots_of_the_model_card(page: Page, problems: list[str], name: str) -> None:
+    """With CULLER_SHOTS set: sketches AE to AL on a full Home, each with the keyboard focus
+    on a control reached with Tab, and the real model's name, size, source and licence."""
+    job = _job(kind="move") if name == "home-model-busy" else None
+    world = World(page, _library(soft=310, shots=FULL), job=job)
+    world.ai = SHOT_STATES[name]
+    world.ai_step = 0
+    if name == "home-model-check-failed":
+        unexpected = {"error": {"code": "unexpected", "message": "Something went wrong."}}
+        page.route("**/api/ai", lambda route: route.fulfill(status=500, json=unexpected))
+    world.open()
+    card = card_titled(page, TITLE)
+    expect(card.locator("p:not([hidden])").first).not_to_be_empty()
+    if name == "home-model-check-failed":
+        expect(card.get_by_text(COULDNT_CHECK)).to_be_visible()
+    if name == "home-model-consent":
+        card.locator("#model-get").click()
+        expect(_dialog(page)).to_contain_text("DINOv2-small, 88.5 MB")
+    if name == "home-model-remove-confirm":
+        card.locator("#model-remove").click()
+        expect(_dialog(page).get_by_role("heading")).to_have_text(REMOVE)
+    if name == "home-model-busy":
+        expect(card.locator("#model-remove")).to_have_attribute("aria-disabled", "true")
+    focus = SHOT_FOCUS[name]
+    if focus is not None:
+        if focus == "Cancel":
+            target = _dialog(page).get_by_role("button", name="Cancel")
+        else:
+            target = card.locator(focus)
+        focus_by_keyboard(page, target)
+    pictures_shown(page)
+    shoot(page, name, show=None if focus else card)
+    assert world.sent == []  # no shot downloads or removes anything
+    if name == "home-model-check-failed":
+        only_failed_requests(problems)
