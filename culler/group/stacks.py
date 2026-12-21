@@ -18,8 +18,10 @@ cosine of ``LOOK_COSINE`` or more are lookalikes; and a pHash lookalike link bet
 photos whose cosine is under ``VETO_COSINE`` is dropped (burst links never are; a photo cut
 off from its identical-hash group that way rejoins its nearest earlier member that passes the
 veto, see ``_rejoin_cut_members``). Lookalike
-links with a cosine go first, highest first, then the rest by pHash distance. Photos without
-a current vector link exactly as they would with no vectors at all.
+links with a cosine go first, highest first by ``cosine_rank`` (cosines on a 2**-12 grid, so
+links that differ only by BLAS noise tie and go in id order), then the rest by pHash
+distance. The thresholds compare the exact cosine. Photos without a current vector link
+exactly as they would with no vectors at all.
 
 A stack is a ``burst`` if a burst link joined two photos that are not copies of each other
 (copies share their camera and time, so they always look like a burst); otherwise it is
@@ -33,6 +35,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+import numpy as np
+
 from culler.analyze.runner import IS_SOURCE_SQL, unsigned64
 from culler.catalog.db import Catalog
 from culler.group.bursts import Shot, burst_pairs
@@ -40,7 +44,7 @@ from culler.group.copies import copy_sets, load_photo_facts
 from culler.group.scoring import Candidate, score_stack
 from culler.group.similar import lookalike_pairs
 from culler.group.thresholds import BURST_DISTANCE, NEIGHBOURS, VETO_COSINE
-from culler.group.vectors import Vectors, cosine_pairs, load_vectors
+from culler.group.vectors import Vectors, cosine_pairs, cosine_rank, load_vectors
 
 MAX_STACK = 200
 LOOKALIKE_BLOCK = 1024  # a 2048 tile can briefly need ~100 MB; 1024 keeps it near 25 MB
@@ -231,10 +235,14 @@ def group_library(
             links[a, b] = (cosine, None)
             vector_links += 1
 
+    with_cosine = [(pair, cosine) for pair, (cosine, _) in links.items() if cosine is not None]
+    ranks = cosine_rank(np.array([cosine for _, cosine in with_cosine], dtype=np.float32))
+    rank_of = dict(zip([pair for pair, _ in with_cosine], ranks.tolist(), strict=True))
+
     def order(item: tuple[tuple[int, int], tuple[float | None, int | None]]) -> tuple[int, float]:
-        cosine, distance = item[1]
-        if cosine is not None:
-            return (0, -cosine)
+        pair, (_, distance) = item
+        if pair in rank_of:
+            return (0, rank_of[pair])
         assert distance is not None  # a link without a cosine came from pHash
         return (1, distance)
 

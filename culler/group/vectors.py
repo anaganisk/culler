@@ -6,24 +6,25 @@ product. The search is a deliberate all-pairs (O(n^2)) comparison (``docs/CONTRI
 miss pairs. It is tiled and bounded instead. Each step takes one ``block`` x ``block``
 tile of scores as a float32 matrix product (BLAS, on every core while it runs), keeps the
 hits at ``min_cosine`` or more, and folds them into each photo's ``max_neighbours`` best
-partners with ``similar.merge_best`` (highest cosine first, then lowest photo id). A pair
-is output if either side keeps it, so the result has at most ``n * max_neighbours``
+partners with ``similar.merge_best`` (best ``cosine_rank`` first, then lowest photo id). A
+pair is output if either side keeps it, so the result has at most ``n * max_neighbours``
 pairs, even for thousands of identical vectors (copies, flat frames).
 
 Memory at 100,000 photos of 384 dimensions: the matrix ``n * 384 * 2`` bytes (77 MB),
 the top-k state ``n * max_neighbours * 8`` (40 MB), and one tile's work at the default
 block of 2048: two float32 slices (3 MB each), the 16 MB score tile, its 4 MB mask and an
-int64 key tile of at most 32 MB, about 60 MB. So well under 210 MB in all, not counting
-the returned pairs: with
-clustered photos they are few, but in the dense worst case (every photo near thousands
-of others, about 5 million pairs) they take about 120 MB as arrays and about 700 MB as
-tuples.
+int64 key tile of at most 32 MB, about 60 MB. The kept pairs' cosines are then computed
+again exactly, 8,192 pairs at a time (two float32 row slices of 12 MB each). So well under
+210 MB in all, not counting the returned pairs: with clustered photos they are few, but in
+the dense worst case (every photo near thousands of others, about 5 million pairs) they
+take about 120 MB as arrays and about 700 MB as tuples.
 Benchmarks: 20,000 vectors under 15 s and a slow 100,000-vector run that checks the
 peak (``tests/test_vectors.py``).
 
-A cosine is kept as ``round((1 - cosine) * 2**24)``, at least 0, so the cosines this
-search returns have a resolution of about 6e-8, and a score just above 1 (float16
-rounding) reads back as 1.0.
+Which partners a photo keeps goes by ``cosine_rank`` (the cosine on a grid of 2**-12), not
+by the exact score, so that the result is the same on every BLAS. The cosines returned are
+exact: the float32 dot of the two rows, at most 1.0 (float16 rounding can put a score just
+above 1).
 """
 
 from __future__ import annotations
@@ -40,8 +41,8 @@ from culler.group.similar import IDX_BITS, IDX_MASK, NONE_KEY, merge_best
 from culler.group.thresholds import LOOK_COSINE, NEIGHBOURS
 
 COSINE_BLOCK = 2048
-_SCALE = float(2**24)
-_PAIR_CHUNK = 8192  # pairs per step in `cosines`: two float32 row slices of 12 MB each
+COSINE_STEP = 2.0**-12  # the grid of `cosine_rank`
+_PAIR_CHUNK = 8192  # pairs per step in `_dots`: two float32 row slices of 12 MB each
 
 # The current vectors of library ?'s grouped photos (the scope of stacks._MEASURED, measured
 # without error): made by model ?, at embedder version ? or later, from the thumbnail the
@@ -58,6 +59,44 @@ _CURRENT = f"""
       AND a.error IS NULL AND e.model = ? AND e.version >= ? AND e.thumb = a.thumb
       AND e.vector IS NOT NULL
 """
+
+
+def cosine_rank(
+    score: npt.NDArray[np.float32], out: npt.NDArray[np.float32] | None = None
+) -> npt.NDArray[np.float32]:
+    """How far each cosine is below 1, in whole ``COSINE_STEP`` (2**-12) steps, at least 0.
+
+    That is ``rint((1 - score) / COSINE_STEP)``; lower is closer. Choosing neighbours and the
+    order links join in go by this rank, never by the exact cosine, because BLAS kernels sum
+    a dot product in different orders: the same two identical rows scored 0.99999726 on one
+    CPU and 0.9999974 on another. Ranked that finely, such last-bit noise picks other
+    neighbours and another join order, and the stack cap then leaves other piles. Float16
+    vectors can't resolve cosines finer than about 5e-4 anyway, so cosines that differ by
+    noise share a rank, and the tie goes by photo id. Writes into ``out`` if given (it may be
+    ``score`` itself) and returns it.
+    """
+    if out is None:
+        out = np.empty(score.shape, dtype=np.float32)
+    np.subtract(1.0, score, out=out)
+    out *= 1.0 / COSINE_STEP
+    np.rint(out, out=out)
+    np.maximum(out, 0.0, out=out)
+    return out
+
+
+def _dots(
+    matrix: npt.NDArray[np.float16], left: npt.NDArray[np.int64], right: npt.NDArray[np.int64]
+) -> npt.NDArray[np.float32]:
+    """The float32 dot of rows ``left[i]`` and ``right[i]`` for each i, in chunks."""
+    out = np.empty(left.size, dtype=np.float32)
+    for start in range(0, left.size, _PAIR_CHUNK):
+        stop = start + _PAIR_CHUNK
+        out[start:stop] = np.einsum(
+            "ij,ij->i",
+            matrix[left[start:stop]].astype(np.float32),
+            matrix[right[start:stop]].astype(np.float32),
+        )
+    return out
 
 
 @dataclass(frozen=True, eq=False)
@@ -97,13 +136,9 @@ class Vectors:
         wanted = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
         pos = np.minimum(np.searchsorted(self.photo_ids, wanted), n - 1)
         known = np.nonzero((self.photo_ids[pos] == wanted).all(axis=1))[0]
-        for start in range(0, known.size, _PAIR_CHUNK):
-            sel = known[start : start + _PAIR_CHUNK]
-            left = self.matrix[pos[sel, 0]].astype(np.float32)
-            right = self.matrix[pos[sel, 1]].astype(np.float32)
-            dots = np.einsum("ij,ij->i", left, right)
-            for p, d in zip(sel.tolist(), dots.tolist(), strict=True):
-                out[p] = d
+        dots = _dots(self.matrix, pos[known, 0], pos[known, 1])
+        for p, d in zip(known.tolist(), dots.tolist(), strict=True):
+            out[p] = d
         return out
 
 
@@ -139,8 +174,9 @@ def cosine_pairs(
 ) -> list[tuple[int, int, float]]:
     """Return ``(id_a, id_b, cosine)``, ``id_a < id_b``, for pairs at ``min_cosine`` or more.
 
-    The cosine is the float32 dot of the two float16 rows. Each pair appears once, sorted
-    by ``(id_a, id_b)``. See the module docstring for the output and memory bounds.
+    The cosine is the float32 dot of the two float16 rows, at most 1.0. Each pair appears
+    once, sorted by ``(id_a, id_b)``. See the module docstring for the output and memory
+    bounds.
     """
     if block < 1:
         raise ValueError("block must be at least 1")
@@ -162,11 +198,7 @@ def cosine_pairs(
                 np.fill_diagonal(hit, False)
             if not hit.any():
                 continue
-            # the score tile becomes the rank tile in place: round((1 - s) * 2**24), >= 0
-            np.subtract(1.0, score, out=score)
-            score *= _SCALE
-            np.rint(score, out=score)
-            np.maximum(score, 0.0, out=score)
+            cosine_rank(score, out=score)  # the score tile becomes the rank tile in place
             # a diagonal tile already holds both directions: row p sees q and row q sees p
             _fold(state, i, score, hit, j, k)
             if i != j:
@@ -192,10 +224,15 @@ def cosine_pairs(
     np.not_equal(code[1:], code[:-1], out=first[1:])
     code = code[first]
     rank = rank[first]
-    a = v.photo_ids[code // n]
-    b = v.photo_ids[code % n]
-    cosine = 1.0 - rank / _SCALE
-    return list(zip(a.tolist(), b.tolist(), cosine.tolist(), strict=True))
+    del rank
+    left, right = code // n, code % n
+    del code
+    cosine = np.minimum(_dots(v.matrix, left, right), 1.0)
+    # the tile's BLAS and this exact dot can disagree in the last bit at the threshold
+    keep = cosine >= np.float32(min_cosine)
+    a = v.photo_ids[left[keep]]
+    b = v.photo_ids[right[keep]]
+    return list(zip(a.tolist(), b.tolist(), cosine[keep].tolist(), strict=True))
 
 
 def load_vectors(conn: sqlite3.Connection, library_id: int, model: str, version: int) -> Vectors:

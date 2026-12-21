@@ -5,7 +5,7 @@ import random
 import shutil
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +20,7 @@ from culler.catalog.db import Catalog
 from culler.group import stacks as stacks_module
 from culler.group.copies import copy_sets, load_photo_facts
 from culler.group.stacks import GroupReport, group_library
+from culler.group.vectors import Vectors, cosine_pairs
 from culler.scan.scanner import add_library, scan_library
 from tests.bench import limit
 from tests.fixtures import assert_in_temp
@@ -694,6 +695,35 @@ def test_chaining_guard_holds_with_vectors(tmp_path: Path) -> None:
     sizes = [len(m) for _, _, m in stacks_of(cat, lib).values()]
     assert sorted(sizes) == [100, 200]
     assert report.with_vectors == 300
+    cat.close()
+
+
+def test_join_order_ignores_last_bit_noise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # BLAS kernels differ in the last bits of a float32 dot. Cosines that differ only that
+    # much must join in (a, b) order, as exact ties do, or the cap leaves fragments.
+    exact = Vectors.cosines
+
+    def noise(a: int, b: int) -> float:
+        return ((a * 31 + b) % 5) * 6e-8
+
+    def noisy(self: Vectors, pairs: Sequence[tuple[int, int]]) -> list[float | None]:
+        return [
+            None if c is None else c - noise(a, b)
+            for (a, b), c in zip(pairs, exact(self, pairs), strict=True)
+        ]
+
+    def noisy_search(v: Vectors) -> list[tuple[int, int, float]]:
+        return [(a, b, c - noise(a, b)) for a, b, c in cosine_pairs(v)]
+
+    monkeypatch.setattr(Vectors, "cosines", noisy)
+    monkeypatch.setattr(stacks_module, "cosine_pairs", noisy_search)
+    cat, lib = fresh(tmp_path)
+    ids = insert_photos(cat, lib, [(0x0123_4567_89AB_CDEF, None, None)] * 300)
+    same = unit(np.random.default_rng(4), 1)[0]
+    insert_vectors(cat, dict.fromkeys(ids, same))
+    group_library(cat, lib, vectors_from=VEC)
+    sizes = [len(m) for _, _, m in stacks_of(cat, lib).values()]
+    assert sorted(sizes) == [100, 200]
     cat.close()
 
 
