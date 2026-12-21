@@ -231,9 +231,10 @@ class SpawnedEngine:
     with it, and Stop can end it at once even while the model is still opening. Messages go over
     one duplex Pipe:
     - to the child: `(batch_id, pixels, n)`, or None to finish;
-    - from it: `("trying", full provider name)` before each probe run and before opening the
-      chosen accelerated session (so if it dies, `current_provider` names the provider that
-      was running), then `("ready", short provider name)`,
+    - from it: `("trying", full provider name)` before each probe run and before each session
+      it opens after the probe (CPU first, then the chosen accelerator), so if it dies,
+      `current_provider` names the provider that was running; then `("ready", short provider
+      name)`,
       `("done", batch_id, vectors bytes, D, bad rows, fell_back, fell_back_from,
       its peak RSS in bytes or None)` or `("failed", SkipReason, message)`.
     The child answers batches in the order they were sent. `target` is the child's function

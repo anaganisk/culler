@@ -318,13 +318,20 @@ def probe(
 
 
 def open_chosen(
-    ort: OrtLike, model: Path, chosen: str, *, home: Path
+    ort: OrtLike,
+    model: Path,
+    chosen: str,
+    *,
+    home: Path,
+    on_try: Callable[[str], None] = lambda _: None,
 ) -> tuple[SessionLike, str, str | None]:
     """A session on the probe's `chosen` provider, with the model's free dimensions pinned, the
     provider actually running and why it isn't `chosen` (None when it is). A CPU session is
     opened first to read those dimensions; it is the answer when `chosen` is CPU or the chosen
-    provider won't start. Raises ModelUnusable if the model can't be opened on CPU or its input
-    isn't what Culler feeds."""
+    provider won't start. `on_try(full name)` is called right before each session opens, so a
+    native crash there is blamed on the provider it was opening. Raises ModelUnusable if the
+    model can't be opened on CPU or its input isn't what Culler feeds."""
+    on_try(CPU)
     try:
         cpu = session_for(ort, model, CPU, home=home, fixed={})
     except Exception as exc:
@@ -332,6 +339,7 @@ def open_chosen(
     fixed = fixed_dims(cpu)
     if chosen == CPU:
         return cpu, CPU, None
+    on_try(chosen)
     try:
         return session_for(ort, model, chosen, home=home, fixed=fixed), chosen, None
     except Exception as exc:

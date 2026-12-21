@@ -24,7 +24,7 @@ from culler.catalog.db import Catalog
 from culler.server import routes_jobs
 from culler.server.jobs import JobControl, JobRunner, JobStatus
 from culler.server.routes_jobs import EMBED, update_work
-from tests.fake_children import crash_after_ready, crash_while_trying
+from tests.fake_children import crash_after_ready, crash_opening_cpu, crash_while_trying
 from tests.fixtures.thumbs import embed_library_fixture, install_tiny
 from tests.server_client import client, make_ctx
 
@@ -250,7 +250,7 @@ def test_serve_names_each_provider_first(model: Path, home: Path) -> None:
     ort = runtime.load_ort().ort
     assert ort is not None
     if runtime.candidates(ort)[0] == [CPU]:  # CPU-only, as in CI
-        assert messages == [("trying", CPU), ("ready", "CPU")]
+        assert messages == [("trying", CPU), ("trying", CPU), ("ready", "CPU")]
     else:
         assert runtime.FULL[ready[1]] == CPU or runtime.FULL[ready[1]] in trying
 
@@ -269,6 +269,19 @@ def test_crash_while_opening_names_the_provider(model: Path, home: Path) -> None
     assert process is not None
     assert _until(lambda: not process.is_alive(), 5.0)
     assert process.exitcode != 0
+
+
+def test_a_crash_opening_the_cpu_session_is_not_blamed_on_core_ml(model: Path, home: Path) -> None:
+    """The probe picked Core ML; the child dies opening the CPU session that comes first. The
+    parent knows it was on CPU, so Core ML isn't avoided for it."""
+    eng = SpawnedEngine(model, home, target=crash_opening_cpu)
+    try:
+        with pytest.raises(EngineFailed) as failed:
+            eng.start(threading.Event())
+        assert failed.value.reason == "stopped_unexpectedly"
+        assert eng.current_provider == CPU
+    finally:
+        eng.close(now=True)
 
 
 def test_crash_after_ready_names_the_provider(model: Path, home: Path) -> None:

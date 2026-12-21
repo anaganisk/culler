@@ -167,8 +167,8 @@ def start_session(
 ) -> EmbedSession:
     """The model on the provider the probe chose (its cached answer if there is one), skipping
     the providers `home/ai/device.json` says to avoid. `on_try(full name)` is called before each
-    probe run and before opening the chosen accelerated session. Raises ModelUnusable if the
-    model can't be read, opened or run on CPU."""
+    probe run and before each session open_chosen opens (CPU first, then the chosen one).
+    Raises ModelUnusable if the model can't be read, opened or run on CPU."""
     avoid = device.avoid_reasons(device.load(home, model))
     chosen = probe(
         ort,
@@ -178,9 +178,7 @@ def start_session(
         on_try=lambda short: on_try(FULL[short]),
         avoid=avoid,
     ).chosen
-    if chosen != CPU:
-        on_try(chosen)
-    session, provider, why = open_chosen(ort, model, chosen, home=home)
+    session, provider, why = open_chosen(ort, model, chosen, home=home, on_try=on_try)
     emb = EmbedSession(ort, model, session, provider, home=home)
     if why is not None:
         emb.fell_back, emb.fell_back_from = why, chosen

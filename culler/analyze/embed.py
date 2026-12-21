@@ -173,7 +173,8 @@ def embed_library(
     If the engine fails, what it had made is saved and `skipped` names the reason. If it dies
     on an accelerator (not after Stop), that provider is avoided, named in `crashed`, and one
     new engine goes on with the rest. Records the last engine's provider and problem in
-    `home/ai/device.json` once an engine started (or failed with a problem)."""
+    `home/ai/device.json` once an engine started (or failed with a problem); no provider when
+    the last engine crashed on one too."""
     home = data_dir() if home is None else home
     cache = cache_dir() if cache is None else cache
     spec = models.DEFAULT if spec is None else spec
@@ -199,9 +200,12 @@ def embed_library(
 
     make = engine or SpawnedEngine
     restarts = 0
+    ran = False  # some engine started (opened the model) in this update
+    last_crashed = False  # the last engine crashed too (at the restart limit): no provider ran
     while True:
         eng = make(state.path, home)
         started, failed = _attempt(catalog, library_id, spec, cache, eng, stop, progress, report)
+        ran = ran or started
         if eng.fell_back_from is not None:
             _note(device.avoid(home, state.path, eng.fell_back_from, eng.fell_back or ""))
         provider = eng.current_provider
@@ -216,6 +220,7 @@ def embed_library(
         _note(device.avoid(home, state.path, provider, device.CRASHED))
         report.crashed = report.crashed or runtime.SHORT.get(provider, provider)
         if restarts == RESTARTS:
+            last_crashed = True
             break
         restarts += 1  # the new engine's probe skips the provider just avoided
 
@@ -223,8 +228,9 @@ def embed_library(
     problem: device.Problem | None = None
     if failed is not None and failed.reason in _PROBLEMS and not stop.is_set():
         problem = cast(device.Problem, failed.reason)  # a Stop isn't the model's problem
-    if started or problem is not None:
-        _note(device.record_run(home, state.path, used=eng.current_provider, problem=problem))
+    if ran or problem is not None:
+        used = None if last_crashed else eng.current_provider
+        _note(device.record_run(home, state.path, used=used, problem=problem))
     report.stopped = stop.is_set()
     return report
 

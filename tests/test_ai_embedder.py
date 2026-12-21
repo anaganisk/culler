@@ -311,19 +311,58 @@ def test_start_session_uses_the_probe(model: Path, tmp_path: Path) -> None:
 def test_on_try_sees_every_run(model: Path, tmp_path: Path) -> None:
     seen: list[str] = []
     start_session(FakeOrt([COREML, CPU]), model, home=tmp_path, on_try=seen.append)
-    assert seen == [CPU, COREML, COREML]  # reference, warm-up, the chosen session's open
+    # reference, warm-up, then open_chosen's CPU session and the chosen one
+    assert seen == [CPU, COREML, CPU, COREML]
     seen.clear()
     start_session(FakeOrt([COREML, CPU]), model, home=tmp_path, on_try=seen.append)
-    assert seen == [COREML]
+    assert seen == [CPU, COREML]
 
 
-def test_on_try_is_quiet_when_cpu_is_chosen(model: Path, tmp_path: Path) -> None:
+def test_on_try_names_cpu_when_cpu_is_chosen(model: Path, tmp_path: Path) -> None:
     seen: list[str] = []
     start_session(FakeOrt([CPU]), model, home=tmp_path, on_try=seen.append)
-    assert seen == [CPU]  # the probe's reference; opening CPU is no new try
+    assert seen == [CPU, CPU]  # the probe's reference, then opening the CPU session
     seen.clear()
     start_session(FakeOrt([CPU]), model, home=tmp_path, on_try=seen.append)
-    assert seen == []
+    assert seen == [CPU]
+
+
+class _WatchingOrt(FakeOrt):
+    """Notes, as each session opens, which provider it asks for and which one was last named
+    by on_try (so a native crash right there would be blamed on that one)."""
+
+    def __init__(self, available: list[str], **kwargs: Any) -> None:
+        super().__init__(available, **kwargs)
+        self.tried: list[str] = []
+        self.opened: list[tuple[str, str | None]] = []
+
+    def InferenceSession(self, path: str, *args: Any, **kwargs: Any) -> FakeSession:
+        providers = kwargs.get("providers") or (args[1] if len(args) > 1 else [CPU])
+        first = providers[0] if isinstance(providers[0], str) else providers[0][0]
+        self.opened.append((first, self.tried[-1] if self.tried else None))
+        return super().InferenceSession(path, *args, **kwargs)
+
+
+@pytest.mark.parametrize("available", [[COREML, CPU], [CPU]])
+def test_each_session_opens_under_its_own_name(
+    model: Path, tmp_path: Path, available: list[str]
+) -> None:
+    """A crash while a session opens is blamed on the provider it opens on: the CPU session
+    open_chosen opens first is never blamed on the accelerator the probe tried last."""
+    for _ in ("fresh", "cached"):
+        ort = _WatchingOrt(available)
+        start_session(ort, model, home=tmp_path, on_try=ort.tried.append)
+        assert ort.opened
+        assert all(asked == named for asked, named in ort.opened), ort.opened
+
+
+def test_a_fresh_probe_that_ends_on_cpu_names_cpu(model: Path, tmp_path: Path) -> None:
+    """Every accelerator failed in the probe: the CPU session isn't opened under its name."""
+    ort = _WatchingOrt([COREML, CPU], behaviour={COREML: "run_fails"})
+    emb = start_session(ort, model, home=tmp_path, on_try=ort.tried.append)
+    assert emb.provider == CPU
+    assert ort.tried[-1] == CPU
+    assert ort.opened[-1] == (CPU, CPU)
 
 
 def test_start_session_reads_the_device_file(model: Path, tmp_path: Path) -> None:

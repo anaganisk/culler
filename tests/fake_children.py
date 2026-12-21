@@ -12,12 +12,15 @@ import faulthandler
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
+from culler.ai.embedder import start_session
 from culler.ai.engine import Conn, Engine, EngineFailed, InlineEngine
-from culler.ai.runtime import COREML, SHORT
+from culler.ai.runtime import COREML, CPU, SHORT
+from tests.fake_ort import FakeOrt, FakeSession
 
 
 def _segfault() -> None:
@@ -37,6 +40,33 @@ def crash_after_ready(conn: Conn, model: str, home: str) -> None:
     conn.send(("ready", "CoreML"))
     conn.recv()
     _segfault()
+
+
+class _CpuCrashOrt(FakeOrt):
+    """Core ML passes the probe; then opening a CPU session dies natively."""
+
+    def __init__(self) -> None:
+        super().__init__([COREML, CPU])
+        self.opened_coreml = False
+
+    def InferenceSession(self, path: str, *args: Any, **kwargs: Any) -> FakeSession:
+        session = super().InferenceSession(path, *args, **kwargs)
+        if session.get_providers()[0] == COREML:
+            self.opened_coreml = True
+        elif self.opened_coreml:
+            _segfault()
+        return session
+
+
+def crash_opening_cpu(conn: Conn, model: str, home: str) -> None:
+    """The real start_session (a fresh probe that picks Core ML), dying when it opens the CPU
+    session it reads the model's dimensions from, before the Core ML one."""
+    start_session(
+        _CpuCrashOrt(),
+        Path(model),
+        home=Path(home),
+        on_try=lambda provider: conn.send(("trying", provider)),
+    )
 
 
 @dataclass(frozen=True)

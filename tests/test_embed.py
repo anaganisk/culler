@@ -421,6 +421,37 @@ def test_only_one_restart(lib40: tuple[Catalog, int], home: Path, spec: ModelSpe
     assert len(rows(cat)) == 16 == report.embedded  # the first engine's saved batch stays
 
 
+def test_two_crashes_record_no_provider_as_used(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    """The second engine crashed on CUDA too: the run didn't run on CUDA, so `used` isn't CUDA
+    (the card would say "Runs on CUDA", and that CUDA stopped working)."""
+    cat, lib = lib40
+    factory = ScriptedEngines(Script(COREML, crash_after=1), Script(CUDA, crash_after=1))
+    embed_library(cat, lib, engine=factory)
+    remembered = _device(home, spec)
+    assert set(remembered.avoid) == {COREML, CUDA}
+    assert (remembered.used, remembered.problem) == (None, "stopped_unexpectedly")
+    assert remembered.ran_at is not None
+
+
+def test_a_restart_then_stop_still_records_the_run(
+    lib40: tuple[Catalog, int], home: Path, spec: ModelSpec
+) -> None:
+    """The first engine ran and crashed on Core ML; Stop ends the second one while it opens.
+    The run is still recorded (it ran), with no problem (Stop isn't one)."""
+    cat, lib = lib40
+    factory = ScriptedEngines(
+        Script(COREML, crash_after=1), Script(CPU, crash_after=0, stop_first=True)
+    )
+    report = embed_library(cat, lib, engine=factory)
+    assert report.stopped and len(factory.engines) == 2
+    remembered = _device(home, spec)
+    assert list(remembered.avoid) == [COREML]
+    assert remembered.ran_at is not None
+    assert (remembered.used, remembered.problem) == (CPU, None)
+
+
 def _crash_not_avoided(cat: Catalog, lib: int, home: Path, spec: ModelSpec, script: Script) -> None:
     factory = ScriptedEngines(script)
     report = embed_library(cat, lib, engine=factory)
