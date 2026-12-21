@@ -4,9 +4,9 @@
 import { del, get, LIMIT, pageIsLost, post } from "./api.js";
 
 const EVERY = 500; // ms, while the model downloads and the tab is visible; otherwise only on cue
-const AFTER_FAILING = 2000; // ms, while it downloads and asking fails
+const AFTER_FAILING = 2000; // ms, after asking failed: while it downloads, or once for a first ask
 
-const watchers = new Set(); // {onChange, onFail, wanted, seen}
+const watchers = new Set(); // {onChange, onFail, wanted, seen, retried}
 let timer = 0;
 let asking = false;
 let askAgain = false;
@@ -17,11 +17,12 @@ let downloading = false; // as the last answer said
  * function that stops that. It is asked for when a watcher joins, when the tab shows again, and
  * every 500 ms while the model downloads (the download runs on the server, whatever the page
  * does). A failed question changes nothing: the card keeps what it has. Only a watcher that has
- * no answer yet hears of it, by `onFail()`. `wanted()` is asked at each answer, the same or
- * not: once it says no, the watcher is dropped, as with the function returned.
+ * no answer yet hears of it, by `onFail()`; for it Culler is asked once more, 2 s later.
+ * `wanted()` is asked at each answer, the same or not: once it says no, the watcher is dropped,
+ * as with the function returned.
  */
 export function watchModel(onChange, { onFail = () => {}, wanted = () => true } = {}) {
-  const watcher = { onChange, onFail, wanted, seen: undefined };
+  const watcher = { onChange, onFail, wanted, seen: undefined, retried: false };
   watchers.add(watcher);
   askModel();
   return () => {
@@ -55,7 +56,18 @@ export async function askModel() {
   if (askAgain) askModel();
   else if (downloading && watchers.size > 0) {
     timer = setTimeout(askModel, failed ? AFTER_FAILING : EVERY);
+  } else if (failed && retryFor(audience)) {
+    timer = setTimeout(askModel, AFTER_FAILING);
   }
+}
+
+/** Whether to ask again for a watcher with no answer yet: once each, after a failed first ask. */
+function retryFor(audience) {
+  const waiting = audience.filter((w) => watchers.has(w) && w.seen === undefined && !w.retried);
+  waiting.forEach((watcher) => {
+    watcher.retried = true;
+  });
+  return waiting.length > 0;
 }
 
 /** Tells `watcher` of `body` if it is news to it; null: asking failed. */

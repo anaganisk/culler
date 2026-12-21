@@ -48,8 +48,11 @@ def test_get_and_remove_the_model_for_real(
             page.reload()
             card = card_titled(page, TITLE)
             expect(card.get_by_text(OFF)).to_be_visible()
+            assert origin.requests == []  # nothing goes out before the user says yes
             card.locator("#model-get").click()
             dialog = page.get_by_role("dialog")
+            expect(dialog).to_be_visible()
+            assert origin.requests == []
             dialog.get_by_role("button", name="Download", exact=False).click()
             expect(card.get_by_text(NOT_RUN_YET)).to_be_visible(timeout=10_000)
             assert texts_of(card) == [TITLE, NOT_RUN_YET, "Remove the model"]

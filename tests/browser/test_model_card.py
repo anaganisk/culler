@@ -44,6 +44,9 @@ PROBLEMS: Final = {
         "At the last update something went wrong with the model. Culler tries again next time."
     ),
 }
+HERE_NO_ADD_ON: Final = (
+    "The model is here, but the add-on it needs isn't installed, so Culler doesn't use it."
+)
 AT: Final = "2026-12-20T14:02:11+01:00"
 READY: Final = {"state": "ready"}
 
@@ -88,6 +91,17 @@ STATES: Final[dict[str, Json]] = {
         problem: _ai(model=READY, device={"runs_on": "CoreML", "ran_at": AT, "problem": problem})
         for problem in PROBLEMS
     },
+    "ready, no add-on": _ai(
+        model=READY, addon={"installed": False}, device={"runs_on": "CoreML", "ran_at": AT}
+    ),
+    "fell back from itself": _ai(
+        model=READY,
+        device={
+            "runs_on": "CUDA",
+            "ran_at": AT,
+            "fell_back": {"from": "CUDA", "at": AT, "why": "it stopped Culler's lookalike process"},
+        },
+    ),
     "downloading": _ai(model={"state": "downloading", "done": 41_200_000}),
 }
 
@@ -182,6 +196,34 @@ def test_fell_back_to_another_accelerator(page: Page) -> None:
     card = _open(page, STATES["fell back to OpenVINO"])
     line = f"DirectML stopped working on {_day(AT)}, so Culler uses OpenVINO instead."
     assert texts_of(card) == [TITLE, "On. Runs on OpenVINO.", line, "Remove the model"]
+
+
+def test_a_fall_back_from_the_provider_it_runs_on_is_not_said(page: Page) -> None:
+    """Never "Runs on CUDA. CUDA stopped working …, so Culler uses CUDA instead"."""
+    card = _open(page, STATES["fell back from itself"])
+    assert texts_of(card) == [TITLE, "On. Runs on CUDA.", EACH_TIME, "Remove the model"]
+
+
+def test_ready_without_the_add_on(page: Page) -> None:
+    """The model is there but can't be used: the card doesn't say "On.", and it can be removed."""
+    card = _open(page, STATES["ready, no add-on"])
+    how = "culler doctor says how to add it."
+    assert texts_of(card) == [TITLE, HERE_NO_ADD_ON, how, "Remove the model"]
+    expect(card.get_by_text(HERE_NO_ADD_ON)).not_to_have_class(re.compile(r"\bnote\b"))
+    expect(card.get_by_text(how)).to_have_class("note")
+    remove = card.locator("#model-remove")
+    expect(remove).not_to_have_attribute("aria-disabled", "true")
+    remove.click()
+    expect(page.get_by_role("dialog").get_by_role("heading")).to_have_text(
+        "Remove the lookalike model?"
+    )
+
+
+def test_ready_without_the_add_on_while_busy(page: Page) -> None:
+    card = _open(page, STATES["ready, no add-on"], job=_job(kind="move"))
+    expect(card.locator("#model-remove")).to_have_attribute("aria-disabled", "true")
+    assert texts_of(card)[1] == HERE_NO_ADD_ON
+    assert texts_of(card)[-1] == BUSY
 
 
 @pytest.mark.parametrize("problem", PROBLEMS)
@@ -644,6 +686,51 @@ def test_a_failed_first_check(page: Page, problems: list[str]) -> None:
     only_failed_requests(problems)
 
 
+def test_a_failed_first_check_is_asked_again_once(page: Page, problems: list[str]) -> None:
+    """A blip: the card asks once more by itself (2 s later) and shows the answer."""
+    world = World(page, _library())
+    world.ai_step = 0
+    unexpected = {"error": {"code": "unexpected", "message": "Something went wrong."}}
+    refused: list[str] = []
+
+    def refuse_once(route: Route) -> None:
+        if refused:
+            route.fallback()
+            return
+        refused.append(route.request.url)
+        route.fulfill(status=500, json=unexpected)
+
+    page.route("**/api/ai", refuse_once)
+    world.open()
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text(COULDNT_CHECK)).to_be_visible()
+    expect(card.get_by_text(OFF)).to_be_visible(timeout=5000)  # no tab change, no redraw
+    assert texts_of(card) == [TITLE, OFF, "A one-time download of 88.5 MB.", GET]
+    assert world.ai_gets == 1
+    only_failed_requests(problems)
+
+
+def test_a_failed_check_is_asked_again_only_once(page: Page, problems: list[str]) -> None:
+    world = World(page, _library())
+    world.ai_step = 0
+    unexpected = {"error": {"code": "unexpected", "message": "Something went wrong."}}
+    refused: list[str] = []
+
+    def refuse(route: Route) -> None:
+        refused.append(route.request.url)
+        route.fulfill(status=500, json=unexpected)
+
+    page.route("**/api/ai", refuse)
+    world.open()
+    card = card_titled(page, TITLE)
+    expect(card.get_by_text(COULDNT_CHECK)).to_be_visible()
+    until(page, lambda: len(refused) == 2)
+    page.wait_for_timeout(2500)  # longer than the retry's wait
+    assert len(refused) == 2
+    assert texts_of(card) == [TITLE, COULDNT_CHECK]
+    only_failed_requests(problems)
+
+
 REMOVE: Final = "Remove the lookalike model?"
 REMOVE_SENT: Final = "ai/remove DELETE"
 
@@ -794,6 +881,9 @@ SHOT_STATES: Final[dict[str, Json]] = {
     "home-model-remove-confirm": _real(model=READY, device={"runs_on": "CoreML", "ran_at": AT}),
     "home-model-busy": _real(model=READY, device={"runs_on": "CoreML", "ran_at": AT}),
     "home-model-check-failed": _real(),
+    "home-model-ready-no-add-on": _real(
+        model=READY, addon={"installed": False}, device={"runs_on": "CoreML", "ran_at": AT}
+    ),
 }
 # Where the keyboard focus is in each shot (None: the card has no control to show it on).
 SHOT_FOCUS: Final[dict[str, str | None]] = {
@@ -808,6 +898,7 @@ SHOT_FOCUS: Final[dict[str, str | None]] = {
     "home-model-remove-confirm": "Cancel",
     "home-model-busy": None,
     "home-model-check-failed": None,
+    "home-model-ready-no-add-on": "#model-remove",
 }
 
 

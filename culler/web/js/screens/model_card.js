@@ -18,6 +18,9 @@ const PARTLY = (done) => `${done} is downloaded already.`;
 const NO_ADD_ON =
   "A model could help Culler find lookalikes better, but the add-on it needs isn't installed.";
 const HOW_TO_ADD = "culler doctor says how to add it.";
+// Ready, but the add-on is gone (a new install of Culler without it): the model isn't used.
+const HERE_NO_ADD_ON =
+  "The model is here, but the add-on it needs isn't installed, so Culler doesn't use it.";
 const DAMAGED = (error) => `The model file is damaged, so Culler doesn't use it: ${error}.`;
 // Downloading.
 const DOWNLOADING = "Downloading the model";
@@ -293,6 +296,9 @@ function describe({ model, addon, device }, busy) {
     const trouble = DAMAGED(model.error);
     return { trouble, get: "Get it again", remove: true, after: busy && BUSY };
   }
+  if (model.state === "ready" && !addon.installed) {
+    return { lead: HERE_NO_ADD_ON, note: HOW_TO_ADD, remove: true, after: busy && BUSY };
+  }
   if (model.state === "ready") return ready(device, busy);
   if (model.error) {
     // Stopped or failed in this run (sketch AI): the server tells which by its words only.
@@ -312,7 +318,9 @@ function ready({ runs_on: runsOn, fell_back: fellBack, problem }, busy) {
   if (runsOn) {
     lead = RUNS_ON(deviceName(runsOn));
     note = EACH_TIME;
-    if (fellBack) {
+    // Not from the provider it runs on: that one crashed too (the server stores no provider
+    // then), and the line would contradict itself.
+    if (fellBack && fellBack.from !== runsOn) {
       const now = runsOn === "CPU" ? "the processor" : deviceName(runsOn);
       const day = dayOf(fellBack.at);
       note = FELL_BACK(deviceName(fellBack.from), day, now) + (runsOn === "CPU" ? SLOWER : "");
