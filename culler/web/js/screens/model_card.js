@@ -162,6 +162,11 @@ function build() {
   return parts;
 }
 
+/** A hyphen inside a word, made non-breaking (U+2011), so "onnx-community" never splits across lines. */
+function keepWhole(text) {
+  return text.replace(/(?<=\w)-(?=\w)/g, "\u2011");
+}
+
 /** Sketch AG. Nothing is sent unless the user presses "Download". */
 function openConsent(model) {
   const row = (label, value) => [el("dt", {}, label), el("dd", {}, value)];
@@ -170,7 +175,7 @@ function openConsent(model) {
     { class: "stat-list consent-list" },
     ...row("File", `${model.name}, ${size(model.size)}`),
     ...row("From", model.source),
-    ...row("Licence", `${model.licence} (${model.licence_note})`),
+    ...row("Licence", keepWhole(`${model.licence} (${model.licence_note})`)),
   );
   const body = el(
     "div",

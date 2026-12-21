@@ -374,7 +374,7 @@ def test_consent_dialog_says_what_where_and_licence(page: Page) -> None:
         "total": 50_000_000,
         "source": "Elsewhere, someone/dinov2-tiny",
         "licence": "MIT",
-        "licence_note": "someone's own",
+        "licence_note": "someone's own, made by some-one",
     }
     world = _home(page, _ai(model=other))
     page.locator("#model-get").click()
@@ -389,7 +389,7 @@ def test_consent_dialog_says_what_where_and_licence(page: Page) -> None:
         "From",
         "Elsewhere, someone/dinov2-tiny",
         "Licence",
-        "MIT (someone's own)",
+        "MIT (someone's own, made by some\u2011one)",  # a hyphen in a word never breaks a line
         "It runs only on this computer. Your photos never leave it.",
         install,
         "Cancel",
