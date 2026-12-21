@@ -93,6 +93,7 @@ Split into reviewable steps; each needs its own approval.
 - [x] Embeddings computed from cached thumbnails (7c, merged 2026-12-20: one spawned process per update; Core ML 122.8 photos/s on an M3)
 - [x] pip extras: `cpu`, `cuda`, `directml`, `openvino`; ROCm documented (7a, 2026-12-20: AMD through MIGraphX only, see DECISIONS)
 - [x] Lookalikes grouped with the vectors (burst help, veto) (7d, merged 2026-12-20)
+- [x] Lookalike model on Home: consent, download, where it runs, Remove; a crashing accelerator is remembered and skipped (7e, merged 2026-12-21)
 - **Done when:** verified on real hardware for each platform the user can test (Apple Silicon at least).
 
 ### Phase 8: XMP and pro workflow
