@@ -107,7 +107,7 @@ Breakpoints:
 
 | Screen | Photo card shows | Right column | Bottom row |
 |---|---|---|---|
-| **Home** | Summary hero: biggest wins ("1,240 copies, 310 soft, 212 bursts") as three large cards instead of a photo | Libraries, Add a folder | Progress, space you'll get back, AI on/off and device |
+| **Home** | Summary hero: biggest wins ("1,240 copies, 310 soft, 212 bursts") as three large cards instead of a photo | Libraries, Add a folder | Progress, space you'll get back, Finding lookalikes (the model, where it runs) |
 | **Every photo** | Contact grid of thumbnails filling the 7 columns (paged) | Selected photo details | Filters (date, camera, rating) |
 | **Bursts** | Suggested frame | Title, the shots, Decide | Progress, So far, About this shot, Up next |
 | **Copies** | The copy Culler keeps | List of the identical copies with folders; "Keep this copy" | Space you'll get back, Up next |
@@ -137,6 +137,7 @@ What Home shows while Culler looks through a library.
 - It says "files", not "photos": a RAW+JPEG photo is two files to look at.
 - The bar is a real `<progress>`, `--ink` on `--line`. It is empty and still while nobody knows how far it is.
 - A new step is announced, a new number isn't. Pressing Stop is: "Stopping. Culler finishes what it has started first."
+- The reassurance card (bottom right, sketch AM) is headed "Nothing is deleted until you say so", with a plain `<p>` under it (body text, `--ink-2`): "What you set aside goes to the Holding area first." The "Looking for lookalikes" heading is unchanged and shows only when that step has work; with the model off the step is skipped silently (Home's card explains).
 
 ### Home (as built in Phase 6a, with U12 to U14, and the Soft card of 19 Dec 2026)
 
@@ -147,7 +148,26 @@ The Soft card, the 2 × 2 hero and the photos under the text (sketch Y, approved
 - Each card shows up to four small photos (U14): our pick of each of the first piles, the copy Culler keeps of each of the first sets, or the first soft photos themselves, from the sorted libraries in order. Shot thumbnails as in §7 (3:2, radius 9, on `--photo-mat`, the whole picture, nothing over it), with the file name as alt text, loaded lazily. They stand in one row under the text at every width (this replaces U14's "at the right of the text from 1280 px"). A photo without a thumbnail, or whose thumbnail can't be had, is left out and the others close up. Not links.
 - Only the numbers of a library whose piles and copies are final ("sorted", U12) are counted. None final: "Not known yet. Culler hasn't finished looking." Some: the number ends in ", so far". "No photos here" only when every library is final, has no photos, and Culler could open every folder.
 - Libraries: per library its name, "{n} photos" or "No photos found", then a line each, only when above zero (U13): "{n} photos Culler can't open", "{n} folders Culler isn't allowed to open", "{n} iPhone photos (HEIC) need an add-on Culler doesn't have yet". Then where it stands: "Not looked at yet", "{n} files still to look at", or "Not finished yet". Trouble, in bold: "Can't reach its drive" whenever the drive isn't there; the last update's own words for any other failure, until any other job runs (only the last job is known, see the known limit in `docs/DECISIONS.md`). The button: "Look now" (never looked at), "Go on" (not finished), "Look again".
+- The bottom row (sketch AE) is three cards of 4 columns each from 1280 px: Over the hill (Progress), Space you'll get back, Finding lookalikes. From 900 to 1279 px the first two are half width and Finding lookalikes is full width; one column below 900 px. See "Finding lookalikes" below.
 - A move cut short that Culler couldn't finish as it started: one bold line above the libraries, also announced: "Culler couldn't finish a move that was cut short. It tries again the next time Culler starts or looks through that folder."
+
+### Finding lookalikes (Phase 7e, sketches AE to AL approved 20 Dec 2026)
+
+The Home card for the model that runs on this computer, from `GET /api/ai`. Title "Finding lookalikes" (the owner approved it), and the body says "the model". Never "AI", "embeddings" or "neural network" (§9). It is one element, filled again on each answer, so a button isn't swapped under a finger. A new state is announced, a new byte count isn't. Buttons are `btn btn-small` (Stop: `btn`); muted lines are `.note`, bold ones `.note.trouble`.
+
+- **Off, no model yet (AF).** "A model that runs on this computer helps Culler find lookalikes better." Muted: "A one-time download of {size}." Button "Get the model".
+- **Off, a partial file from an earlier run.** Muted: "{done} of {total} is downloaded already." (as "41.2 of 88.5 MB"; both units when they differ, "850 KB of 88.5 MB").
+- **Off, the add-on missing.** "A model could help Culler find lookalikes better, but the add-on it needs isn't installed." Muted: "culler doctor says how to add it." No button.
+- **Damaged file.** Bold: "The model file is damaged, so Culler doesn't use it: {error}." Buttons "Get it again" and "Remove the model".
+- **Consent dialog (AG, §7 Dialog).** Title "Download the lookalike model?". "Culler downloads one file, once. After that it works without the internet again." Then a stat list: File "{name}, {size}", From "{source}", Licence "{licence} ({licence_note})", all from the server, never the page. "It runs only on this computer. Your photos never leave it." Muted: "Already have the file? In a terminal: culler model install FILE". Buttons "Cancel" and "Download {size}" (primary). Nothing is sent unless "Download" is pressed.
+- **Downloading (AH).** "Downloading the model", a `<progress aria-label="Download">` (empty and still while the total isn't known), muted "{done} of {total}", the button "Stop" (off from the press until the download has ended), muted "You can use Culler meanwhile."
+- **Stopped or failed in this run (AI).** The server's own words come first: plain when they start with "Stopped.", bold otherwise. The button "Download again" sends at once, with no dialog (the user said yes to this file a moment ago and the card still shows its size and source); it is off until an answer shows the download. Muted: "{size} from {source's first part}." (as "88.5 MB from Hugging Face."). A download from the off state, also after Culler restarts with a partial file, opens the consent dialog.
+- **Ready (AJ).** "On. Runs on {device}." Muted: "Culler uses it each time it looks through a library." Not run yet: "On. Culler starts using it the next time it looks through a library." Button "Remove the model". A problem is one bold line above it, by the last update: "At the last update Culler couldn't run the model. culler doctor says why." / "At the last update the model stopped unexpectedly. Culler tries again next time." / "At the last update something went wrong with the model. Culler tries again next time."
+- **Ready, fell back (AK).** "On. Runs on the processor (CPU)." Muted: "{from} stopped working on {day}, so Culler uses the processor instead. It is slower." When another accelerator took over: "{from} stopped working on {day}, so Culler uses {it} instead." with no "It is slower." The day is as `dayName` has it ("Sunday, 20 Dec"), with the year when it isn't this one.
+- **Remove (AL, §7 Dialog).** Title "Remove the lookalike model?". "Culler finds lookalikes without it from the next update. Your photos, marks and piles stay as they are. You can download it again any time." Buttons "Cancel" and "Remove the model" (set-aside look). Then the toast "Removed the model. {size} freed." A refusal is a toast in the server's words. While Culler is busy with a job, "Remove the model" is off, with the muted line "Culler is busy with something else. You can go on when it's done." (also under a damaged file). Download stays possible.
+- **The first answer fails.** "Culler couldn't check the model just now." until an answer comes. As built, not in the approved sketches; it goes to the owner with the screenshots.
+- **R8: the download goes on whatever the screen.** Leaving Home, a reload or a second tab doesn't stop it; the card shows its progress, or "On.", when it is drawn again. Nothing is sent twice.
+- **Device names (question 10), from the server's short names.** "Core ML", "CUDA", "DirectML", "OpenVINO", "MIGraphX", and "the processor (CPU)". Any other name is shown as it is.
 
 ### Bursts (as built in Phase 6b, sketches A to E approved 18 Dec 2026)
 
@@ -290,6 +310,7 @@ Culler only looks. It never changes your photos here.
 | Send to Trash | Delete permanently (only when it really is permanent) |
 | Put them back | Restore, undo |
 | Clear mark (the mark only: stars stay) | — |
+| Lookalike model, the model | AI, neural network, embeddings |
 
 Captions are short and human: "A hair softer", "Blurry, probably a miss", "Sharpest of the three". Numbers support the words, never replace them.
 
